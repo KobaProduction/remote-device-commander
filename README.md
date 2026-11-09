@@ -31,6 +31,7 @@ Each service will separate domain, application, adapters, and runtime into crate
 ## Documentation
 
 - [System architecture and ownership](docs/architecture.md)
+- [Rust library selection, storage, and contracts](docs/stack.md)
 - [Protocol, terminal, and file contracts](docs/protocol.md)
 - [Authentication, enrollment, and permissions](docs/security.md)
 - [Platforms and build profiles](docs/platforms.md)

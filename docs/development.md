@@ -6,6 +6,8 @@ The workspace contains two dependency-free bootstrap binaries. Their only succes
 
 This deliberately keeps the initial foundation small. Add domain/application crates and their dependency boundaries before implementing execution, registry, or access logic. Add shared generated contracts only with the first real Protobuf schema. Implement adapters against application-owned Rust traits rather than duplicating use cases per transport.
 
+Follow the [stack decision](stack.md) when adding dependencies. It records independently reviewed library choices, default SQLite and optional PostgreSQL, schema ownership, and tooling. These choices do not mean dependencies have already been added or integration-tested. Add the compatible versions and minimal features to the owning crates with the first real implementation, then commit the resulting lockfile. Reference application dependency lists are not templates for our manifests.
+
 ## Local checks
 
 ```sh

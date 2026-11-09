@@ -12,6 +12,8 @@ Use Rust for as much of the system as practical: device executable, server, prot
 
 The default is to reuse suitable maintained libraries behind our ports. A reference link is not a dependency selection, a license grant, or evidence that an entire product should be forked. Keep our MIT license; preserve required licenses and notices if third-party code is later incorporated.
 
+The [Rust stack decision](stack.md) evaluates libraries independently of these projects. Distant, Tunshell, and the alternatives below remain mechanism/behavior references; their dependency choices are not our default and their full runtimes are not selected dependencies.
+
 ## Primary compatibility references
 
 ### DesktopCommanderMCP

@@ -25,7 +25,7 @@ Record an artifact's complete target triple, minimum runtime requirements, enabl
 
 Both gRPC and WSS are product requirements. Allow selecting one or both adapters at build time for size-constrained clients; use the same application protocol and publish the selected capability set.
 
-Rust TLS/network libraries are adapter choices to benchmark, not finalized dependencies. Measure executable size, idle/active RSS, CPU use, latency, reconnect cost, and dependency footprint on representative small targets before selecting a minimal profile.
+The [stack decision](stack.md) selects mainstream Rust TLS/network adapter libraries, with platform-sensitive providers and features still subject to validation. Measure executable size, idle/active RSS, CPU use, latency, reconnect cost, and dependency footprint on representative small targets before certifying a minimal profile. The minimal client must not depend on Axum, MCP, SeaORM, or server database drivers.
 
 ## System curl
 
@@ -33,6 +33,6 @@ System `curl` may assist enrollment diagnostics or ordinary HTTP downloads. It i
 
 ## Server deployment
 
-Start with one server service, explicit persistent state, TLS ingress, and outbound device connections. Container deployment is optional for server hosts and not required on targets. Do not mount the host Docker socket or toolchain directories into devices by default. Environment identity, network, public endpoint, access policy, and retention are operator configuration.
+Start with one server service, SQLite on a local persistent volume, TLS ingress, and outbound device connections. No separate database container is required by default. An installation can select external PostgreSQL through the persistence adapter when needed. Container deployment is optional for server hosts and not required on targets. Do not mount the host Docker socket or toolchain directories into devices by default. Environment identity, network, public endpoint, access policy, and retention are operator configuration.
 
 Deployment manifests, container images, release signing, and architecture release matrices will be added with runnable services. No placeholder deployment is included that claims this bootstrap can serve traffic.

@@ -6,6 +6,8 @@ This document records the agreed design. Unless explicitly described in the READ
 
 Build an independent Rust implementation with Remote Desktop Commander-compatible MCP behavior as the reference target. The client, server, protocol implementation, CLI, and OS/integration adapters should use Rust wherever practical. Reuse maintained libraries through application-owned ports instead of implementing every low-level mechanism ourselves. External identity providers remain external; this decision does not introduce a custom authorization server. The [reference register](references.md) records candidate libraries and alternative systems; none has been adopted as the product's upstream or runtime dependency.
 
+Select infrastructure from the current Rust ecosystem, independently of the libraries used by reference applications. The [stack decision](stack.md) selects Tokio/Axum, the official MCP SDK, Tonic/Prost, typed boundary tooling, and SeaORM with SQLite by default and optional PostgreSQL. Selection is documented; these libraries are not yet installed in the bootstrap packages.
+
 ## System boundary
 
 ```text
@@ -58,7 +60,7 @@ OS-specific implementations belong in terminal/filesystem/identity adapters. gRP
 - Operations: routing, durable operation identity, delivery/reconciliation, lifecycle, and audit.
 - Presentation: MCP schemas/results and optional operator API/UI over the same use cases.
 
-Persistence is an application port with an external adapter. PostgreSQL is the initial server persistence direction, with no embedded SQL dependency on devices. A broker is not mandatory. Retention and storage limits are explicit configuration, not unlimited logs/output.
+Persistence is an application port with a SeaORM adapter. SQLite is the default server database: a local persistent file, without a separate database service. PostgreSQL is an optional backend for installations requiring greater write concurrency or future scale. Keep repository ports and domain models backend-independent; do not expose SeaORM entities, active models, or connections to use cases. Use versioned migrations tested against both backends. Driver selection and a connection URL select a backend, not an automatic data conversion. Devices have no server database or ORM dependency. A broker is not mandatory. Retention and storage limits are explicit configuration, not unlimited logs/output. See [storage policy](stack.md#storage-and-migrations).
 
 ## Shared code
 
