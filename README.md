@@ -33,6 +33,10 @@ docs/                         Architecture, contracts, security and development
 
 Each service has independent `domain` and `application` library crates plus a `runtime` binary crate. Application dependencies point only into the local domain; infrastructure libraries are absent from inner layers. Concrete `adapters` crates will be introduced alongside the first actual network, OS and persistence implementations rather than creating empty placeholders. See [implemented architecture and limitations](docs/foundation.md).
 
+## Agent instructions
+
+Read [AGENTS.md](AGENTS.md) before agent-driven work. It routes tasks to the maintained [AI Agent Workflow](https://github.com/ArthurKoba/ai-agent-workflow) skills on demand while keeping the contracts in `docs/` authoritative.
+
 ## Documentation
 
 - [Implemented domain/application foundation](docs/foundation.md)
@@ -56,6 +60,16 @@ cargo build --workspace --locked
 cargo run --locked -p rdc-client -- --version
 cargo run --locked -p rdc-server -- --version
 ```
+
+Install the tracked local Git pre-push gate once per checkout:
+
+```sh
+git config --local core.hooksPath .githooks
+```
+
+The hook runs [`scripts/verify.sh`](scripts/verify.sh), which mirrors the
+Rust formatting, lint, test, build and version smoke checks in CI.
+Verify the active hook configuration before publishing changes.
 
 Running either executable without `--version` reports the unimplemented runtime and exits unsuccessfully. No listener is opened and no target commands are executed.
 

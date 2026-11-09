@@ -1,0 +1,5 @@
+#!/bin/sh
+# Fail closed when the repository's verification gate fails.
+set -eu
+repo="$(git rev-parse --show-toplevel)"
+exec "$repo/scripts/verify.sh"
