@@ -30,6 +30,45 @@ Enable only required Cargo features. The minimal device must not pull the HTTP s
 
 OIDC login/ID-token handling is not automatically OAuth access-token validation. Implement audience/issuer-aware verification or introspection through a separate application-owned access-verification port as described in [security](security.md). Use the asynchronous HTTP interface and an explicit redirect policy for provider requests.
 
+## External identity and user administration
+
+Use distinct ports for authentication/token verification and identity administration. OIDC/OAuth interoperates across providers for login and tokens; it is not a universal user/role management API. [ZITADEL's API overview](https://zitadel.com/docs/apis/introduction) explicitly separates standard login endpoints from resource-management APIs; [Keycloak's Admin REST API](https://www.keycloak.org/docs-api/latest/rest-api/index.html) exposes its own administrative resources.
+
+| Concern | Selected library / candidate | Observed version | Boundary |
+| --- | --- | --- | --- |
+| Generic login/discovery/ID tokens | openidconnect, using its supported OAuth2 integration | 4.1.0; oauth2 5.0.0 reviewed | Standard identity adapter; external provider remains configurable |
+| JWT access-token verification | [jsonwebtoken](https://docs.rs/jsonwebtoken/latest/jsonwebtoken/) | 11.1.0 | Signature/claims verifier with explicit issuer, audience, algorithm allowlist, expiry, and bounded JWKS refresh; not a login server |
+| Opaque access-token verification | OAuth2 introspection using typed responses and asynchronous HTTP | Use compatible OAuth2/Reqwest APIs | Alternative token-verification adapter, with bounded caching and provider-issued service credentials |
+| ZITADEL resource management | Community [zitadel Rust client](https://github.com/buehler/zitadel-rust), redirected to smartive/zitadel-rust | 5.7.7 | Optional provider adapter; enable only needed API/service-account features and verify deployed API coverage |
+| Keycloak resource management | Community [keycloak Admin REST client](https://github.com/kilork/keycloak) | 26.8.100 | Optional provider adapter; match its generated API version to the deployment and enable only relevant resource groups |
+
+The provider clients are community libraries, not a claim of vendor-maintained SDK support. Reviewed dependency metadata for zitadel 5.7.7 uses Tonic/Prost 0.14 and optional Reqwest 0.12; keycloak 26.8.100 offers Reqwest 0.12/0.13 choices. Configure features and verify the actual dependency graph instead of assuming the newest top-level HTTP client unifies every transitive version. Prefer generated, typed clients where they cover the required calls; fill verified gaps with narrow typed adapters to official API contracts, not untyped HTTP request bags or a fork of an IAM product.
+
+Application-owned `IdentityDirectory` and `IdentityProvisioner` ports separate reading users from authorized administrative changes. Their contracts describe external subject identity, user summaries, and capabilities such as creating/disabling users or assigning grants where supported. Roles, organizations, realms, and groups are not silently treated as equivalent across providers. Advertise unsupported operations explicitly. Scope provider credentials to the intended tenant/project/realm and operations; do not require global ownership for ordinary runtime authentication.
+
+[SCIM provisioning](https://zitadel.com/docs/apis/scim2) is another adapter candidate when a deployment implements the necessary operations. ZITADEL documents its SCIM interface as preview; do not assume every provider has compatible SCIM support or that it covers project-role assignment. Generic OIDC login must work without the optional administration adapter or administrative credentials. No Keycloak/ZITADEL server is added to this service's deployment by this decision. See [identity ownership](security.md#provider-administration).
+
+## OpenTelemetry is required
+
+OpenTelemetry instrumentation and integration are a required product capability, not an exporter to consider only after deployment. `tracing` remains the Rust event/span facade and bridges into the official [OpenTelemetry Rust implementation](https://github.com/open-telemetry/opentelemetry-rust).
+
+| Component | Observed version | Responsibility |
+| --- | --- | --- |
+| opentelemetry + opentelemetry_sdk | 0.33.1 | Telemetry APIs, resources, trace/log providers and meter provider |
+| [opentelemetry-otlp](https://docs.rs/opentelemetry-otlp/latest/opentelemetry_otlp/) | 0.33.1 | Traces, metrics, and logs exported through standard OTLP |
+| [tracing-opentelemetry](https://docs.rs/tracing-opentelemetry/latest/tracing_opentelemetry/) | 0.34.0 | Bridge tracing spans to OpenTelemetry traces |
+| [opentelemetry-appender-tracing](https://docs.rs/opentelemetry-appender-tracing/latest/opentelemetry_appender_tracing/) | 0.33.1 | Bridge tracing events to OpenTelemetry log records, including trace/span correlation |
+
+Reviewed dependency metadata confirms tracing-opentelemetry 0.34.0 targets OpenTelemetry 0.33, while the log appender targets 0.33.1. Resolve and test that family together. tracing-opentelemetry alone is not an OTLP log pipeline. Prefer explicit OpenTelemetry metric instruments over accidental metrics extracted from arbitrary log fields. The official project currently distinguishes stable logs/metrics from beta trace APIs/SDK/exporter; do not describe every signal as stable or blindly copy examples from older release families.
+
+The server must initialize all three signal pipelines, with bounded batching, export timeouts, sampling/cardinality limits, and graceful flush/shutdown. Support standard OTEL endpoint/protocol/resource configuration. OTLP can target an external Collector or compatible backend such as SigNoz; the product does not require its own telemetry service/container, vendor-specific exporter, or hardcoded backend address. Export destination and credentials are deployment configuration; telemetry backend failure must not block shell execution or grow an unbounded queue. Suppress exporter self-logging loops.
+
+Instrument MCP/API requests, authorization outcome, device connect/disconnect/reconnect, operation dispatch/execution, transfer lifecycle, and persistence latency. Resource identity includes stable service name/version, instance identity, and deployment environment. Metrics use bounded dimensions such as operation, transport, backend, and outcome; device/user/operation UUIDs belong in appropriately controlled traces/logs, not unbounded metric labels. Redact credentials, command arguments, paths, terminal content, and file payloads by default. Audit retention remains separate from sampled operational traces.
+
+Client instrumentation and cross-process context propagation are required too. Carry validated, size-bounded W3C trace context in HTTP/gRPC metadata and the versioned private envelope for multiplexed device operations; context never grants authorization. Keep telemetry out of domain models. Choose direct OTLP export or an authenticated, bounded server-mediated telemetry adapter according to measured embedded budgets; do not pull the server/MCP/ORM stack into the client to obtain telemetry. Collector availability is not a precondition for running an approved device.
+
+Acceptance must demonstrate correlated traces across MCP/server/device, metric export, real OTLP log records with trace correlation, queue limits during collector failure, redaction, and shutdown flushing. No such runtime acceptance is claimed by the documentation-only bootstrap.
+
 ## Storage and migrations
 
 Select [SeaORM](https://www.sea-ql.org/SeaORM/docs/index/) with SeaORM Migration. SeaORM 2.0.4 was current at review and its [manifest](https://github.com/SeaQL/sea-orm/blob/2.0.4/Cargo.toml) uses SQLx 0.9.0. Both report Rust 1.94 as their minimum, compatible with our pinned Rust 1.95 toolchain at the declared-version level. Actual compilation remains to be verified when dependencies are added.
@@ -69,7 +108,7 @@ Put authoritative device `.proto` files in `shared/protocol/proto`, generate bin
 
 - [config-rs](https://docs.rs/config/latest/config/) 0.15.27 plus Serde: load defaults, optional TOML, environment, then explicit CLI overrides, into narrow typed settings owned by the appropriate runtime. Validate before startup. Do not create a shared global bag of every service's settings. Enable only necessary file-format features. Secrets remain separately supplied and redacted; PostgreSQL connection strings containing passwords are secrets.
 - [Clap](https://github.com/clap-rs/clap) 4.6.7: CLI parsing and help for server/client, including explicit server address and capability switches. The client may use a smaller settings loader if a multi-source configuration framework is unnecessary; retain the same precedence and typed validation.
-- [tracing](https://github.com/tokio-rs/tracing) 0.1.44 with tracing-subscriber: structured logs/spans and correlation. Add exporters only when a concrete deployment requires them. Avoid raw output/secret logging and a mandatory telemetry service.
+- [tracing](https://github.com/tokio-rs/tracing) 0.1.44 with tracing-subscriber: structured events/spans bridged into the mandatory [OpenTelemetry pipelines](#opentelemetry-is-required). The collector/backend is configured externally; instrumentation is not deferred. Keep local diagnostic output useful without duplicating exported records.
 - [portable-pty](https://docs.rs/portable-pty/latest/portable_pty/) 0.9.0: preferred first terminal-adapter evaluation, independent of what a reference product chose. Verify PTY/ConPTY lifecycle, child reaping, blocking behavior, and target support before adopting. It is not proof of universal embedded support.
 - Cargo workspace, Rust 2024 edition, rustup-pinned toolchain, committed Cargo.lock, rustfmt, Clippy, and Windows/Linux CI already form the build foundation. Do not add a second build system. Extend CI with Protobuf generation checks, affected crate checks, and real SQLite/PostgreSQL migration/repository contracts when those implementations exist.
 

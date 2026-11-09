@@ -20,6 +20,14 @@ Human browser sign-in uses the provider's supported authorization-code flow with
 
 Follow the applicable MCP authorization specification for discovery and protected-resource behavior when implementing standalone MCP authorization. Do not ship a homemade authorization server. Keep provider login independent of local device authorization decisions.
 
+## Provider administration
+
+Authentication and identity administration have separate contracts. Generic OIDC login and access-token verification do not depend on administrative provider access. User/role provisioning, when enabled by the operator, goes through application-owned directory/provisioning ports with separate provider adapters. [Selected clients and limitations](stack.md#external-identity-and-user-administration) cover ZITADEL, Keycloak, and conditional SCIM support. A provider SDK is confined to its adapter; its identifiers, models, roles, and credential helpers must not become the application's domain.
+
+The external provider owns login credentials, MFA, and account lifecycle. Store only external subject references, necessary cached profile metadata, and application-specific device/access bindings locally; key subjects by issuer and subject together. Do not build a duplicate password/user directory in SQLite. Provider grants can drive configured device/group access policy; local bindings describe Remote Device Commander resources rather than copying the provider's identity system.
+
+Administrative service credentials are optional, scoped to the configured tenant/project/realm and requested capabilities, and separate from runtime login/token verification. Do not acquire admin access through a human password, automatically create provider users on sign-in, or run global provisioning at every service startup. Operator-approved administrative actions must be authorized and audited; administrative APIs are not arbitrary default MCP tools. An unsupported provisioning operation returns a clear capability error without disabling OIDC authentication or silently switching providers. No new authorization-server deployment is required by adding a client adapter.
+
 ## Standalone mode
 
 The external provider authenticates callers. The server maps validated identities to explicit device/group permissions and allowed capabilities. Unassigned callers receive an informative access-denied result. List operations must not leak inaccessible devices. Enrollment and access administration require separate administrative permission.

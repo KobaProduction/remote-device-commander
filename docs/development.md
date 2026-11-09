@@ -36,6 +36,8 @@ The first vertical slice must enroll an approved Windows and Linux client, list 
 
 Include rejected/unapproved/revoked devices, denied users, disconnect/reconnect, duplicate commands, indeterminate post-crash outcomes, process exit and reaping, output gaps/backpressure, corrupt/out-of-order chunks, traversal/symlink paths, and transfer expiry. Verify that GUI capabilities remain unavailable unless explicitly built and enabled.
 
+Verify mandatory OpenTelemetry with a real OTLP receiver: correlated server/device traces, metrics, log records, redaction, bounded collector-failure behavior, and shutdown flushing. Verify OIDC without provider-admin credentials; test enabled provisioning adapters independently with their advertised capabilities and scoped service credentials. These are future implementation acceptance checks, not tests added to the bootstrap.
+
 The initial work is terminal/files, enrollment, and interoperability. Desktop automation and a rich operator panel follow later. Architecture documents describe requirements, not promises that these features are already implemented.
 
 ## Reference material

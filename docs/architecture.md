@@ -57,6 +57,7 @@ OS-specific implementations belong in terminal/filesystem/identity adapters. gRP
 
 - Device registry: approval, metadata, capability inventory, online state, groups, and revocation.
 - Access: authenticated caller, allowed devices and operations, integration trust boundary.
+- External identity administration: optional typed directory/provisioning ports, separate from generic login/token verification, with scoped provider adapters and no duplicated credential store.
 - Operations: routing, durable operation identity, delivery/reconciliation, lifecycle, and audit.
 - Presentation: MCP schemas/results and optional operator API/UI over the same use cases.
 
@@ -71,3 +72,5 @@ Introduce `shared/protocol/proto` and generated Rust bindings when the first wir
 Use concrete Rust structs, enums, and newtypes. Use UUID-backed identities for devices, sessions, operations, and transfers; keep operating-system PIDs and external compatibility fields separate. Avoid untyped JSON maps in application/domain code. JSON is a boundary format for MCP.
 
 Return stable error codes with structured details and retryability. Presentations may localize messages; clients must not parse English/Russian prose to determine behavior. Logs correlate device, session, operation, and transfer identifiers without recording credentials or file/terminal contents by default.
+
+OpenTelemetry traces, metrics, logs, and bounded context propagation are mandatory infrastructure capabilities. Runtime composition owns providers/exporters and telemetry configuration; domain/application logic remains independent of the SDK. See the [required OpenTelemetry stack](stack.md#opentelemetry-is-required) for bridges, export, redaction, cardinality, and embedded-client constraints.

@@ -15,6 +15,7 @@ The Rust device client opens an outbound connection to a self-hosted Rust server
 - Two interchangeable device transports: bidirectional gRPC and WSS with Protobuf, sharing one application protocol.
 - Device enrollment, approval, scoped access, and revocation.
 - Generic external OpenID Connect/OAuth integration and an explicit trusted-service integration mode.
+- Required OpenTelemetry traces, metrics, and logs with configurable OTLP export and cross-process correlation.
 
 Later desktop builds may add screenshots, input, and clipboard. These capabilities require explicit operator enablement and are excluded from the minimal build.
 
