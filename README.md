@@ -6,6 +6,8 @@ Remote terminal and file operations for AI agents across Windows, Linux, and emb
 
 The Rust device client opens an outbound connection to a self-hosted Rust server. The server exposes MCP tools to authorized consumers. It works independently; Briareus can integrate it as an external MCP service.
 
+**Implementation decision:** build our own Rust implementation, using Remote Desktop Commander as the reference for familiar MCP tools and behavior. Prefer Rust for the client, server, protocol, CLI, and adapters; reuse suitable libraries behind explicit interfaces. The [reference projects and research notes](docs/references.md) explain what to study and where the alternatives differ from our requirements.
+
 ## First release scope
 
 - Interactive terminals on Windows and Linux: launch, input, output, session listing, termination, and reconnect handling.
@@ -33,6 +35,7 @@ Each service will separate domain, application, adapters, and runtime into crate
 - [Authentication, enrollment, and permissions](docs/security.md)
 - [Platforms and build profiles](docs/platforms.md)
 - [Development and verification](docs/development.md)
+- [Reference projects and implementation decision](docs/references.md)
 
 ## Build the foundation
 

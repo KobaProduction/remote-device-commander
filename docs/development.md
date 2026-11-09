@@ -38,7 +38,8 @@ The initial work is terminal/files, enrollment, and interoperability. Desktop au
 
 ## Reference material
 
-- [Reference MCP tool implementation](https://github.com/wonderwhy-er/DesktopCommanderMCP): compatibility vocabulary only; do not inherit its cloud architecture.
+- [Reference projects and implementation decision](references.md): source links, reuse candidates, limitations, and the decision to implement our own Rust product.
+- [Reference MCP tool implementation](https://github.com/wonderwhy-er/DesktopCommanderMCP): tool schemas and observable behavior; do not inherit its cloud architecture. Preserve compatibility through explicit mappings and behavioral fixtures.
 - [gRPC concepts](https://grpc.io/docs/what-is-grpc/core-concepts/).
 - [Rust target support](https://doc.rust-lang.org/rustc/platform-support.html).
 - [OpenIPC toolchains](https://github.com/OpenIPC/toolchains).

@@ -2,6 +2,10 @@
 
 This document records the agreed design. Unless explicitly described in the README as implemented, these are implementation requirements.
 
+## Implementation decision
+
+Build an independent Rust implementation with Remote Desktop Commander-compatible MCP behavior as the reference target. The client, server, protocol implementation, CLI, and OS/integration adapters should use Rust wherever practical. Reuse maintained libraries through application-owned ports instead of implementing every low-level mechanism ourselves. External identity providers remain external; this decision does not introduce a custom authorization server. The [reference register](references.md) records candidate libraries and alternative systems; none has been adopted as the product's upstream or runtime dependency.
+
 ## System boundary
 
 ```text
