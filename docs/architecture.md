@@ -1,0 +1,67 @@
+# Architecture and ownership
+
+This document records the agreed design. Unless explicitly described in the README as implemented, these are implementation requirements.
+
+## System boundary
+
+```text
+AI / MCP consumer ---- MCP over HTTPS ----> Rust server
+Briareus ------------ MCP over HTTPS ----> Rust server
+                                                ^
+                                                | outbound device connection
+                                                | gRPC or WSS + Protobuf
+                                           Rust client
+                                                |
+                                      OS terminal and filesystem
+```
+
+The device client is a connector, not an MCP client or an AI agent. It initiates the connection using an operator-supplied server address. Devices do not require inbound publicly reachable ports. The server routes authorized operations to approved devices.
+
+The server is one independently deployable service initially. Enrollment, device registry, command routing, and MCP presentation are modules within it; they do not justify separate discovery, identity, or routing microservices. A small operator UI may be added later over the same application ports. A UI is not required in the first bootstrap.
+
+Briareus consumes this product through MCP and authorized management interfaces. It must not maintain a fork of its business logic. The server must remain usable without Briareus.
+
+## Monorepo and dependency direction
+
+Client and server share a Cargo workspace, not an undifferentiated dependency graph. Each must remain independently buildable, packageable, and releasable. Heavy server dependencies must never enter the minimal client through a shared crate.
+
+When implementation begins, each service owns:
+
+| Layer | Responsibility | Allowed dependencies |
+| --- | --- | --- |
+| `domain` | Entities, value objects, state transitions, capability/access policies | Standard library and narrowly justified domain-only dependencies |
+| `application` | Use cases, typed commands/results, ports, orchestration | Its domain and abstract ports |
+| `adapters` | OS execution, filesystem, transport, persistence, MCP/OIDC translation | Application/domain and relevant external libraries |
+| `runtime` | CLI/config loading, lifecycle, dependency composition | Selected adapters and application |
+
+Use separate crates to enforce meaningful boundaries. Domain and application crates must not import gRPC, WebSocket, MCP, HTTP, ORM, OIDC SDK, or generated Protobuf models. Transport DTOs map to application commands at the boundary. The runtime wires ports to implementations; use cases never instantiate concrete connectors.
+
+These directories are a target ownership map, not a request to create empty crates. Move the bootstrap binary into a runtime crate when adding the first application/domain implementation. Establish the boundary before adding business logic.
+
+## Client contexts
+
+- Device identity: persisted device UUID/key material and enrollment state; metadata is descriptive.
+- Terminal: sessions, process lifecycle, input/output cursors, cancellation, limits, and child reaping.
+- Files: authorized paths, bounded transfers, resume state, integrity checks, and atomic publication.
+- Connection: negotiated capabilities, heartbeat, reconnect, acknowledgement, and backpressure.
+
+OS-specific implementations belong in terminal/filesystem/identity adapters. gRPC and WSS connectors implement one transport port; neither owns execution policy or duplicates the session state machine.
+
+## Server contexts
+
+- Device registry: approval, metadata, capability inventory, online state, groups, and revocation.
+- Access: authenticated caller, allowed devices and operations, integration trust boundary.
+- Operations: routing, durable operation identity, delivery/reconciliation, lifecycle, and audit.
+- Presentation: MCP schemas/results and optional operator API/UI over the same use cases.
+
+Persistence is an application port with an external adapter. PostgreSQL is the initial server persistence direction, with no embedded SQL dependency on devices. A broker is not mandatory. Retention and storage limits are explicit configuration, not unlimited logs/output.
+
+## Shared code
+
+Introduce `shared/protocol/proto` and generated Rust bindings when the first wire contract is implemented. Only versioned wire contracts and narrowly scoped interoperability components belong there. Client/server domain models, global configuration, utility dumping grounds, and provider-specific auth logic do not.
+
+## Data and errors
+
+Use concrete Rust structs, enums, and newtypes. Use UUID-backed identities for devices, sessions, operations, and transfers; keep operating-system PIDs and external compatibility fields separate. Avoid untyped JSON maps in application/domain code. JSON is a boundary format for MCP.
+
+Return stable error codes with structured details and retryability. Presentations may localize messages; clients must not parse English/Russian prose to determine behavior. Logs correlate device, session, operation, and transfer identifiers without recording credentials or file/terminal contents by default.

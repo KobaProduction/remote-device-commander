@@ -1,0 +1,46 @@
+# Development
+
+## Foundation status
+
+The workspace contains two dependency-free bootstrap binaries. Their only successful invocation is `--version`; other invocations return a clear not-implemented message. There are no remote listeners, protocol implementations, domain models, or behavioral tests yet.
+
+This deliberately keeps the initial foundation small. Add domain/application crates and their dependency boundaries before implementing execution, registry, or access logic. Add shared generated contracts only with the first real Protobuf schema. Implement adapters against application-owned Rust traits rather than duplicating use cases per transport.
+
+## Local checks
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --all-targets --locked
+```
+
+The pinned toolchain and committed Cargo.lock make the build reproducible at the Rust dependency level. CI runs these checks and executable version smoke checks on Windows and Linux. A passing bootstrap build proves no terminal/network behavior; the empty behavioral test suite is not functional acceptance.
+
+During development, run checks for the affected package/behavior and batch related changes. Run the final workspace suite once before publication. Avoid repeated full-system runs without new evidence or changes.
+
+## Code contracts
+
+- Use typed domain/application models and explicit error enums; validate untrusted input at adapters.
+- Domain code does not import transport, SDK, persistence, or OS execution implementations.
+- Keep dependencies minimal and scoped to the owning crate; no server dependency through a shared client crate.
+- Keep functions focused; split mixed responsibilities and long control flows rather than hiding them behind a generic dispatcher. Add measurable complexity checks when substantive logic arrives.
+- Unsafe Rust is forbidden by default. Any OS integration requiring it needs a narrowly isolated, reviewed exception with documented safety invariants.
+- Production `unwrap`/`expect` is denied. Handle external failures explicitly and preserve useful error context.
+- Do not log credentials or raw content by default. Examples use placeholders, not a particular node/domain/provider.
+
+## First functional acceptance
+
+The first vertical slice must enroll an approved Windows and Linux client, list it through MCP, execute a terminal command, interact with/read/terminate a session, and transfer a file in each direction. Run this against both gRPC and WSS with the same behavior contracts.
+
+Include rejected/unapproved/revoked devices, denied users, disconnect/reconnect, duplicate commands, indeterminate post-crash outcomes, process exit and reaping, output gaps/backpressure, corrupt/out-of-order chunks, traversal/symlink paths, and transfer expiry. Verify that GUI capabilities remain unavailable unless explicitly built and enabled.
+
+The initial work is terminal/files, enrollment, and interoperability. Desktop automation and a rich operator panel follow later. Architecture documents describe requirements, not promises that these features are already implemented.
+
+## Reference material
+
+- [Reference MCP tool implementation](https://github.com/wonderwhy-er/DesktopCommanderMCP): compatibility vocabulary only; do not inherit its cloud architecture.
+- [gRPC concepts](https://grpc.io/docs/what-is-grpc/core-concepts/).
+- [Rust target support](https://doc.rust-lang.org/rustc/platform-support.html).
+- [OpenIPC toolchains](https://github.com/OpenIPC/toolchains).
+- [libcurl WebSocket API](https://curl.se/libcurl/c/libcurl-ws.html).
+- [MCP authorization](https://modelcontextprotocol.io/specification/2025-06-18/basic/authorization): recheck the applicable specification when implementing.

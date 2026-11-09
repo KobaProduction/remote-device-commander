@@ -1,0 +1,51 @@
+# Remote Device Commander MCP
+
+Remote terminal and file operations for AI agents across Windows, Linux, and embedded Linux devices.
+
+**Status: architecture and build foundation.** The workspace builds two bootstrap executables; remote connections, MCP tools, enrollment, terminal execution, and file transfer are not implemented yet. This is not a deployable remote-control service.
+
+The Rust device client opens an outbound connection to a self-hosted Rust server. The server exposes MCP tools to authorized consumers. It works independently; Briareus can integrate it as an external MCP service.
+
+## First release scope
+
+- Interactive terminals on Windows and Linux: launch, input, output, session listing, termination, and reconnect handling.
+- File upload/download in bounded, resumable chunks; base64 at the MCP boundary and binary bytes on the device connection.
+- Two interchangeable device transports: bidirectional gRPC and WSS with Protobuf, sharing one application protocol.
+- Device enrollment, approval, scoped access, and revocation.
+- Generic external OpenID Connect/OAuth integration and an explicit trusted-service integration mode.
+
+Later desktop builds may add screenshots, input, and clipboard. These capabilities require explicit operator enablement and are excluded from the minimal build.
+
+## Repository
+
+```text
+services/client/    Rust device executable; separate build and dependencies
+services/server/    Rust MCP/control server executable
+docs/              Architecture, contracts, security, targets, and development
+```
+
+Each service will separate domain, application, adapters, and runtime into crates as those implementations arrive. The current entry points contain no business logic. No empty adapter trees or speculative shared utility packages are included.
+
+## Documentation
+
+- [System architecture and ownership](docs/architecture.md)
+- [Protocol, terminal, and file contracts](docs/protocol.md)
+- [Authentication, enrollment, and permissions](docs/security.md)
+- [Platforms and build profiles](docs/platforms.md)
+- [Development and verification](docs/development.md)
+
+## Build the foundation
+
+Install Rust through rustup. The repository pins its toolchain in `rust-toolchain.toml`.
+
+```sh
+cargo build --workspace --locked
+cargo run -p rdc-client -- --version
+cargo run -p rdc-server -- --version
+```
+
+Running either executable without `--version` reports the unimplemented runtime and exits unsuccessfully. No listener is opened and no target commands are executed.
+
+## License
+
+[MIT](LICENSE), copyright Arthur Koba.
