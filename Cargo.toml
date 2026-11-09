@@ -1,5 +1,12 @@
 [workspace]
-members = ["services/client", "services/server"]
+members = [
+    "services/client/domain",
+    "services/client/application",
+    "services/client/runtime",
+    "services/server/domain",
+    "services/server/application",
+    "services/server/runtime",
+]
 resolver = "3"
 
 [workspace.package]

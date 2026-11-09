@@ -6,7 +6,7 @@ This document records the agreed design. Unless explicitly described in the READ
 
 Build an independent Rust implementation with Remote Desktop Commander-compatible MCP behavior as the reference target. The client, server, protocol implementation, CLI, and OS/integration adapters should use Rust wherever practical. Reuse maintained libraries through application-owned ports instead of implementing every low-level mechanism ourselves. External identity providers remain external; this decision does not introduce a custom authorization server. The [reference register](references.md) records candidate libraries and alternative systems; none has been adopted as the product's upstream or runtime dependency.
 
-Select infrastructure from the current Rust ecosystem, independently of the libraries used by reference applications. The [stack decision](stack.md) selects Tokio/Axum, the official MCP SDK, Tonic/Prost, typed boundary tooling, and SeaORM with SQLite by default and optional PostgreSQL. Selection is documented; these libraries are not yet installed in the bootstrap packages.
+Select infrastructure from the current Rust ecosystem, independently of the libraries used by reference applications. The [stack decision](stack.md) selects Tokio/Axum, the official MCP SDK, Tonic/Prost, typed boundary tooling, and SeaORM with SQLite by default and optional PostgreSQL. Domain/application foundations are now present; those infrastructure libraries have not yet been integrated into the executable runtimes.
 
 ## System boundary
 
@@ -42,7 +42,7 @@ When implementation begins, each service owns:
 
 Use separate crates to enforce meaningful boundaries. Domain and application crates must not import gRPC, WebSocket, MCP, HTTP, ORM, OIDC SDK, or generated Protobuf models. Transport DTOs map to application commands at the boundary. The runtime wires ports to implementations; use cases never instantiate concrete connectors.
 
-These directories are a target ownership map, not a request to create empty crates. Move the bootstrap binary into a runtime crate when adding the first application/domain implementation. Establish the boundary before adding business logic.
+This ownership map now has concrete domain and application crates under each service, and the existing executable entry points live under each service's runtime crate. No adapters directory is created until a real implementation needs one. The current dependency graph and implemented invariants are recorded in [foundation](foundation.md).
 
 ## Client contexts
 

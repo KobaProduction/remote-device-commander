@@ -1,0 +1,15 @@
+[package]
+name = "rdc-client-domain"
+description = "Client domain layer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+uuid = { version = "1", default-features = false, features = ["std"] }

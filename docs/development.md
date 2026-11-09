@@ -2,9 +2,11 @@
 
 ## Foundation status
 
-The workspace contains two dependency-free bootstrap binaries. Their only successful invocation is `--version`; other invocations return a clear not-implemented message. There are no remote listeners, protocol implementations, domain models, or behavioral tests yet.
+The workspace contains six crates: client/server `domain`, `application` and `runtime`. Domain code implements UUID-backed entity identities, state transitions and basic invariants. Application code defines asynchronous ports, server authorization/approval/queueing scenarios, and client session/transfer state tracking. In-memory port-contract tests cover denied access, revocation, duplicate requests, concurrent-state guards and contiguous cursors. See [foundation map](foundation.md).
 
-This deliberately keeps the initial foundation small. Add domain/application crates and their dependency boundaries before implementing execution, registry, or access logic. Add shared generated contracts only with the first real Protobuf schema. Implement adapters against application-owned Rust traits rather than duplicating use cases per transport.
+The two executable runtimes remain nonfunctional bootstraps. Their only successful invocation is `--version`; other invocations return a not-implemented message. There are no remote listeners, protocol implementations, OS execution, authentication adapters, migrations or real file transfer. A passing unit test is not proof of remote-control functionality.
+
+Introduce concrete adapters only alongside the first real behavior. Add shared generated contracts only with the first versioned Protobuf schema. Keep OS, network and database SDKs outside domain/application crates.
 
 Follow the [stack decision](stack.md) when adding dependencies. It records independently reviewed library choices, default SQLite and optional PostgreSQL, schema ownership, and tooling. These choices do not mean dependencies have already been added or integration-tested. Add the compatible versions and minimal features to the owning crates with the first real implementation, then commit the resulting lockfile. Reference application dependency lists are not templates for our manifests.
 
@@ -16,7 +18,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --all-targets --locked
 ```
 
-The pinned toolchain and committed Cargo.lock make the build reproducible at the Rust dependency level. CI runs these checks and executable version smoke checks on Windows and Linux. A passing bootstrap build proves no terminal/network behavior; the empty behavioral test suite is not functional acceptance.
+The pinned toolchain and committed Cargo.lock make the build reproducible at the Rust dependency level. CI runs these checks and executable version smoke checks on Windows and Linux. Unit and in-memory port tests verify the stated invariants only; they do not establish network/OS behavior or runtime acceptance.
 
 During development, run checks for the affected package/behavior and batch related changes. Run the final workspace suite once before publication. Avoid repeated full-system runs without new evidence or changes.
 

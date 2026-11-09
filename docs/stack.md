@@ -1,6 +1,6 @@
 # Rust stack and contract decisions
 
-Reviewed on 2026-11-09 using official documentation, source manifests, and crates.io metadata. This is the selected implementation direction, not a claim that integrations or target builds already work. The bootstrap remains dependency-free. Add libraries with their actual owning adapters and verify the resolved graph, rather than installing every candidate in advance.
+Reviewed on 2026-11-09 using official documentation, source manifests, and crates.io metadata. This is the selected implementation direction, not a claim that integrations or target builds already work. The executable bootstraps remain dependency-free; the pure domain crates now depend on uuid for typed identities. The selected infrastructure stack has not yet been integrated. Add libraries with their actual owning adapters and verify the resolved graph, rather than installing every candidate in advance.
 
 ## Selection policy
 

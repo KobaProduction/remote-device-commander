@@ -1,0 +1,15 @@
+[package]
+name = "rdc-server-application"
+description = "Server application layer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rdc-server-domain = { path = "../domain" }
