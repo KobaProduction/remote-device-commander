@@ -39,6 +39,24 @@ Each service will separate domain, application, adapters, and runtime into crate
 - [Development and verification](docs/development.md)
 - [Reference projects and implementation decision](docs/references.md)
 
+## Agent workflow and local quality gate
+
+Agents start from [AGENTS.md](AGENTS.md), which routes on demand to the
+canonical [AI Agent Workflow](https://github.com/ArthurKoba/ai-agent-workflow)
+skills and the appropriate project contracts. The workflow is **linked, not
+vendored**; read selected upstream skills fully when needed.
+
+Enable the tracked, fail-closed Git pre-push hook in every new checkout:
+
+```sh
+git config --local core.hooksPath .githooks
+./scripts/verify.sh
+```
+
+The hook and CI use the same script; Git hooks are not automatically enabled
+by simply cloning the repository. It checks formatting, Clippy, tests, build
+and bootstrap version commands before publication.
+
 ## Build the foundation
 
 Install Rust through rustup. The repository pins its toolchain in `rust-toolchain.toml`.

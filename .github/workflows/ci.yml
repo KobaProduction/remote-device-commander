@@ -21,13 +21,6 @@ jobs:
           persist-credentials: false
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-      - name: Check lints
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Test workspace
-        run: cargo test --workspace --all-targets --locked
-      - name: Check client bootstrap
-        run: cargo run --locked -p rdc-client -- --version
-      - name: Check server bootstrap
-        run: cargo run --locked -p rdc-server -- --version
+      - name: Verify Rust workspace (same gate as pre-push)
+        shell: bash
+        run: ./scripts/verify.sh

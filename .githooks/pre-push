@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Preserve a Git-transport guard installed in the conventional hooks directory.
+# core.hooksPath would otherwise hide that guard.
+managed_guard="$(git rev-parse --git-path hooks/pre-push)"
+if [[ -x "$managed_guard" && ! "$managed_guard" -ef "$0" ]]; then
+    "$managed_guard" "$@"
+fi
+
+repo_root="$(git rev-parse --show-toplevel)"
+"$repo_root/scripts/verify.sh"
