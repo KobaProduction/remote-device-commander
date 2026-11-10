@@ -4,7 +4,7 @@ Remote terminal, file transfer and device-local HTTP proxy for AI agents across 
 
 **Status: architecture and build foundation.** The workspace builds two bootstrap executables; remote connections, MCP tools, enrollment, terminal execution, file transfer and HTTP reverse proxy are not implemented yet. This is not a deployable remote-control service.
 
-The Rust device client opens an outbound connection to a self-hosted Rust server. The server exposes MCP tools to authorized consumers. It works independently; Briareus can integrate it as an external MCP service.
+The intended Rust device client will open an outbound connection to a self-hosted Rust server. The server will expose MCP tools to authorized consumers. It works independently; Briareus can integrate it as an external MCP service.
 
 **Implementation decision:** build our own Rust implementation, using Remote Desktop Commander as the reference for familiar MCP tools and behavior. Prefer Rust for the client, server, protocol, CLI, and adapters; reuse suitable libraries behind explicit interfaces. The [reference projects and research notes](docs/references.md) explain what to study and where the alternatives differ from our requirements.
 
@@ -12,9 +12,9 @@ The Rust device client opens an outbound connection to a self-hosted Rust server
 
 - Multiple interactive terminal sessions on Windows and Linux, addressed by explicit `terminal_session_uuid` (no implicit default): launch, input, output, list, terminate and reconcile after reconnect.
 - File upload/download identified by `transfer_uuid`, in bounded resumable chunks; base64 at the MCP boundary and binary bytes on the device connection.
-- Approved HTTP reverse proxy to device-local services (including HTTP MCP) through `proxy_session_uuid`, over the outbound device connection.
+- Device-local HTTP/MCP reverse proxy over the existing outbound connection, **disabled by default**. Proposed `rdc-client --enable-http-proxy` opt-in flag at device startup (not implemented yet); when enabled, `proxy_session_uuid` identifies an active proxy route.
 - Two interchangeable device transports: bidirectional gRPC and WSS with Protobuf, sharing one application protocol.
-- Device enrollment, approval, direct per-device scoped grants, multi-consumer `AccessSession` and revocation; `DeviceGroup` excluded from MVP.
+- Device enrollment, approval, normal per-device access, optional shared `AccessSession` as a management context (not a new role/permission layer), and revocation; `DeviceGroup` excluded from MVP.
 - Generic external OpenID Connect/OAuth integration and an explicit trusted-service integration mode.
 - Required OpenTelemetry traces, metrics, and logs with configurable OTLP export and cross-process correlation.
 
@@ -57,8 +57,10 @@ git config --local core.hooksPath .githooks
 ```
 
 The hook and CI use the same script; Git hooks are not automatically enabled
-by simply cloning the repository. It checks formatting, Clippy, tests, build
-and bootstrap version commands before publication.
+by simply cloning the repository. GitHub Actions runs for source/tooling changes,
+**not for Markdown-only documentation changes**. It checks formatting, Clippy,
+tests, build and bootstrap version commands; it neither launches RDC on a device
+nor performs remote operations.
 
 ## Build the foundation
 

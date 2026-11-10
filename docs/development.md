@@ -16,7 +16,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --all-targets --locked
 ```
 
-The pinned toolchain and committed Cargo.lock make the build reproducible at the Rust dependency level. CI runs these checks and executable version smoke checks on Windows and Linux. A passing bootstrap build proves no terminal/network behavior; the empty behavioral test suite is not functional acceptance.
+The pinned toolchain and committed Cargo.lock make the build reproducible at the Rust dependency level. CI runs these checks and executable version smoke checks on Windows and Linux for source/tooling changes; Markdown-only changes do not trigger CI. GitHub Actions is a build verification service, not part of the RDC runtime or remote command execution. A passing bootstrap build proves no terminal/network behavior; the empty behavioral test suite is not functional acceptance.
 
 During development, run checks for the affected package/behavior and batch related changes. Run the final workspace suite once before publication. Avoid repeated full-system runs without new evidence or changes.
 
@@ -32,13 +32,13 @@ During development, run checks for the affected package/behavior and batch relat
 
 ## First functional acceptance
 
-The first vertical slice must enroll an approved Windows and Linux client, list it through MCP, execute a terminal command, interact with/read/terminate multiple explicitly identified terminal sessions, transfer a file in each direction by `transfer_uuid`, and reach an approved device-local HTTP/MCP server through an authenticated `proxy_session_uuid`. Run this against both gRPC and WSS with the same behavior contracts.
+The first vertical slice must enroll an approved Windows and Linux client, list it through MCP, execute a terminal command, interact with/read/terminate multiple explicitly identified terminal sessions, transfer a file in each direction by `transfer_uuid`, and reach a device-local **loopback** HTTP/MCP server through `proxy_session_uuid` **only when the device client is launched with the explicit opt-in proxy flag**. Run this against both gRPC and WSS with the same behavior contracts.
 
-Include rejected/unapproved/revoked devices, denied users, multi-agent access-session authorization, missing/wrong session IDs, disconnect/reconnect, duplicate commands, indeterminate post-crash outcomes, process exit and reaping, output gaps/backpressure, corrupt/out-of-order chunks, traversal/symlink paths, transfer expiry, unauthorized HTTP origins/methods and MCP POST/SSE proxy compatibility. Verify that GUI capabilities remain unavailable unless explicitly built and enabled.
+Include rejected/unapproved/revoked devices, denied users, ordinary per-device caller authorization across a shared access context, missing/wrong session IDs, disconnect/reconnect, duplicate commands, indeterminate post-crash outcomes, process exit and reaping, output gaps/backpressure, corrupt/out-of-order chunks, traversal/symlink paths, transfer expiry, proxy-off refusal even when the server sends a request, proxy-on loopback-only routing, denied remote/LAN destinations, and MCP POST/SSE compatibility. Verify that GUI capabilities remain unavailable unless explicitly built and enabled.
 
 Verify mandatory OpenTelemetry with a real OTLP receiver: correlated server/device traces, metrics, log records, redaction, bounded collector-failure behavior, and shutdown flushing. Verify OIDC without provider-admin credentials; test enabled provisioning adapters independently with their advertised capabilities and scoped service credentials. These are future implementation acceptance checks, not tests added to the bootstrap.
 
-The initial work is terminal/files, approved HTTP proxy, enrollment, and interoperability. Desktop automation and a rich operator panel follow later. Architecture documents describe requirements, not promises that these features are already implemented.
+The initial work is terminal/files, startup-optional HTTP proxy, enrollment, and interoperability. Desktop automation and a rich operator panel follow later. Architecture documents describe requirements, not promises that these features are already implemented.
 
 ## Reference material
 

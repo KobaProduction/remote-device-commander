@@ -24,7 +24,7 @@ HTTP / MCP host ------ HTTPS proxy route ----> Rust server
                               OS terminal, filesystem, local HTTP services
 ```
 
-The device client is a connector, not an MCP client or an AI agent. It initiates the connection using an operator-supplied server address. Devices do not require inbound publicly reachable ports. The server routes authorized operations and approved HTTP reverse-proxy streams to enrolled devices. The device does not expose inbound public ports. [Proxy behavior and safety](http-proxy.md) are a separate contract.
+The device client is a connector, not an MCP client or an AI agent. It initiates the connection using an operator-supplied server address. Devices do not require inbound publicly reachable ports. The server routes authorized operations to enrolled devices, including HTTP reverse-proxy streams **only if the client was started with its opt-in proxy switch**. The device does not expose inbound public ports. [Proxy behavior and safety](http-proxy.md) are a separate contract.
 
 The server is one independently deployable service initially. Enrollment, device registry, command routing, and MCP presentation are modules within it; they do not justify separate discovery, identity, or routing microservices. A small operator UI may be added later over the same application ports. A UI is not required in the first bootstrap.
 
@@ -52,7 +52,7 @@ These directories are a target ownership map, not a request to create empty crat
 - Device identity: persisted device UUID/key material and enrollment state; metadata is descriptive.
 - Terminal: multiple explicit UUID-addressed sessions, process lifecycle, input/output cursors, cancellation, limits, and child reaping; no default terminal session.
 - Files: `transfer_uuid` for each authorized upload/download, bounded chunks, resume state, integrity checks, and atomic publication.
-- HTTP proxy: separately approved local HTTP/MCP endpoints and HTTP streaming through the existing authenticated connection, addressed by `proxy_session_uuid`.
+- HTTP proxy: **disabled by default**; the device process may enable it explicitly with the proposed `--enable-http-proxy` startup flag. The client advertises its current `http_proxy` capability and serves bounded loopback HTTP/MCP streams over the existing connection by `proxy_session_uuid` only when enabled.
 - Connection: negotiated capabilities, heartbeat, reconnect, acknowledgement, and backpressure; process incarnation is `ClientRuntime`, not an AI agent.
 
 OS-specific implementations belong in terminal/filesystem/identity adapters. gRPC and WSS connectors implement one transport port; neither owns execution policy or duplicates the session state machine.
@@ -60,10 +60,10 @@ OS-specific implementations belong in terminal/filesystem/identity adapters. gRP
 ## Server contexts
 
 - Device registry: approval, metadata, capability inventory, online state and revocation; **no DeviceGroup in MVP**.
-- Access: authenticated caller, per-device grants, shared `AccessSession` with per-consumer policy checks and integration trust boundary.
+- Access: authenticated caller, existing per-device access, optional shared `AccessSession` as a resource context (not a new membership or permissions system), and integration trust boundary.
 - External identity administration: optional typed directory/provisioning ports, separate from generic login/token verification, with scoped provider adapters and no duplicated credential store.
-- Operations: terminal, file and HTTP proxy routing, durable operation identity, delivery/reconciliation, lifecycle, and audit.
-- HTTP gateway: session-scoped authorized reverse proxy to device-local HTTP/MCP services, without a separate public device listener.
+- Operations: route terminal and file requests; track operation identity and reconciliation only when asynchronous or uncertain execution needs it. No generic Action entity or registry.
+- HTTP gateway: follow current device-client `http_proxy` capability; forward only to loopback HTTP/MCP targets. No endpoint registration/approval or extra per-proxy grant in MVP.
 - Presentation: MCP schemas/results and optional operator API/UI over the same use cases.
 
 Persistence is an application port with a SeaORM adapter. SQLite is the default server database: a local persistent file, without a separate database service. PostgreSQL is an optional backend for installations requiring greater write concurrency or future scale. Keep repository ports and domain models backend-independent; do not expose SeaORM entities, active models, or connections to use cases. Use versioned migrations tested against both backends. Driver selection and a connection URL select a backend, not an automatic data conversion. Devices have no server database or ORM dependency. A broker is not mandatory. Retention and storage limits are explicit configuration, not unlimited logs/output. See [storage policy](stack.md#storage-and-migrations).

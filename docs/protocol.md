@@ -64,24 +64,34 @@ Exact file-tool names remain to be finalized; they must remain separate from the
 
 ## HTTP reverse proxy to device-local services
 
-The proposed MVP includes an authorized **HTTP reverse proxy** to approved device-local
-HTTP/MCP services over the existing outbound device channel. It adds
-`HttpEndpoint` registrations, `ProxySession` with `proxy_session_uuid`,
-and separately correlated HTTP requests/response streams. It does **not**
-reuse terminal session IDs, grant arbitrary host/port access or expose an
-unauthenticated open proxy.
+The **device client controls proxy enablement at process startup**.
+Without its explicit `--enable-http-proxy` switch (proposed CLI, not yet
+implemented), the client advertises `http_proxy: false` or omits it.
+The server reads current negotiated capabilities, returns
+`CAPABILITY_DISABLED` for proxy methods when off, and cannot enable it
+remotely. The client checks the local flag again before performing HTTP
+I/O; startup without the flag always leaves it disabled. Reconnection
+renegotiates the effective capability.
 
-Both gRPC and binary WSS carry the same typed message families for opening
-and closing a proxy route, HTTP request/response headers, bounded body
-chunks, cancellation, errors and stream completion. Externally an authorized
-HTTPS route must preserve supported HTTP/MCP semantics, including
-request-scoped SSE responses. Exact field numbering and public method names
-are future contract decisions, not implemented here.
+When enabled, `proxy_open(device_uuid, loopback_port, base_path)` creates
+a `proxy_session_uuid`, `proxy_request(proxy_session_uuid, ...)` relays
+HTTP requests and streamed responses, and `proxy_close(proxy_session_uuid)`
+closes it. These are typed method contracts, not a generic `Action`
+registry. There is no separate `HttpEndpoint` registration entity, no
+published-route permission table, and no additional proxy-specific grant.
 
-See [HTTP proxy and MCP access contract](http-proxy.md) for endpoint
-allowlisting, SSRF prevention, authentication separation, streaming and
-MCP protocol-version compatibility.
+Both gRPC and binary WSS carry the same Protobuf request/response header,
+bounded body-chunk, stream-cancellation and completion message families.
+The only MVP device-side targets are explicitly selected **loopback ports**
+on `127.0.0.1` or `::1`, never arbitrary external destinations.
+An authenticated gateway URL derived from device UUID + port + path may
+expose a local MCP Streamable HTTP endpoint without separate endpoint
+publication state. The exact public route shape is pending
+interoperability verification.
+
+See [device opt-in HTTP reverse proxy](http-proxy.md) for the single
+startup switch, target restrictions, stream behavior and tests.
 
 ## Contract verification
 
-Run the same behavioral contract against both transports: handshake/version rejection, authorization, command deduplication, process exit, output ordering/cursors, bounded backpressure, disconnect/resume, revocation, transfer integrity, authorized HTTP proxy routing, MCP POST/SSE streams, and cancellation. Test transport-specific failures separately. These tests are acceptance requirements, not tests already present in this bootstrap.
+Run the same behavioral contract against both transports: handshake/version rejection, authorization, command deduplication, process exit, output ordering/cursors, bounded backpressure, disconnect/resume, revocation, transfer integrity, proxy-off rejection / proxy-on routing, MCP POST/SSE streams, and cancellation. Test transport-specific failures separately. These tests are acceptance requirements, not tests already present in this bootstrap.

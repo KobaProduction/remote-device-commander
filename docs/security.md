@@ -34,25 +34,38 @@ Administrative service credentials are optional, scoped to the configured tenant
 
 The external provider authenticates callers. The server maps validated identities to explicit per-device permissions and allowed capabilities. Unassigned callers receive an access-denied result without leaking inaccessible device identities. List operations must not leak inaccessible devices. Enrollment and access administration require separate administrative permission.
 
-## Shared management sessions and HTTP reverse-proxy trust
+## Shared management sessions and client-controlled proxy
 
-A server-owned `AccessSession` can be shared by several **independently
-authenticated** MCP consumers/AI agents for a single device. Each request
-re-evaluates its actual caller's direct-device `AccessGrant`, session
-participation and action scope. The access-session UUID is a resource locator,
-**not** proof of identity, a group grant or a reusable bearer credential.
-Per-caller actions remain attributable in audit.
+`AccessSession` is only a shared management context for one device, not
+another user/role/grant system. Several authenticated agents can reference
+resources in it when each already has ordinary **device access**. Caller
+identity remains verified at the RDC server. A session UUID does not grant
+access by itself.
 
-HTTP reverse proxy is a separately granted `http_proxy` capability. The
-RDC gateway must authenticate every external HTTP/MCP request, bind it to
-the scoped `proxy_session_uuid`, and verify a pre-registered device-local
-`HttpEndpoint` before forwarding. No arbitrary URL, network scan,
-unapproved origin or unauthenticated public proxy route is permitted;
-destination resolution and redirects need SSRF/rebinding controls. **Do
-not forward a token issued to RDC to a local MCP server**; downstream
-OAuth/credentials require an independently valid audience or an approved
-delegation design. Policy changes revoke new access and bound in-flight
-stream cancellation. See [HTTP proxy requirements](http-proxy.md).
+**HTTP proxy is disabled by default.** The *device operator* explicitly
+enables it when launching the RDC client (proposed future CLI flag
+`--enable-http-proxy`). The authenticated client then advertises
+`http_proxy: true` on its live connection. If the flag is absent, the
+server treats this capability as unavailable and rejects proxy requests.
+The client also refuses to perform proxy I/O when its local startup flag is
+off, even if the server attempts a request. A restart without the flag
+revokes the capability. The server cannot enable it remotely and no
+persisted proxy setting overrides the client.
+
+**Do not create separate proxy permissions, endpoint approval records or
+role hierarchies for MVP.** Existing caller authentication and device-level
+access remain mandatory on the server for HTTP proxy calls; a published
+URL or proxy ID is never authentication.
+
+For safety, the minimal enabled proxy targets literal loopback
+(`127.0.0.1`/`::1`) and an explicitly selected port, not arbitrary LAN
+or Internet URLs. All device-local loopback HTTP services may then be
+reachable to already-authorized RDC callers, including potentially
+sensitive local administrative APIs. This is an explicit consequence of
+the on/off switch, and the operator must trust those callers. Reject
+external redirects and unapproved addressing, enforce resource bounds,
+and never forward RDC bearer credentials to a local MCP service as if
+they were issued for that service. See [simple proxy design](http-proxy.md).
 
 ## Briareus integration mode
 
@@ -72,7 +85,7 @@ Revocation blocks new connections and further commands on existing connections w
 
 Run clients with the least OS privilege needed. Terminal access can exercise those privileges and is not a sandbox. File-root restrictions alone cannot confine a user who can run arbitrary shell commands; stronger isolation requires OS policy/containers or separate credentials.
 
-The proposed MVP capability set contains terminal/files/HTTP proxy, with each capability compiled and explicitly enabled according to the target profile. A constrained device may advertise no HTTP proxy if the build lacks it; the product-level proxy capability is still part of MVP requirements. Later screenshot, input, and clipboard capabilities require both compiled support and explicit operator enablement at launch. Report enabled capabilities during negotiation and authorize every invocation. No implicit enablement based on desktop detection.
+Terminal and files are core capabilities. HTTP proxy belongs to the product MVP but is **off unless the device client starts with its explicit proxy flag**. Even when the binary supports the feature, the server must use the currently negotiated `http_proxy` capability rather than assuming it is enabled. No remote request can activate it. Later screenshot, input, and clipboard capabilities require both compiled support and explicit operator enablement at launch. Report enabled capabilities during negotiation and authorize every invocation. No implicit enablement based on desktop detection.
 
 ## Configuration and audit
 

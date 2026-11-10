@@ -1,244 +1,122 @@
-# Device HTTP reverse proxy and local MCP access
+# Device HTTP reverse proxy — opt-in MVP
 
-**Status:** MVP design proposal, not implemented; see [Issue #2](https://github.com/KobaProduction/remote-device-commander/issues/2). This document owns **HTTP proxy semantics and safety**, while the [system entity model](system-model.md) owns identities and relationships and [protocol](protocol.md) owns device transport and Protobuf wire encoding.
+**Status:** design proposal, not implemented. Neither bootstrap executable currently supports HTTP proxy or its launch switch. [Entity model](system-model.md) defines identity; [device protocol](protocol.md) defines the gRPC/WSS frames. This page defines **only** the HTTP proxy's startup behavior, minimal calls and safety boundary.
 
-## Goal and scope
+## Activation is controlled by the device client
 
-Make an explicitly approved HTTP service running **on an enrolled device**
-reachable from an authorized remote consumer without opening a public inbound
-port on the device. The RDC client connects outbound to the RDC server over
-the existing authenticated gRPC or WSS device channel. The RDC server becomes
-an authorized HTTP reverse-proxy gateway; it relays HTTP request/response data
-over that channel to the local device client, which connects to its approved
-local target. This is *not* a general outbound HTTP client or open forward proxy.
+The operator decides whether to expose local HTTP services **when starting the RDC client on the device**. Proposed launch syntax:
 
-Primary use case: an MCP HTTP server runs at a local endpoint (such as
-`http://127.0.0.1:<approved-port>/mcp`), and an authenticated MCP host can
-connect through a **stable published RDC HTTPS route** independent of short-lived proxy sessions. Generic local HTTP APIs are also
-supported, allowing agents to inspect authorized response statuses, headers
-and bodies, or call documented API methods.
+```text
+rdc-client --enable-http-proxy
+```
+
+This is a **future CLI contract, not a command supported today**. If the switch is absent, HTTP proxy is **OFF**. A server-side setting, MCP method, remote agent or persisted endpoint cannot enable it. There is no runtime remote toggle.
+
+1. On connection/reconnection, the client advertises `http_proxy: true` **only** if it was launched with the switch and the binary supports the feature. Otherwise it advertises false or omits it.
+2. The server stores the **current connection capability**, not a permanent proxy permission on `Device`. When false/offline, it rejects `proxy_open`, `proxy_request` and HTTP gateway routes with `CAPABILITY_DISABLED` or `DEVICE_UNAVAILABLE`.
+3. The client checks its own local flag again before each HTTP connection. It refuses proxied requests even if a misconfigured server dispatches one.
+4. Restarting without the switch disables new proxy sessions; old proxy routes/streams are closed or invalidated. Reconnecting an enabled client renegotiates and allows new requests. A disconnect must not silently open an inbound listener.
+
+**No proxy-specific access grants, endpoint approvals, roles or policy tables.** The RDC server continues to authenticate callers and verify their existing **device access**. An authenticated caller already allowed to use this device may use proxy functionality **if and only if the client enabled it**.
+
+## Connectivity
 
 ```mermaid
 flowchart LR
-    H["Authenticated HTTP / MCP host"] -->|"HTTPS, scoped proxy URL"| G["RDC HTTP gateway"]
-    G -->|"authorized proxy_session_uuid"| R["RDC device stream router"]
-    R <-->|"existing outbound gRPC / WSS"| A["RDC client"]
-    A -->|"validated local origin"| L["Device HTTP / MCP service"]
-    classDef outside fill:#dbeafe,stroke:#2563eb,color:#1e40af,stroke-width:2px
-    classDef tunnel fill:#dcfce7,stroke:#16a34a,color:#166534,stroke-width:2px
+    M["Authorized HTTP / MCP client"] -->|"HTTPS"| S["RDC server"]
+    S <-->|"Existing outbound gRPC or WSS"| C["RDC client"]
+    C -.->|"requires startup switch"| H["Loopback HTTP / MCP service"]
+    classDef outer fill:#dbeafe,stroke:#2563eb,color:#1e40af,stroke-width:2px
     classDef device fill:#fef3c7,stroke:#d97706,color:#92400e,stroke-width:2px
-    class H,G outside
-    class R tunnel
-    class A,L device
+    classDef service fill:#dcfce7,stroke:#16a34a,color:#166534,stroke-width:2px
+    class M,S outer
+    class C device
+    class H service
 ```
 
-## Ownership and relationships
+The server forwards approved HTTP requests through the existing outbound
+device connection. The client makes an HTTP call to its **own loopback** service
+and returns status, headers and response body/stream. No public inbound
+device port or additional reverse-proxy daemon is required.
 
-- `HttpEndpoint`: **server-owned policy reference** to one exact approved
-  device-side origin and base path, with endpoint type `http` or `mcp_http`,
-  supported methods, optional durable published route alias, target authentication profile and limits.
-  On-device network resolution and request execution are client adapter
-  responsibilities. Discovery/registration is an explicitly authorized
-  control action, **not** implicit permission to scan all ports.
-- `AccessSession`: **server-owned control context** scoped to a device,
-  participants and rights. Several independently authorized MCP consumers
-  may use it; every invocation is attributed to its actual principal. It
-  is not a bearer authorization token and not a protocol-level MCP session.
-- `ProxySession`: **server-owned limited-lifetime route**, identified by
-  `proxy_session_uuid`, bound immutably to one device, access session,
-  approved `http_endpoint_uuid`, allowed methods, and resource limits.
-  Multiple sequential HTTP requests/response streams may use the same
-  proxy session. It has its own lifecycle and is **not** a terminal session.
-- `PublishedHttpRoute` (**endpoint publication metadata, not a new service**):
-  operator-approved stable public path bound to exactly one registered
-  `HttpEndpoint`. The caller authenticates separately; the gateway finds or
-  creates an authorized `ProxySession` for that access context. Durable
-  publication outlives one transient proxy session and allows an MCP host
-  to save a stable HTTPS URL across device reconnects. Closing/revoking
-  the publication disables new proxy sessions.
-- `ProxyRequest`: **per-HTTP-request identity**, correlated to the proxy
-  session, method, relative path/query, bounded headers/body and response
-  stream/cancellation state. This is a request/stream record, not another
-  global resource aggregate.
-- `Operation`: durable audit/reconciliation identity for creating/closing
-  a proxy session and significant HTTP actions. Request-level HTTP metadata
-  can be tracked without storing sensitive bodies or complete URL queries.
-- `TerminalSession`: when an operator starts a local HTTP/MCP server via
-  an RDC terminal, the proxy endpoint may record that
-  `terminal_session_uuid` as **optional provenance**. A proxy request
-  never implicitly executes shell commands, and closing the proxy does not
-  automatically terminate an unrelated terminal.
+Enabling this switch makes *all loopback HTTP ports on that device* potentially
+reachable to callers already authorized for that device. Some local services
+may be administrative or privileged. This risk is an intentional consequence
+of the simple on/off design; anyone enabling the switch must trust their RDC
+callers and should avoid running sensitive unauthenticated local APIs under
+that account. The initial target scope is **only loopback** (`127.0.0.1`,
+`::1`) and an explicitly selected port, not arbitrary LAN/Internet hosts.
 
-A device can have many `HttpEndpoint` registrations and `ProxySession`
-instances; each proxy session targets **one** approved endpoint. A single
-`AccessSession` can contain multiple independent terminal, transfer and
-proxy sessions. Sharing the access context never grants a new participant
-rights outside their own verified `AccessGrant`. Per-request response bodies,
-credentials and cookie state must be scoped to the actual authorized caller
-and not exposed to other session participants.
+## Minimal proxy interfaces
 
-## First-release operations and explicit identifiers
-
-| Semantic action | Required request | Result |
+| Method (conceptual) | Input | Result |
 | --- | --- | --- |
-| `ListHttpEndpoints` | authenticated principal, device/access scope | authorized endpoint summaries (no ambient port scan) |
-| `RegisterHttpEndpoint` | permitted admin/operator, device, exact origin, base path, kind and policy | `http_endpoint_uuid` and configured scope |
-| `OpenProxySession` | `access_session_uuid`, `device_uuid`, `http_endpoint_uuid`, requested limits | `proxy_session_uuid`, expiry and authorized proxy route |
-| `ProxyHttpRequest` | `proxy_session_uuid`, HTTP method, relative path/query, permitted headers and body | status, response headers, bounded body or streaming handle |
-| `ListProxySessions` / `InspectProxySession` | authenticated caller and access scope | only caller-authorized routes, lifecycle and safe metadata |
-| `CloseProxySession` | `proxy_session_uuid` | idempotent revocation/close and active-stream cancellation |
-| `PublishHttpEndpoint` / `UnpublishHttpEndpoint` | authorized operator, registered `http_endpoint_uuid` and publication policy | stable authenticated HTTPS route alias for external HTTP/MCP clients, or revocation |
+| `proxy_open` | `device_uuid`, optional `access_session_uuid`, target loopback port and base path | `proxy_session_uuid` if device currently advertises enabled proxy; otherwise `CAPABILITY_DISABLED` |
+| `proxy_request` | `proxy_session_uuid`, HTTP method, relative path, headers, optional body | HTTP status, headers, bounded body or streaming response |
+| `proxy_close` | `proxy_session_uuid` | close that route and its active streams |
+| `proxy_list` | device/access context | current caller-visible proxy session IDs; not a network port scan |
 
-These are *semantic application commands*. The external RDC MCP tool names
-and exact DTOs are not yet frozen. Neither `ProxyHttpRequest` nor its
-`proxy_session_uuid` can be used to invoke `TerminalSession` operations.
-Terminal APIs always take `terminal_session_uuid`; file-transfer APIs always
-take `transfer_uuid`. There is **no default terminal or proxy session**.
+A `ProxySession` refers to one device + one chosen loopback target and has
+its own identifier. It is **not** a terminal session or a file transfer.
+Terminal operations require `terminal_session_uuid`; uploads/downloads
+require `transfer_uuid`. Neither a remote file nor an HTTP method requires a
+new global `Action` entity.
 
-Two entry styles are separate:
+For a third-party MCP HTTP client that needs a saved URL, the RDC server can
+expose a **deterministic authenticated gateway route** derived from device
+UUID + loopback port + relative path, for example:
+`https://<rdc-server>/devices/<device-uuid>/http/<port>/mcp`.
+The server internally creates or reuses volatile proxy stream state as needed;
+there is **no** separately approved or persisted `HttpEndpoint` or
+`PublishedHttpRoute` entity. Exact public route shape and client compatibility
+remain design/test items, not an implemented promise.
 
-- **RDC control APIs** invoke `ProxyHttpRequest(proxy_session_uuid, ...)` on a
-  deliberately opened, time-limited session.
-- **External HTTP/MCP client** uses a *durable published endpoint alias*,
-  provisionally `https://<rdc-gateway>/services/<published-route-key>/<path>`.
-  The gateway authenticates each caller and resolves the publication to
-  an eligible scoped `ProxySession` internally; it does not require
-  `proxy_session_uuid` in the third-party client's HTTP request. Device
-  reconnect and ordinary session expiry must not force the MCP host to
-  reconfigure its saved URL.
+## HTTP/MCP handling and minimum safeguards
 
-Both routes re-evaluate device, participant, publication, route and endpoint
-grants **on every request and during long streams**. Identifiers are locators,
-never permission by themselves. Public route shape and exact session-reuse
-behavior remain subject to gateway/ChatGPT compatibility verification.
+- Preserve HTTP method, relative path/query, request/response headers,
+  HTTP status, and body. Support streamed/SSE responses needed by local MCP
+  Streamable HTTP servers. Test the MCP client and server versions actually
+  in use; do not confuse protocol-level MCP sessions with `ProxySession`.
+- Do **not** expose an unauthenticated route merely because a client opted in.
+  Reuse RDC caller authentication and **existing device-level access** for
+  every HTTP gateway call; no new authorization hierarchy. A session ID or
+  predictable URL does not replace authentication.
+- Only a literal device-loopback address may be used; do not accept remote
+  URLs, DNS names that could rebind, alternate schemes, or redirects to
+  external/other local addresses. Parse and normalize relative paths and
+  avoid leaking device-local credentials, request bodies or tokens in logs.
+- Never forward an RDC bearer token automatically as the downstream service's
+  `Authorization` credential. Local services requiring authentication must
+  be configured separately; the proxy does not create a new auth provider.
+- Apply bounded request/response buffering, timeouts, streaming backpressure
+  and cancellation; no raw TCP CONNECT or arbitrary port scanning. If a
+  response is interrupted, do not automatically repeat potentially
+  side-effecting HTTP requests such as POST.
 
-## Example: launch and access a local MCP service
+The first MVP implementation is a **plain HTTP reverse proxy**, not an MCP
+client or tools discovery engine. A generic HTTP API can return documented
+methods/data, while an actual local MCP server can be accessed by an external
+MCP-compatible host. Browsing rendered GUI screens and desktop interaction
+are separate, later features.
 
-1. Authorized AI agent/consumer opens or joins an `AccessSession` for
-   the chosen `Device` with terminal and proxy privileges.
-2. It creates a **new** `TerminalSession`, receives
-   `terminal_session_uuid`, starts a chosen local MCP HTTP service and
-   observes its output via that explicit terminal handle.
-3. An operator or authorized control action registers/chooses an
-   `HttpEndpoint` for the service's allowed host/port/base path.
-4. The agent opens a `ProxySession` bound to the endpoint and receives a
-   `proxy_session_uuid` for direct RDC proxy calls. An authorized operator
-   can also publish a **stable HTTPS route alias** for the same endpoint.
-5. An external MCP host connects to the published route using **supported MCP
-   Streamable HTTP**. The RDC gateway validates its own OAuth
-   audience/scope and forwards only approved HTTP semantics to the local
-   MCP server. Optional MCP inspection calls (for example `tools/list`
-   followed by `tools/call`) are **MCP client behavior**, not generic
-   reverse-proxy service discovery.
-6. Terminal execution, proxy lifetime and file transfer stay independent.
-   The operator can close the proxy without killing the HTTP service,
-   or terminate the terminal without assuming that a proxy response succeeds.
-   An unreachable endpoint returns a typed unavailable result.
+## Acceptance checks
 
-A generic HTTP endpoint does not guarantee introspection: it can return
-status, documented routes, headers and body data. An authorized browser may
-render HTML served through the publication, but relative URLs, CSP, redirects,
-origin validation, authentication and cookies need explicit compatibility tests
-before web UI rendering can be claimed supported. Running programs' GUI
-screenshots/desktop interaction are separate future capabilities, not a
-side effect of HTTP proxying.
+- Launch without the switch: client advertises no proxy; server refuses
+  proxy methods and gateway requests, no local HTTP connection occurs.
+- Launch **with** the switch: current connection advertises proxy; authenticated
+  device-authorized caller can open a proxy session and reach an HTTP
+  loopback service over both gRPC and WSS; unrelated terminal/file sessions work.
+- Restart without the switch: previously available proxy routes close or
+  become unavailable; server stops advertising proxy access; no stale
+  long-lived route silently continues.
+- Two AI agents with normal device access can use the same management
+  context; no separate proxy grant, approval or group membership is required.
+  Unauthorized users cannot access the device or its proxy.
+- Attempting a remote/LAN destination, redirect outside loopback, missing
+  session ID or expired device connection fails safely. Verify request size,
+  output streaming/cancellation and no automatic unsafe POST replay.
+- Local MCP `tools/list` and `tools/call` work through the HTTP gateway
+  for the actually supported MCP version, including appropriate streaming.
 
-## HTTP and MCP transport contract
-
-- Preserve HTTP **method, relative path/query, safe request headers,
-  request body, response status, response headers and streamed body**
-  across server/device adapters. Reject unsupported schemes, methods and
-  hop-by-hop/connection-specific headers; manage `Host`, `Forwarded`,
-  `X-Forwarded-*`, `Origin` and cookies explicitly at the trust boundary.
-- Stream large responses with **bounded, flow-controlled chunks** and
-  per-request IDs. Support cancellation, client disconnect, distinct
-  connect/header/idle deadlines, active-stream limits and clear partial
-  response errors. Never buffer infinite SSE output in RAM.
-- The first release targets HTTP/1.1 semantics (including POST and SSE
-  response streams). Raw TCP tunneling, HTTP CONNECT to arbitrary hosts,
-  TLS pass-through, WebSocket upgrade, and network-wide port scanning are
-  **not** part of the MVP contract unless separately designed/approved.
-- MCP 2026-07-28 uses stateless per-request POST, including mandatory
-  `MCP-Protocol-Version`, `Mcp-Method`, and where applicable `Mcp-Name`
-  headers; responses may be JSON or request-scoped SSE. It does **not**
-  require an MCP transport session to be created by RDC. Older MCP
-  Streamable HTTP revisions had different GET and `Mcp-Session-Id`
-  behavior, which must be tested/negotiated explicitly rather than
-  silently emulated by `ProxySession`.
-- A proxy **does not automatically rewrite MCP JSON-RPC** or convert
-  arbitrary HTTP services to MCP servers. If RDC offers an MCP-aware
-  discovery/call facade later, it is a separate authorized use case.
-- Carry request and trace correlation without treating trace headers or
-  forwarded identities as credentials. A lost device connection can
-  interrupt an in-flight HTTP response: do not automatically replay a
-  potentially side-effecting POST. A **new HTTP request** may require
-  caller decision and target-defined idempotency.
-
-## Security requirements
-
-1. **Positive allowlist**: register exact device-side scheme, host/IP,
-   port and base path. Use preconfigured loopback service targets by
-   default. Do not let a remote actor supply arbitrary URLs or
-   dynamically shift a registered route to the rest of the LAN.
-2. **SSRF/rebinding**: validate URI parsing, IPv4/IPv6, target resolution
-   at connection time and after permitted redirects; reject unexpected
-   redirects by default. Do not access metadata endpoints, Unix socket
-   URLs, local file schemes or unapproved network segments.
-3. **Per-request authorization**: ensure caller is authenticated to the
-   RDC gateway, assigned to this access context and authorized for this
-   endpoint and HTTP method. Record the actual invoking principal even
-   if several agents share `AccessSession`. Revoke immediately for
-   new requests; bound in-flight stream cancellation.
-4. **Credential boundary**: never forward a bearer access token issued
-   for RDC to a local MCP/service target. A downstream authenticated
-   service needs its own scoped credential, explicit token exchange, or
-   another separately approved authentication model. Protect
-   `Authorization`, cookies and other secrets from logs and cross-user
-   sharing.
-5. **Gateway protection**: no unauthenticated public endpoint just
-   because a proxy URL is hard to guess. Use TLS, bounded quotas, proper
-   `Origin` and host validation, path normalization, stream caps,
-   resource exhaustion controls and audited configuration changes.
-6. **Device trust**: treat HTTP payloads from a local MCP server as
-   untrusted tool content. Local service responses cannot expand
-   permission scope or instruct the RDC control plane to execute shell
-   commands on their own.
-7. **Limited reach**: the capability is explicit `http_proxy`, separate
-   from `terminal` and `files`. Restrict built/enabled/negotiated
-   features in minimal clients and never silently enable proxying
-   based on detected running services.
-
-See the [OWASP SSRF prevention guidance](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html),
-[MCP 2026-07-28 Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http),
-[MCP security best practices](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/docs/2026-07-28/tutorials/security/security_best_practices.mdx),
-and [MCP authorization constraints](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization).
-
-## Acceptance evidence before implementation is called complete
-
-- Authenticated route to a loopback HTTP test service on approved Windows
-  and Linux devices works over **both** authenticated device transports;
-  no inbound network port is required on the device.
-- Multiple simultaneous `ProxySession` routes and terminal sessions
-  coexist without ID confusion; an explicit wrong/missing session ID is
-  rejected. Two independently authenticated consumers can participate
-  only through authorized `AccessSession` membership and scope checks.
-- A local MCP server is accessible as an external MCP endpoint with the
-  **actual selected client/SDK revision**; test JSON-RPC request/response,
-  mandatory headers, `tools/list`, `tools/call` and streaming SSE
-  response behavior where supported.
-- Correctly reject unapproved endpoints, unregistered ports, URL
-  traversal, DNS rebinding, redirects to other hosts, unauthorized
-  callers, expired/revoked sessions and unsupported HTTP upgrades.
-- Bounded streams, cancellation and connection failures preserve
-  partial-response and indeterminate action semantics without unsafe
-  automatic retries or leaked sensitive headers/bodies.
-- Per-request audit attributes the actual actor, device, access session,
-  proxy session, endpoint and result. Credentials and full response
-  contents are not logged by default.
-
-**Design gates not yet decided:** the exact durable-publication route/authentication
-shape for ChatGPT/MCP hosts, downstream MCP OAuth delegation, endpoint
-registration consent and revocation times, supported legacy MCP revisions,
-and target-specific HTTP streaming limits. Record decisions and evidence
-in [Issue #2](https://github.com/KobaProduction/remote-device-commander/issues/2);
-do not invent implementation defaults to conceal them.
+No new source code, CI workflow, infrastructure deployment or authentication
+service is authorized by this design change alone.

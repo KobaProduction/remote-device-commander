@@ -19,7 +19,7 @@ Record an artifact's complete target triple, minimum runtime requirements, enabl
 
 ## Build profiles
 
-- **Minimal:** terminal/files and, where validated against target limits, approved HTTP proxy, device identity, and selected transport adapters; no GUI, browser engine, Node, Python, or mandatory container runtime on the device.
+- **Minimal:** terminal/files, device identity, selected transport adapters, and optional device-local HTTP proxy code when supported. **Proxy runtime behavior is always disabled by default** and requires an explicit device-client launch switch; no GUI, browser engine, Node, Python, or mandatory container runtime on the device.
 - **Desktop (future):** optional screenshot/input/clipboard adapters, including supported ARM desktop targets. Features remain disabled at runtime until explicitly granted.
 - **Server:** MCP, registry, authorization, operation routing, persistence, and transport listeners. Server-only dependencies do not enter client builds.
 
