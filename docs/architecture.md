@@ -8,6 +8,8 @@ Build an independent Rust implementation with Remote Desktop Commander-compatibl
 
 Select infrastructure from the current Rust ecosystem, independently of the libraries used by reference applications. The [stack decision](stack.md) selects Tokio/Axum, the official MCP SDK, Tonic/Prost, typed boundary tooling, and SeaORM with SQLite by default and optional PostgreSQL. Selection is documented; these libraries are not yet installed in the bootstrap packages.
 
+The [conceptual entity and interaction model](system-model.md) is a **proposal for owner review**. It describes identities, lifecycles and use-case relationships across client, server and external identity without asserting that corresponding code exists. Until approved, existing documented requirements remain the starting constraints.
+
 ## System boundary
 
 ```text

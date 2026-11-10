@@ -2,6 +2,8 @@
 
 Design contract; no network implementation or final Protobuf schema is shipped yet. Field numbers, exact limits, and authentication handshake encoding must be frozen with the first interoperable implementation.
 
+See the [conceptual model](system-model.md) for device/client/server entities, application use cases and common error semantics. This document remains the owner of concrete transport and wire decisions. The [MCP 2026-07-28 specification](https://modelcontextprotocol.io/specification/2026-07-28) introduced stateless requests without protocol-level MCP sessions; **terminal sessions remain explicit RDC resources**. The current project has not selected and validated the exact MCP revision(s) of its real consumers or Rust SDK, so compatibility and any legacy adapter must be decided before implementation. Do not mistake the private gRPC/WSS connection lifecycle for MCP protocol sessions.
+
 ## JSON and Protobuf boundaries
 
 MCP uses JSON-RPC and JSON Schema through the official Rust MCP SDK. Derive JSON serialization/deserialization and tool schemas from typed Rust boundary DTOs using Serde and Schemars. Validate constraints before invoking application ports; schema generation alone is not runtime validation.

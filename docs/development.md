@@ -48,4 +48,4 @@ The initial work is terminal/files, enrollment, and interoperability. Desktop au
 - [Rust target support](https://doc.rust-lang.org/rustc/platform-support.html).
 - [OpenIPC toolchains](https://github.com/OpenIPC/toolchains).
 - [libcurl WebSocket API](https://curl.se/libcurl/c/libcurl-ws.html).
-- [MCP authorization](https://modelcontextprotocol.io/specification/2025-06-18/basic/authorization): recheck the applicable specification when implementing.
+- [MCP authorization (2026-07-28)](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization): verify the selected MCP client/SDK revision and migration requirements before implementation; older versions are not automatically supported.

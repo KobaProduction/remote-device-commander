@@ -2,6 +2,8 @@
 
 Design requirements; the bootstrap currently provides no authentication or remote access.
 
+The [conceptual model](system-model.md) proposes explicit identities for external principals, device enrollment/credentials, agent incarnations and scoped grants. It does not replace this document's trust boundaries or authorize a new authentication scheme. MCP protocol authorization must be checked against the currently applicable [MCP authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) when implementing.
+
 ## Three distinct identities
 
 | Identity | Purpose |

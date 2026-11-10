@@ -31,6 +31,7 @@ Each service will separate domain, application, adapters, and runtime into crate
 
 ## Documentation
 
+- [Conceptual entities and cross-component contracts (design proposal)](docs/system-model.md)
 - [System architecture and ownership](docs/architecture.md)
 - [Rust library selection, storage, and contracts](docs/stack.md)
 - [Protocol, terminal, and file contracts](docs/protocol.md)

@@ -44,6 +44,7 @@ Do not create duplicate local skills or new prompt layers.
 | Concern | Owning source |
 | --- | --- |
 | Product scope, workspace entry points | [README.md](README.md), [Cargo.toml](Cargo.toml) |
+| Conceptual entities, relationships and proposed application contracts | [System model (proposal)](docs/system-model.md); owner review in [Issue #2](https://github.com/KobaProduction/remote-device-commander/issues/2) |
 | System boundaries, dependency direction | [Architecture](docs/architecture.md) |
 | Protocol, terminal, file-transfer contracts | [Protocol](docs/protocol.md) |
 | Device enrollment, identity and authorization | [Security](docs/security.md) |
