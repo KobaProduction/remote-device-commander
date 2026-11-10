@@ -47,6 +47,7 @@ Do not create duplicate local skills or new prompt layers.
 | Conceptual entities, relationships and proposed application contracts | [System model (proposal)](docs/system-model.md); owner review in [Issue #2](https://github.com/KobaProduction/remote-device-commander/issues/2) |
 | System boundaries, dependency direction | [Architecture](docs/architecture.md) |
 | Protocol, terminal, file-transfer contracts | [Protocol](docs/protocol.md) |
+| Device-local HTTP reverse proxy and MCP streams | [HTTP proxy](docs/http-proxy.md) |
 | Device enrollment, identity and authorization | [Security](docs/security.md) |
 | Library decisions, database and telemetry strategy | [Stack](docs/stack.md) |
 | OS/embedded support claims and build profiles | [Platforms](docs/platforms.md) |

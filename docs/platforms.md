@@ -19,13 +19,13 @@ Record an artifact's complete target triple, minimum runtime requirements, enabl
 
 ## Build profiles
 
-- **Minimal:** terminal/files, device identity, and selected transport adapters; no GUI, browser engine, Node, Python, or mandatory container runtime on the device.
+- **Minimal:** terminal/files and, where validated against target limits, approved HTTP proxy, device identity, and selected transport adapters; no GUI, browser engine, Node, Python, or mandatory container runtime on the device.
 - **Desktop (future):** optional screenshot/input/clipboard adapters, including supported ARM desktop targets. Features remain disabled at runtime until explicitly granted.
 - **Server:** MCP, registry, authorization, operation routing, persistence, and transport listeners. Server-only dependencies do not enter client builds.
 
 Both gRPC and WSS are product requirements. Allow selecting one or both adapters at build time for size-constrained clients; use the same application protocol and publish the selected capability set.
 
-The [stack decision](stack.md) selects mainstream Rust TLS/network adapter libraries, with platform-sensitive providers and features still subject to validation. Measure executable size, idle/active RSS, CPU use, latency, reconnect cost, and dependency footprint on representative small targets before certifying a minimal profile. The minimal client must not depend on Axum, MCP, SeaORM, or server database drivers.
+The [stack decision](stack.md) selects mainstream Rust TLS/network adapter libraries, with platform-sensitive providers and features still subject to validation. Measure executable size, idle/active RSS, CPU use, latency, reconnect cost, and dependency footprint on representative small targets before certifying a minimal profile. The minimal client must not depend on Axum, MCP, SeaORM, or server database drivers. Device-side HTTP proxying uses a narrowly scoped HTTP client adapter behind application ports rather than an HTTP/MCP server on the device.
 
 ## System curl
 

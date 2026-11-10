@@ -15,15 +15,16 @@ The [conceptual entity and interaction model](system-model.md) is a **proposal f
 ```text
 AI / MCP consumer ---- MCP over HTTPS ----> Rust server
 Briareus ------------ MCP over HTTPS ----> Rust server
+HTTP / MCP host ------ HTTPS proxy route ----> Rust server
                                                 ^
                                                 | outbound device connection
                                                 | gRPC or WSS + Protobuf
                                            Rust client
                                                 |
-                                      OS terminal and filesystem
+                              OS terminal, filesystem, local HTTP services
 ```
 
-The device client is a connector, not an MCP client or an AI agent. It initiates the connection using an operator-supplied server address. Devices do not require inbound publicly reachable ports. The server routes authorized operations to approved devices.
+The device client is a connector, not an MCP client or an AI agent. It initiates the connection using an operator-supplied server address. Devices do not require inbound publicly reachable ports. The server routes authorized operations and approved HTTP reverse-proxy streams to enrolled devices. The device does not expose inbound public ports. [Proxy behavior and safety](http-proxy.md) are a separate contract.
 
 The server is one independently deployable service initially. Enrollment, device registry, command routing, and MCP presentation are modules within it; they do not justify separate discovery, identity, or routing microservices. A small operator UI may be added later over the same application ports. A UI is not required in the first bootstrap.
 
@@ -49,18 +50,20 @@ These directories are a target ownership map, not a request to create empty crat
 ## Client contexts
 
 - Device identity: persisted device UUID/key material and enrollment state; metadata is descriptive.
-- Terminal: sessions, process lifecycle, input/output cursors, cancellation, limits, and child reaping.
-- Files: authorized paths, bounded transfers, resume state, integrity checks, and atomic publication.
-- Connection: negotiated capabilities, heartbeat, reconnect, acknowledgement, and backpressure.
+- Terminal: multiple explicit UUID-addressed sessions, process lifecycle, input/output cursors, cancellation, limits, and child reaping; no default terminal session.
+- Files: `transfer_uuid` for each authorized upload/download, bounded chunks, resume state, integrity checks, and atomic publication.
+- HTTP proxy: separately approved local HTTP/MCP endpoints and HTTP streaming through the existing authenticated connection, addressed by `proxy_session_uuid`.
+- Connection: negotiated capabilities, heartbeat, reconnect, acknowledgement, and backpressure; process incarnation is `ClientRuntime`, not an AI agent.
 
 OS-specific implementations belong in terminal/filesystem/identity adapters. gRPC and WSS connectors implement one transport port; neither owns execution policy or duplicates the session state machine.
 
 ## Server contexts
 
-- Device registry: approval, metadata, capability inventory, online state, groups, and revocation.
-- Access: authenticated caller, allowed devices and operations, integration trust boundary.
+- Device registry: approval, metadata, capability inventory, online state and revocation; **no DeviceGroup in MVP**.
+- Access: authenticated caller, per-device grants, shared `AccessSession` with per-consumer policy checks and integration trust boundary.
 - External identity administration: optional typed directory/provisioning ports, separate from generic login/token verification, with scoped provider adapters and no duplicated credential store.
-- Operations: routing, durable operation identity, delivery/reconciliation, lifecycle, and audit.
+- Operations: terminal, file and HTTP proxy routing, durable operation identity, delivery/reconciliation, lifecycle, and audit.
+- HTTP gateway: session-scoped authorized reverse proxy to device-local HTTP/MCP services, without a separate public device listener.
 - Presentation: MCP schemas/results and optional operator API/UI over the same use cases.
 
 Persistence is an application port with a SeaORM adapter. SQLite is the default server database: a local persistent file, without a separate database service. PostgreSQL is an optional backend for installations requiring greater write concurrency or future scale. Keep repository ports and domain models backend-independent; do not expose SeaORM entities, active models, or connections to use cases. Use versioned migrations tested against both backends. Driver selection and a connection URL select a backend, not an automatic data conversion. Devices have no server database or ORM dependency. A broker is not mandatory. Retention and storage limits are explicit configuration, not unlimited logs/output. See [storage policy](stack.md#storage-and-migrations).
@@ -71,7 +74,7 @@ Introduce `shared/protocol/proto` and generated Rust bindings when the first wir
 
 ## Data and errors
 
-Use concrete Rust structs, enums, and newtypes. Use UUID-backed identities for devices, sessions, operations, and transfers; keep operating-system PIDs and external compatibility fields separate. Avoid untyped JSON maps in application/domain code. JSON is a boundary format for MCP.
+Use concrete Rust structs, enums, and newtypes. Use UUID-backed identities for devices, sessions, operations, transfers and proxy sessions; keep operating-system PIDs and external compatibility fields separate. Avoid untyped JSON maps in application/domain code. JSON is a boundary format for MCP.
 
 Return stable error codes with structured details and retryability. Presentations may localize messages; clients must not parse English/Russian prose to determine behavior. Logs correlate device, session, operation, and transfer identifiers without recording credentials or file/terminal contents by default.
 

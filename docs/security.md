@@ -26,13 +26,33 @@ Follow the applicable MCP authorization specification for discovery and protecte
 
 Authentication and identity administration have separate contracts. Generic OIDC login and access-token verification do not depend on administrative provider access. User provisioning, when enabled by the operator, goes through application-owned directory/provisioning ports with SCIM 2.0 as the primary standard adapter. ZITADEL implements this interface. Provider-specific adapters cover verified unsupported operations such as project-role administration, rather than replacing standard SCIM operations. [Selected clients and limitations](stack.md#external-identity-and-user-administration) describe capability discovery and extensions. A provider SDK is confined to its adapter; its identifiers, models, roles, and credential helpers must not become the application's domain.
 
-The external provider owns login credentials, MFA, and account lifecycle. Store only external subject references, necessary cached profile metadata, and application-specific device/access bindings locally; key subjects by issuer and subject together. Do not build a duplicate password/user directory in SQLite. Provider grants can drive configured device/group access policy; local bindings describe Remote Device Commander resources rather than copying the provider's identity system.
+The external provider owns login credentials, MFA, and account lifecycle. Store only external subject references, necessary cached profile metadata, and application-specific per-device/access bindings locally; key subjects by issuer and subject together. Do not build a duplicate password/user directory in SQLite. Provider grants may inform explicit device-scoped access policy; local bindings describe Remote Device Commander resources rather than copying the provider's identity system.
 
 Administrative service credentials are optional, scoped to the configured tenant/project/realm and requested capabilities, and separate from runtime login/token verification. Do not acquire admin access through a human password, automatically create provider users on sign-in, or run global provisioning at every service startup. Operator-approved administrative actions must be authorized and audited; administrative APIs are not arbitrary default MCP tools. An unsupported provisioning operation returns a clear capability error without disabling OIDC authentication or silently switching providers. No new authorization-server deployment is required by adding a client adapter.
 
 ## Standalone mode
 
-The external provider authenticates callers. The server maps validated identities to explicit device/group permissions and allowed capabilities. Unassigned callers receive an informative access-denied result. List operations must not leak inaccessible devices. Enrollment and access administration require separate administrative permission.
+The external provider authenticates callers. The server maps validated identities to explicit per-device permissions and allowed capabilities. Unassigned callers receive an access-denied result without leaking inaccessible device identities. List operations must not leak inaccessible devices. Enrollment and access administration require separate administrative permission.
+
+## Shared management sessions and HTTP reverse-proxy trust
+
+A server-owned `AccessSession` can be shared by several **independently
+authenticated** MCP consumers/AI agents for a single device. Each request
+re-evaluates its actual caller's direct-device `AccessGrant`, session
+participation and action scope. The access-session UUID is a resource locator,
+**not** proof of identity, a group grant or a reusable bearer credential.
+Per-caller actions remain attributable in audit.
+
+HTTP reverse proxy is a separately granted `http_proxy` capability. The
+RDC gateway must authenticate every external HTTP/MCP request, bind it to
+the scoped `proxy_session_uuid`, and verify a pre-registered device-local
+`HttpEndpoint` before forwarding. No arbitrary URL, network scan,
+unapproved origin or unauthenticated public proxy route is permitted;
+destination resolution and redirects need SSRF/rebinding controls. **Do
+not forward a token issued to RDC to a local MCP server**; downstream
+OAuth/credentials require an independently valid audience or an approved
+delegation design. Policy changes revoke new access and bound in-flight
+stream cancellation. See [HTTP proxy requirements](http-proxy.md).
 
 ## Briareus integration mode
 
@@ -52,7 +72,7 @@ Revocation blocks new connections and further commands on existing connections w
 
 Run clients with the least OS privilege needed. Terminal access can exercise those privileges and is not a sandbox. File-root restrictions alone cannot confine a user who can run arbitrary shell commands; stronger isolation requires OS policy/containers or separate credentials.
 
-Minimal builds contain terminal/files only. Later screenshot, input, and clipboard capabilities require both compiled support and explicit operator enablement at launch. Report enabled capabilities during negotiation and authorize every invocation. No implicit enablement based on desktop detection.
+The proposed MVP capability set contains terminal/files/HTTP proxy, with each capability compiled and explicitly enabled according to the target profile. A constrained device may advertise no HTTP proxy if the build lacks it; the product-level proxy capability is still part of MVP requirements. Later screenshot, input, and clipboard capabilities require both compiled support and explicit operator enablement at launch. Report enabled capabilities during negotiation and authorize every invocation. No implicit enablement based on desktop detection.
 
 ## Configuration and audit
 

@@ -1,8 +1,8 @@
 # Remote Device Commander MCP
 
-Remote terminal and file operations for AI agents across Windows, Linux, and embedded Linux devices.
+Remote terminal, file transfer and device-local HTTP proxy for AI agents across Windows, Linux, and embedded Linux devices.
 
-**Status: architecture and build foundation.** The workspace builds two bootstrap executables; remote connections, MCP tools, enrollment, terminal execution, and file transfer are not implemented yet. This is not a deployable remote-control service.
+**Status: architecture and build foundation.** The workspace builds two bootstrap executables; remote connections, MCP tools, enrollment, terminal execution, file transfer and HTTP reverse proxy are not implemented yet. This is not a deployable remote-control service.
 
 The Rust device client opens an outbound connection to a self-hosted Rust server. The server exposes MCP tools to authorized consumers. It works independently; Briareus can integrate it as an external MCP service.
 
@@ -10,10 +10,11 @@ The Rust device client opens an outbound connection to a self-hosted Rust server
 
 ## First release scope
 
-- Interactive terminals on Windows and Linux: launch, input, output, session listing, termination, and reconnect handling.
-- File upload/download in bounded, resumable chunks; base64 at the MCP boundary and binary bytes on the device connection.
+- Multiple interactive terminal sessions on Windows and Linux, addressed by explicit `terminal_session_uuid` (no implicit default): launch, input, output, list, terminate and reconcile after reconnect.
+- File upload/download identified by `transfer_uuid`, in bounded resumable chunks; base64 at the MCP boundary and binary bytes on the device connection.
+- Approved HTTP reverse proxy to device-local services (including HTTP MCP) through `proxy_session_uuid`, over the outbound device connection.
 - Two interchangeable device transports: bidirectional gRPC and WSS with Protobuf, sharing one application protocol.
-- Device enrollment, approval, scoped access, and revocation.
+- Device enrollment, approval, direct per-device scoped grants, multi-consumer `AccessSession` and revocation; `DeviceGroup` excluded from MVP.
 - Generic external OpenID Connect/OAuth integration and an explicit trusted-service integration mode.
 - Required OpenTelemetry traces, metrics, and logs with configurable OTLP export and cross-process correlation.
 
@@ -31,7 +32,8 @@ Each service will separate domain, application, adapters, and runtime into crate
 
 ## Documentation
 
-- [Conceptual entities and cross-component contracts (design proposal)](docs/system-model.md)
+- [Conceptual entities and colored ER diagrams (design proposal)](docs/system-model.md)
+- [HTTP reverse proxy to local services / MCP (design proposal)](docs/http-proxy.md)
 - [System architecture and ownership](docs/architecture.md)
 - [Rust library selection, storage, and contracts](docs/stack.md)
 - [Protocol, terminal, and file contracts](docs/protocol.md)
