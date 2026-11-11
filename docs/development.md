@@ -14,6 +14,71 @@ The project-specific [AGENTS rule](../AGENTS.md#mandatory-serena-development-gat
 
 Clippy's workspace lint `cognitive_complexity` is **denied**, with `cognitive-complexity-threshold = 15` in the repository's [`clippy.toml`](../clippy.toml). This is cognitive-complexity scoring, not a literal limit of 15 statements. Use smaller functions and focused application/domain boundaries rather than suppressing the lint. Rust type checking is performed by `cargo check --workspace --all-targets --locked` and the build. The common `scripts/verify.sh` is the source of truth for the full hook/CI gate.
 
+## Local agent handoff and checkout bootstrap
+
+Use the **checked-in repository as the canonical handoff**, not previous chat
+history or a copied assistant prompt. The agent's startup entry is
+[AGENTS.md](../AGENTS.md); read it completely, then route to the selected
+AI Agent Workflow skills, project contracts and [architecture Issue #2](https://github.com/KobaProduction/remote-device-commander/issues/2)
+only as needed. Issue #2 is still **design/open**: existing protocol, security
+and entity documents are requirements/proposals, **not** deployed behavior or
+approval to implement broad scaffolding. The only working binaries currently
+are version-printing Rust bootstraps.
+
+For **each new checkout**, not just this shared Server workspace:
+
+1. Clone/fetch the private repository with the operator-authorized Git identity,
+   work on `main` only where repository permissions allow, inspect
+   `git status --short --branch`, `git rev-parse HEAD` and
+   `git fetch origin main` before assuming the checkout is current.
+   Preserve any local changes rather than overwriting them.
+2. Install the Rust version pinned by [`rust-toolchain.toml`](../rust-toolchain.toml)
+   through the local approved toolchain manager. Ensure `rustfmt`, `clippy`
+   and `rust-analyzer` are available **to the Serena process**; a tool
+   installed on a different machine/container is not evidence that it is
+   accessible. Confirm `rustc --version` and `rust-analyzer --version`.
+3. Register this exact **checkout path** in Serena using MCP
+   `register_project(project_id="remote_device_commander", folder="<absolute path visible to Serena>")`.
+   The repo's [`.serena/project.yml`](../.serena/project.yml) selects
+   Rust; the registered project path and process are local **runtime state**,
+   not copied by Git. Check `get_current_config` for `ready` and run
+   `get_symbols_overview` on `services/client/src/main.rs` or
+   `services/server/src/main.rs` before any code edits. Reuse the project
+   instead of starting a new Serena process in each chat.
+4. If a laptop checkout is **not mounted/visible to the configured remote
+   Serena MCP**, do not point Serena at the old shared Server checkout and
+   edit laptop files independently. Connect a supported local Serena MCP
+   to the laptop checkout or make the actual checkout visible through an
+   authorized workspace mount. If LSP/project access fails, **stop code work**;
+   only the owner may approve a specific exception.
+5. Enable tracked Git hooks in this checkout and run the same gate CI uses:
+
+   ```sh
+   git config --local core.hooksPath .githooks
+   git config --local --get core.hooksPath
+   ./scripts/verify.sh
+   ```
+
+   The executable [`.githooks/pre-push`](../.githooks/pre-push) invokes
+   `scripts/verify.sh` and preserves any authorized transport guard. It
+   **must fail closed**: a failing lint/type/test/build step blocks a
+   normal `git push`. CI independently executes the gate on Linux and
+   Windows for source/configuration changes, not Markdown-only edits.
+   Local hooks are not automatically installed by `git clone` and
+   cannot prevent bypass via API mutation; do not disable them.
+6. The quality gate enforces `cargo fmt --check`, `cargo check`,
+   Clippy with warnings as errors and
+   `cognitive-complexity-threshold = 15`, `cargo test`, `cargo build`
+   and both executable version smoke checks. Rust provides static type
+   checking; the project uses **no separate Python/TypeScript type checker**.
+   Credentials and machine-specific Serena state must never be committed.
+
+No external identity provider, existing server deployment, privileged shell,
+or local-login application is automatically configured by checking out this
+repository. Actual service/runtime acceptance remains future work. This
+handoff documents **how the agent prepares its own checkout**; it does not
+claim that every laptop already has working Serena and Rust toolchains.
+
 ## Local checks
 
 ```sh

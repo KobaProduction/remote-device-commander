@@ -49,6 +49,8 @@ canonical [AI Agent Workflow](https://github.com/ArthurKoba/ai-agent-workflow)
 skills and the appropriate project contracts. The workflow is **linked, not
 vendored**; read selected upstream skills fully when needed.
 
+For another machine or a fresh local agent, follow the [local agent handoff and checkout bootstrap](docs/development.md#local-agent-handoff-and-checkout-bootstrap) **before editing source**. The checked-in repository owns durable project context; Serena registration, Rust toolchains and Git hook activation must be checked for each local checkout.
+
 **Serena MCP is mandatory for all source-code development and refactoring.** Use the dedicated Serena project ID `remote_device_commander` registered for the current repository checkout, configured by [`.serena/project.yml`](.serena/project.yml), and require a working Rust LSP before editing. Without Serena, code work is blocked unless the owner explicitly approves a task-specific exception. See [AGENTS.md](AGENTS.md#mandatory-serena-development-gate).
 
 The strict Rust gate includes `cargo fmt`, static type checking (`cargo check`), Clippy (including **maximum cognitive complexity 15**), tests, build and executable smoke checks. There is no separate dynamic type checker needed for Rust.
