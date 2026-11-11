@@ -17,6 +17,16 @@ foundation**, not a deployable remote-control service.
    If a mandatory source cannot be fully retrieved, stop dependent work rather
    than substituting a preview or guessing.
 
+## Mandatory Serena development gate
+
+For **every repository implementation, code exploration, symbol edit, refactor, or source modification**, use the dedicated Serena MCP project for this repository and its Rust language server. Register the repository checkout once as project ID `remote_device_commander` (if not already registered), and reuse this exact project across agents; do not start duplicate Serena servers for parallel chats. The authoritative checked-in Serena language selection is [`.serena/project.yml`](.serena/project.yml).
+
+Before source work, confirm the selected Serena project is running, its Rust language server reports `ready`, and a symbol lookup works. Use Serena's semantic navigation and editing/refactoring tools for source changes. Run build, format, Clippy, and tests through the normal terminal/CI only as **verification**; terminals and Git APIs are not substitutes for Serena edits.
+
+**Fail closed:** if Serena, rust-analyzer, indexing, or the required semantic operation is unavailable or fails, **stop affected development immediately**. Do not switch to shell text editing, raw file APIs, direct GitHub mutations, or another refactoring tool. State the concrete failure and resume without Serena **only after explicit task-specific permission from the project owner**. A previously granted exception is not blanket permission for subsequent tasks. Unaffected read-only research or infrastructure repairs may proceed.
+
+Serena expects `rust-analyzer` from the shared server toolchain on `PATH`. Provisioning that shared operator-owned toolchain belongs to infrastructure, not to unprivileged project agents or the Serena container.
+
 ## AI Agent Workflow routes
 
 These links point to the canonical workflow library, not local copies.

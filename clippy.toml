@@ -1,0 +1,2 @@
+# Maximum cognitive complexity score per Rust function (Clippy).
+cognitive-complexity-threshold = 15
