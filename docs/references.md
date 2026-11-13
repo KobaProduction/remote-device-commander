@@ -8,13 +8,15 @@ Implement Remote Device Commander ourselves in Rust. The reviewed alternatives d
 
 Remote Desktop Commander is the reference for the agent-facing experience: device selection, familiar tool names, terminal sessions, process interaction, output reading, and file operations. Our implementation remains independent of its hosted service and infrastructure. Compatibility must be verified against concrete schemas and behavior; it is not an existing bootstrap feature.
 
-Use Rust for as much of the system as practical: device executable, server, protocol handling, CLI, terminal/filesystem adapters, and integrations. Do not add a required Node.js or Python runtime to managed devices. This does not prohibit OS APIs, system libraries, existing Rust crates, external OIDC providers, or build tooling where justified. No implementation language for a future optional web UI is selected here.
+Use Rust for as much of the system as practical: device executable, server, protocol handling, CLI, terminal/filesystem adapters, and integrations. Do not add a required Node.js or Python runtime to managed devices. This does not prohibit OS APIs, system libraries, existing Rust crates, external OIDC providers, or build tooling where justified. The owner has separately selected Vue/TypeScript for the operator web UI; see [frontend](frontend.md). Its build tooling is not a device runtime requirement.
 
 The default is to reuse suitable maintained libraries behind our ports. A reference link is not a dependency selection, a license grant, or evidence that an entire product should be forked. Keep our MIT license; preserve required licenses and notices if third-party code is later incorporated.
 
 The [Rust stack decision](stack.md) evaluates libraries independently of these projects. Distant, Tunshell, and the alternatives below remain mechanism/behavior references; their dependency choices are not our default and their full runtimes are not selected dependencies.
 
 ## Primary compatibility references
+
+The complete observed tool inventory, reference profile separation, pinned-source provenance and missing schema/result evidence are owned by [MCP compatibility](mcp-compatibility.md) and the [reference registry](../contracts/mcp/reference/registry.json). Public local source, observed remote signatures and proprietary hosted behavior are different evidence profiles; none alone establishes drop-in runtime parity.
 
 ### DesktopCommanderMCP
 

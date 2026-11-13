@@ -1,0 +1,98 @@
+{
+  "contract": "rdc-security-v1",
+  "status": "implementation-design-candidate-awaiting-independent-C1-acceptance",
+  "device_enrollment": {
+    "transport": "mutual TLS 1.3 for both gRPC and WSS",
+    "key_algorithm": "ECDSA P-256",
+    "credential_source": "operator-approved signed PKCS#10 CSR verified by maintained library",
+    "approval_binding": [
+      "device_uuid",
+      "sha256(CSR DER)",
+      "sha256(SubjectPublicKeyInfo DER)"
+    ],
+    "certificate": {
+      "extended_key_usage": [
+        "clientAuth"
+      ],
+      "subject_alt_name": "URI:urn:rdc:device:<canonical-device-uuid>",
+      "validity_seconds": 604800,
+      "renew_after_seconds": 345600,
+      "renewal_deadline": "before final third of current validity",
+      "issuer": "operator-controlled device CA; no shared permanent device secret"
+    },
+    "uuid_rekey": "explicit recovery approval; changing CSR key under existing UUID is rejected",
+    "private_material": "generated and protected on device; never sent in Envelope or telemetry",
+    "live_channel_checks": [
+      "approved device registry state",
+      "credential serial/key binding",
+      "certificate not expired",
+      "per-device access/capability state"
+    ],
+    "ingress": "TLS passthrough or separately authenticated trusted termination; never trust public client-certificate headers"
+  },
+  "browser_session": {
+    "model": "same-origin server BFF; external OIDC provider",
+    "flow": [
+      "authorization_code",
+      "S256_PKCE",
+      "state",
+      "nonce"
+    ],
+    "cookie": {
+      "name": "__Host-rdc_session",
+      "secure": true,
+      "http_only": true,
+      "same_site": "Lax",
+      "path": "/",
+      "domain": null,
+      "opaque_random_bits": 256
+    },
+    "idle_seconds": 1800,
+    "absolute_seconds": 28800,
+    "provider_tokens": "server-side protected session memory; never browser persistence, examples or ordinary SQLite user directory",
+    "mutation_protection": [
+      "session-bound CSRF token",
+      "exact accepted Origin check"
+    ],
+    "oidc_callback_exception": "only registered callback uses validated one-time state/nonce/code binding; never general mutation bypass",
+    "logout": "invalidate server session and clear user-scoped UI preferences",
+    "auth_test_origin": "real HTTPS origin for cookie/CSRF acceptance; no automatic insecure fallback"
+  },
+  "routing": {
+    "connected_revoke_bound_seconds": 15,
+    "new_dispatch_after_revoke": "denied immediately after successful revoke commit",
+    "fence": [
+      "authenticated_device_uuid",
+      "client_boot_uuid",
+      "server_connection_uuid",
+      "server_epoch_uuid",
+      "serialized_connection_generation"
+    ],
+    "epoch_source": "fresh server-generated epoch on every server boot",
+    "generation_source": "server-assigned after device authentication",
+    "stale_packet": "cannot mutate current route/resource projection",
+    "reconciliation": "only verified same-boot accepted operations/resources; never infer retry from command text",
+    "uncertain_mutation": "OUTCOME_INDETERMINATE; no automatic retry"
+  },
+  "client_lifecycle": {
+    "temporary_disconnect": "children retained within local resource policy",
+    "disconnected_retention_seconds": 900,
+    "orderly_shutdown": "terminate process trees and reap owned children",
+    "restart": "new boot UUID; terminal/proxy resources invalid; transfer resume only with durable integrity-verified checkpoint"
+  },
+  "crosscutting": {
+    "authorization": "verified caller and ordinary per-device access on every operation; resource UUID alone never authorizes",
+    "telemetry": "required traces/metrics/logs, bounded queues and redaction; no raw credentials/commands/output/files",
+    "provisioning": "SCIM 2.0 primary, independent optional scoped administrative credentials; OIDC login does not depend on provisioning"
+  },
+  "acceptance_required": [
+    "CSR signature does not substitute for operator approval",
+    "CSR UUID/key digest changed after approval is rejected",
+    "wrong issuer/key/SAN/EKU/expiry and revoked active channel are rejected",
+    "late epoch/generation packets cannot override a newer route",
+    "same-principal logical readers remain isolated",
+    "cookie/CSRF/Origin/state/nonce/expiry/logout negative tests",
+    "both actual transport/ingress paths and representative device ABI verified before runtime claims"
+  ],
+  "evidence_boundary": "C1 design acceptance does not assert deployed CA/IdP/ingress or authenticated runtime acceptance"
+}

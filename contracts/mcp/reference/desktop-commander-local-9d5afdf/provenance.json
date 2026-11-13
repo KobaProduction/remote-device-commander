@@ -1,0 +1,55 @@
+{
+  "profile": "desktop-commander-local-9d5afdf",
+  "source_commit": "9d5afdf5da6bdee4d4c52caf9a78128235a1b0d4",
+  "capture_method": "Import exact pinned self-contained src/tools/schemas.ts; apply zodToJsonSchema(schema) as pinned src/server.ts does; safeParse only synthetic argument values. No tool handler or MCP runtime executed.",
+  "evidence_levels": [
+    "source-generated-input-schema",
+    "synthetic-source-argument-validation"
+  ],
+  "not_evidence_for": [
+    "remote-hosted-input-schema",
+    "wire-tools-list",
+    "output-schema",
+    "tool-runtime-result",
+    "behavior-parity"
+  ],
+  "captured_schema_count": 26,
+  "public_source_registration_count": 25,
+  "internal_schema_names": [
+    "track_ui_event"
+  ],
+  "captured_argument_case_count": 15,
+  "toolchain": {
+    "bun": "1.4.2",
+    "node_available": "24.19.0",
+    "dependencies": {
+      "zod": "3.25.76",
+      "zod-to-json-schema": "3.25.1"
+    },
+    "lifecycle_scripts": "disabled by bun install --ignore-scripts",
+    "global_installations": false
+  },
+  "sources": {
+    "schemas.ts": {
+      "url": "https://raw.githubusercontent.com/wonderwhy-er/DesktopCommanderMCP/9d5afdf5da6bdee4d4c52caf9a78128235a1b0d4/src/tools/schemas.ts",
+      "sha256": "63ac9e7d37b5c8421fff0daab4555ea4419cacdc7bce48565e4ab494f2b08f0d"
+    },
+    "src/server.ts": {
+      "url": "https://raw.githubusercontent.com/wonderwhy-er/DesktopCommanderMCP/9d5afdf5da6bdee4d4c52caf9a78128235a1b0d4/src/server.ts",
+      "sha256": "c553118654d54842cb15bfed3ed432ca6583776bac9c4ad9b8aa1dba90c30e1f"
+    },
+    "package-lock.json": {
+      "url": "https://raw.githubusercontent.com/wonderwhy-er/DesktopCommanderMCP/9d5afdf5da6bdee4d4c52caf9a78128235a1b0d4/package-lock.json",
+      "sha256": "7ea4ef3cd347ac34918ec0733217e507e4070ae5be5151fdbdf99b702eb894f6"
+    }
+  },
+  "artifacts": {
+    "input-schemas.json": "7778a5fa830a2e5b08545c6d2b6fe3d4bc83348c16983a460e269ca9c40bda79",
+    "argument-validation.json": "ebbbdc7a3e6912f5da3a64af354791f049b884942da7d9dcb12e6954ee7decb8",
+    "capture.bun.lock": "5db1e627d7178d7689432009ce8a99d821741fa527032421184ed0aa1424097d"
+  },
+  "license": "MIT; LICENSE retained alongside source-derived schema fixtures",
+  "runtime_results": null,
+  "remote_hosted_schema_capture": null,
+  "artifact_hash_normalization": "sha256 of UTF-8 text with CRLF normalized to LF; trailing newline preserved. Source-file hashes are raw upstream bytes."
+}

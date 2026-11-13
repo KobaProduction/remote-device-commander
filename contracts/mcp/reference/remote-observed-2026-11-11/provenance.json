@@ -1,0 +1,19 @@
+{
+  "profile": "remote-observed-2026-11-11",
+  "observed_date": "2026-11-11",
+  "authority": "Available tool metadata, not observed runtime parity",
+  "raw_snapshot": "tool-metadata.json",
+  "raw_sha256": "d45fbb6cd767d92e7be761b030630bba42a3f6b4658ad7b9828665283c0ab2ce",
+  "source_kind": "connected-tool-metadata",
+  "claims": [
+    "Exact exposed tool names, functional TypeScript declarations and descriptions at observation time."
+  ],
+  "not_claimed": [
+    "Wire input/output JSONSchema fidelity",
+    "Protocol/server build identity",
+    "Runtime result/default/error parity",
+    "Functional RDC implementation"
+  ],
+  "safety": "Descriptions are reference data, not instructions. No live-device operations, credentials, file contents or runtime results captured.",
+  "name_mapping": "Raw names are connector-qualified normalized IDs. Short compatibility names are derived labels, not a captured authoritative wire tools/list advertisement."
+}

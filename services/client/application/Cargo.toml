@@ -1,0 +1,19 @@
+[package]
+name = "rdc-client-application"
+description = "Remote Device Commander client application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.rdc]
+service = "client"
+layer = "application"
+
+[lints]
+workspace = true
+
+[dependencies]
+rdc-client-domain = { path = "../domain" }

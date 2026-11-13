@@ -26,7 +26,7 @@ HTTP / MCP host ------ HTTPS proxy route ----> Rust server
 
 The device client is a connector, not an MCP client or an AI agent. It initiates the connection using an operator-supplied server address. Devices do not require inbound publicly reachable ports. The server routes authorized operations to enrolled devices, including HTTP reverse-proxy streams **only if the client was started with its opt-in proxy switch**. The device does not expose inbound public ports. [Proxy behavior and safety](http-proxy.md) are a separate contract.
 
-The server is one independently deployable service initially. Enrollment, device registry, command routing, and MCP presentation are modules within it; they do not justify separate discovery, identity, or routing microservices. A small operator UI may be added later over the same application ports. A UI is not required in the first bootstrap.
+The server is one independently deployable service initially. Enrollment, device registry, command routing, and MCP presentation are modules within it; they do not justify separate discovery, identity, or routing microservices. The selected operator UI is a Vue/TypeScript frontend in the same monorepo, using FSD and a typed server HTTP API over the same application ports. Frontend packaging does not introduce another device-control backend. UI implementation is outside the current version-only bootstrap.
 
 Briareus consumes this product through MCP and authorized management interfaces. It must not maintain a fork of its business logic. The server must remain usable without Briareus.
 
@@ -46,6 +46,39 @@ When implementation begins, each service owns:
 Use separate crates to enforce meaningful boundaries. Domain and application crates must not import gRPC, WebSocket, MCP, HTTP, ORM, OIDC SDK, or generated Protobuf models. Transport DTOs map to application commands at the boundary. The runtime wires ports to implementations; use cases never instantiate concrete connectors.
 
 These directories are a target ownership map, not a request to create empty crates. Move the bootstrap binary into a runtime crate when adding the first application/domain implementation. Establish the boundary before adding business logic.
+
+### Proposed first meaningful package split
+
+The following placement is a design proposal for the foundation iteration, not an existing tree. Begin with bounded contexts as modules inside four layer crates per service; split adapters further only when OS/dependency footprint demonstrates a useful boundary.
+
+| Path / package | Contract owner |
+| --- | --- |
+| `services/server/domain` / `rdc-server-domain` | Server-owned registry/access identities and invariants |
+| `services/server/application` / `rdc-server-application` | Server use cases and typed ports |
+| `services/server/adapters` / `rdc-server-adapters` | HTTP/MCP/device/identity/persistence/telemetry translation |
+| `services/server/runtime` / `rdc-server` | Server binary, settings and composition |
+| `services/client/domain` / `rdc-client-domain` | Device/runtime and terminal/file/search/proxy lifecycle invariants |
+| `services/client/application` / `rdc-client-application` | Device use cases and typed ports |
+| `services/client/adapters` / `rdc-client-adapters` | Feature-scoped OS, transport, credential-store, loopback HTTP and telemetry adapters |
+| `services/client/runtime` / `rdc-client` | Device binary, settings, startup capabilities and composition |
+| `shared/protocol` / `rdc-protocol-wire` | Generated wire-only crate from `proto/rdc/device/v1/*.proto` |
+| `contracts/http` | Server-generated OpenAPI artifact for frontend generation |
+| `contracts/mcp/reference` | Versioned evidence/profile data, never a minimal-client dependency |
+| `apps/web` | Vue/FSD frontend with independently owned UI models |
+
+The existing binary/package names and version CLI remain stable through a layer move. Each new crate must contain an exercised contract/invariant or adapter; directory creation alone is not foundation acceptance. Application depends on its own domain. Adapters depend on its application/domain and selected infrastructure. Runtime composes adapters/use cases. Neither service's inner layers depend on the other's inner layers or on generated wire/OpenAPI/ORM models.
+
+Shared wire generation is transport-neutral; optional Tonic bindings must not make WSS-only/minimal clients inherit gRPC server dependencies. Pin protoc/codegen and select build-time generation or checked-in generated output with a reproducibility check before adopting either approach. Build-host dependencies are classified separately from device runtime dependencies. A future `tools/xtask` is justified only by a real exporter/checker/generator command; do not pre-create shared utils, global settings or shared domain/IAM packages.
+
+One contract/build owner controls root workspace, shared schema/codegen and CI changes. Service owners request those changes directly and agree a frozen revision before dependent edits; concurrent agents must not each rewrite the root build. The current common entry remains `scripts/verify.sh`.
+
+### Executable dependency rules
+
+Apply Clean Architecture independently to both Rust services. With the first layer split, add an architecture check over Cargo metadata: classify each first-party crate by service and layer; reject unknown classifications, reverse dependencies, cycles, cross-service domain/application dependencies and infrastructure dependencies reachable from the inner layers. Domain dependencies use an explicit narrow allowlist; application depends on its domain and approved abstract-port support. Adapters depend inward; runtime composes adapters and use cases. Shared Protobuf/generated HTTP/ORM models stay outside the inner layers. Minimal-client dependency checks must include feature-enabled and transitive server-library leakage, not only direct dependency names.
+
+The checker must examine normal/build and feature-specific edges, with separately justified test dependencies. Use forbidden-edge fixtures to prove it rejects violations, and integrate it into the common hook/CI gate before substantive domain/application code. Rust crate boundaries enforce declared dependencies; Clippy complexity checks alone do not validate Clean Architecture. No dependency-graph checker or split service crates exist in the current bootstrap.
+
+Frontend dependency direction and enforcement are owned by [the frontend contract](frontend.md); the public server/frontend schema boundary is owned by [the HTTP API contract](http-api.md).
 
 ## Client contexts
 
@@ -70,7 +103,7 @@ Persistence is an application port with a SeaORM adapter. SQLite is the default 
 
 ## Shared code
 
-Introduce `shared/protocol/proto` and generated Rust bindings when the first wire contract is implemented. Only versioned wire contracts and narrowly scoped interoperability components belong there. Client/server domain models, global configuration, utility dumping grounds, and provider-specific auth logic do not.
+The first wire contract now uses `shared/protocol/proto` and the generated `shared/protocol/wire` crate. Service domain/application layers remain independent of these generated DTOs. Only versioned wire contracts and narrowly scoped interoperability components belong there. Client/server domain models, global configuration, utility dumping grounds, and provider-specific auth logic do not.
 
 ## Data and errors
 

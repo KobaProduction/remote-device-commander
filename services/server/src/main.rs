@@ -2,15 +2,17 @@
 
 use std::process::ExitCode;
 
-fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.len() == 1 && args[0] == "--version" {
-        println!("rdc-server {}", env!("CARGO_PKG_VERSION"));
-        return ExitCode::SUCCESS;
-    }
+mod administration;
+mod cli;
+mod runtime;
 
-    eprintln!(
-        "rdc-server: architecture foundation only; runtime is not implemented. Use --version."
-    );
-    ExitCode::FAILURE
+#[tokio::main]
+async fn main() -> ExitCode {
+    match cli::run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("rdc-server: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }

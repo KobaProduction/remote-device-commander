@@ -71,6 +71,32 @@ flowchart TB
 
 An `AccessSession` may reference several terminal sessions, transfers, and proxy sessions. Different AI agents can use that context **only while each has normal authorization for the device**. An access-session handle is not an authentication credential. Each terminal/file/proxy operation is independently addressed by its **own** typed UUID. For a shared terminal, readers use independent output cursors and concurrent input is serialized.
 
+## Aggregate, projection and value ownership
+
+This refinement is a reviewable DDD proposal. A conceptual box above is not automatically an aggregate or a SQL table. Use modules inside meaningful layer crates first; do not create one empty crate or repository per concept.
+
+| Owner/context | Aggregate or authoritative state | Read projection/value and invariants |
+| --- | --- | --- |
+| Server registry/enrollment | `DeviceRegistration`: device UUID, proved public identity, approval state and revision | Proposed pending -> approved/rejected, approved -> revoked. Approval binds the proved key; connectivity is a separate projection. Recovery/rekey is explicit. |
+| Server access | Per-device `AccessGrant` for `PrincipalRef(issuer,subject)` | Current authorization is checked on every operation. Resource/session IDs grant no access. No DeviceGroup or proxy-grant aggregate. |
+| Server routing | Application-owned active `ConnectionLease` | Current device/boot/connection/epoch/generation tuple fences stale events. It is runtime state, not the client's terminal aggregate. |
+| Client terminal | One `TerminalSession` and its child/process ownership | Proposed starting -> running -> terminating -> exited/failed. Input-wait is a hint. Independent reader cursors and bounded output are not copied as an unbounded server aggregate. |
+| Client files | One `FileTransfer` | Created -> transferring -> verifying -> published/completed, or aborted/expired/failed. Size/hash validation precedes atomic publication; source changes during download fail explicitly. |
+| Client search | One `SearchSession` | Created -> running -> stopping/completed -> expired; bounded retained results, cancellation and separate UUID. |
+| Client/server proxy | Local capability policy and volatile `ProxySession`/stream state | Closed -> opening -> active -> closed/failed only while enabled. Target address/port/path is a value; no endpoint approval/publication aggregate. |
+| Server reconciliation | Optional `OperationRecord` | Queued/dispatched/accepted/running/succeeded/failed/cancelled/expired/indeterminate as needed. Same identity+request returns recorded state; changed payload conflicts. Not every read or HTTP GET creates an operation record. |
+| Server management | Optional `AccessSession` | A bounded resource context/read projection, not ownership of the entire terminal/transfer/proxy graph or a new permissions system. |
+
+Device UUID survives reconnect; client boot UUID changes at process restart. Use distinct newtypes for terminal, transfer, proxy, search, message and operation UUIDs. Same wire representation does not justify a shared domain crate. OS PID, legacy MCP `pid`, host asynchronous `call_id` and output cursor have different meanings. See [MCP translation](mcp-compatibility.md#canonical-translation) and [protocol fencing/cursors](protocol.md#canonical-resource-and-reconciliation-contract).
+
+### Typed application boundaries
+
+Server port proposals: `DeviceRegistry`, `AccessGrantRepository`, `OperationRepository`, `DeviceGateway`, `ConnectionDirectory`, `SessionProjectionStore`, `CallerVerifier`, `DeviceCredentialVerifier`, `IdentityDirectory`, `IdentityProvisioner`, `AuditSink`, `Clock` and `UuidGenerator`. `DeviceGateway` accepts typed commands and yields typed receipts/events, not raw Protobuf envelopes or JSON property bags. Add a transaction boundary only when a real use case must atomically change multiple persisted records.
+
+Client port proposals: identity/credential store, connector, terminal host, filesystem/transfer store, search engine, loopback HTTP adapter, clock/ID source and bounded event sink. The application does not construct a concrete OS process, network connection or exporter. One typed command handler is shared by gRPC and WSS adapters.
+
+Acceptance starts with observable invariants and fake-port use cases, then real adapter contracts. A fake adapter cannot establish terminal execution, persistence, authenticated connection or browser acceptance. Exact port signatures and schema field numbers are frozen by their owners before dependent implementation; the current document defines responsibility and semantics.
+
 ## Startup-controlled HTTP proxy capability
 
 The **device client** is the authority for whether HTTP proxying is available:

@@ -1,10 +1,12 @@
 # Device protocol and MCP contract
 
-Design contract; no network implementation or final Protobuf schema is shipped yet. Field numbers, exact limits, and authentication handshake encoding must be frozen with the first interoperable implementation.
+The v1 Protobuf source and generated wire foundation now exist (see below). Network/OS adapters and runtime interoperability remain unimplemented; structural wire validation is not authentication or functional acceptance. Field evolution and security decisions remain reviewed versioned contracts.
 
 See the [conceptual model](system-model.md) for device/client/server entities, application use cases and common error semantics. This document remains the owner of concrete transport and wire decisions. The [MCP 2026-07-28 specification](https://modelcontextprotocol.io/specification/2026-07-28) introduced stateless requests without protocol-level MCP sessions; **terminal sessions remain explicit RDC resources**. The current project has not selected and validated the exact MCP revision(s) of its real consumers or Rust SDK, so compatibility and any legacy adapter must be decided before implementation. Do not mistake the private gRPC/WSS connection lifecycle for MCP protocol sessions.
 
 ## JSON and Protobuf boundaries
+
+The operator UI additionally uses a server-owned HTTP management API with OpenAPI-generated TypeScript contracts; [HTTP API ownership](http-api.md) defines generation and compatibility. This is a separate presentation over the same application ports, not a replacement for MCP or the private Protobuf device protocol.
 
 MCP uses JSON-RPC and JSON Schema through the official Rust MCP SDK. Derive JSON serialization/deserialization and tool schemas from typed Rust boundary DTOs using Serde and Schemars. Validate constraints before invoking application ports; schema generation alone is not runtime validation.
 
@@ -26,6 +28,32 @@ The envelope carries a protocol version, message identity, correlation/operation
 Negotiate protocol version, supported operations, transfer/message limits, and optional capabilities before accepting commands. Reject incompatible major versions clearly. Preserve Protobuf field numbers, reserve removed fields, and test older peer compatibility as schemas evolve.
 
 ## Reliability and limits
+
+### Canonical resource and reconciliation contract
+
+The following is a contract proposal to freeze with the first wire schema. Bind a routed message to device UUID, client boot UUID, connection UUID, a fresh server epoch UUID and serialized per-device connection generation. Only the current tuple may affect the active route. A server restart creates a new epoch and requires a fresh authenticated handshake; old/disconnected events cannot overwrite a newer route. Reconnect within one boot can reconcile known resources; boot change invalidates terminal/proxy handles. Transfer resume after restart requires a verified durable checkpoint, otherwise report non-resumable/expired state.
+
+Application terminal commands always use `terminal_session_uuid`. Canonical output has monotonically increasing byte positions, retained-base position and explicit per-reader cursor; preserve UTF-8 decoding across chunks. PTY output is one channel; pipe mode may distinguish stdout/stderr. Output eviction produces `CURSOR_GAP`. The compatibility adapter separately maintains legacy retained-line numbering and new-output cursors keyed by a verified logical consumer, authenticated caller, device, boot and terminal. Two consumers sharing one service principal must not advance each other's cursor. Only a profile that actually supplies protocol-level MCP sessions may use session identity: a live session may preserve its reader across transport reconnect, while an expired/new session gets a new reader and explicit retained-base/gap disposition. For stateless profiles, the MCP-revision/reference-capture decision must establish verifiable logical-consumer identity and reader lifetime; principal alone or a guessed transport socket is insufficient. If the host supplies no distinct verified context, affected legacy new-output semantics remain gated/unsupported rather than pretending sessions exist or inventing request fields. Search, transfer, terminal, proxy and host-call identifiers are distinct.
+
+Separate accepted/running/completed/failed/cancelled/indeterminate outcomes. A delivery ACK does not prove execution, integrity completion or atomic file publication. Retransmission of one accepted operation identity with the same request returns recorded state; a changed payload conflicts. A separately invoked legacy `start_process` has no verified idempotency-key field: equal command text is not proof it is a retry and must not collapse independent invocations. HTTP idempotency keys are a separate scoped boundary contract. An uncertain external mutation must not be automatically replayed after timeout/crash. Cancellation/revocation cannot roll back an already-started OS side effect.
+
+Candidate stable failure families are `INVALID_ARGUMENT`, `UNAUTHENTICATED`, `ACCESS_DENIED`, `NOT_FOUND`, `DEVICE_UNAVAILABLE`, `CAPABILITY_DISABLED`, `SESSION_NOT_FOUND`, `STALE_CONNECTION`, `CURSOR_GAP`, `DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED`, `OPERATION_CONFLICT`, `OUTCOME_INDETERMINATE`, `TRANSFER_CONFLICT`, `INTEGRITY_MISMATCH` and `INTERNAL`. Each has bounded typed non-secret details and a retry disposition. HTTP/MCP presentation maps these independently; display text is never parsed for behavior.
+
+### Candidate measured bounds
+
+These initial numeric budgets are analyst proposals, not approved production settings or implemented limits. Negotiate downward, enforce before allocation and freeze them with target/oversize/backpressure tests.
+
+| Resource | Initial candidate |
+| --- | --- |
+| Serialized envelope / binary file chunk | 1 MiB / 256 KiB |
+| Concurrent terminals / transfers / proxy streams per device | 4 / 4 / 4 |
+| Retained terminal ring per session | 4 MiB |
+| Heartbeat / unresponsive timeout | 15 s / 45 s |
+| Connected revocation propagation | At most 15 s; new dispatch denied immediately after revoke commit |
+| Proxy body / headers / idle stream timeout | 1 MiB / 32 KiB / 30 s, refreshed by active streaming |
+| Transfer inactivity expiry | 15 min |
+
+Temporary disconnect does not itself kill client-owned children. The proposed lifecycle default keeps them under bounded resources while disconnected and kills/reaps them on orderly client shutdown; a configurable disconnected retention window (initial candidate 15 min) needs explicit lifecycle acceptance. Embedded measurements may require smaller bounds. The shared contract owner and client/server reviewers close the encoding, fencing and lifecycle decisions before real routing/adapters; pure-domain/build work is independent of those adapter gates.
 
 The client reconnects with bounded exponential backoff and jitter. Persist identity separately from connection identity. Resume only operations whose local state is known; a new connection does not imply a new terminal or a repeated command.
 
@@ -95,3 +123,53 @@ startup switch, target restrictions, stream behavior and tests.
 ## Contract verification
 
 Run the same behavioral contract against both transports: handshake/version rejection, authorization, command deduplication, process exit, output ordering/cursors, bounded backpressure, disconnect/resume, revocation, transfer integrity, proxy-off rejection / proxy-on routing, MCP POST/SSE streams, and cancellation. Test transport-specific failures separately. These tests are acceptance requirements, not tests already present in this bootstrap.
+
+
+## Implemented C0 wire foundation
+
+The authoritative v1 schema now lives in `shared/protocol/proto/rdc/device/v1/device.proto`; `rdc-protocol-wire` generates adapter-facing Prost DTOs and a descriptor from it. The crate has a Prost-only runtime dependency; Tonic bindings belong in the owning gRPC adapters, using this same source and external message mappings. `protoc-bin-vendored` 3.2.0 is a pinned build dependency and supplies actual `libprotoc 31.1`; it is not a device runtime or a global toolchain installation. Generated output is placed in Cargo OUT_DIR, not manually maintained.
+
+Envelope decoding enforces the serialized-frame budget before Protobuf decode, required non-nil identities, major-version compatibility, server fence presence on routed frames, separate operation/resource/reader identities and chunk/offset bounds. Additive unknown fields remain decodable. These structural checks never authenticate a claimed device, compare a packet to the active route, authorize filesystem/terminal/proxy actions, or replace the application state machines. Actual routing must match every fence field against authenticated current state before side effects. Header/path/string and byte bounds are structural defenses; OS path containment and full HTTP policy remain adapter/application checks.
+
+The initial local hard decode budgets are 1 MiB per envelope and 256 KiB per binary chunk; negotiation can lower them and cannot raise them. Their runtime/platform acceptance remains open. No private credentials or CSR material belongs in ordinary envelopes. Native transfer lifecycle remains separate from legacy text append. The generated module has only narrowly documented generated-code lint exceptions; handwritten validation and tests retain the strict workspace policy.
+
+
+### C0 handshake, limits and stream dispositions
+
+An authenticated TLS peer whose initial Hello is rejected receives a transport-level failure (gRPC failed-precondition/status, or WSS protocol-error close 1002 as applicable). No server route fence is fabricated to send a normal routed Failure before Welcome. Accepted Welcome requires explicit capabilities and limits. Each offer is structurally capped at four terminal/transfer/proxy resources and 4 MiB retained terminal output; an enabled capability requires a positive corresponding count (disabled capabilities may offer zero, and a positive budget never enables a false capability). Terminal-enabled peers require positive retained output. Actual negotiation must select no more than either peer offer or local configured policy; the stateless decoder is not the negotiation state machine. These initial hard bounds require target measurements before broader support claims.
+
+CommandAccepted means accepted/running only. CommandResult is final: completed has a success result, failed/cancelled/indeterminate has the corresponding typed Failure; cancelled and indeterminate errors use their own stable codes, and an indeterminate mutation never advertises automatic retry. Resume operation statuses follow the same failure/state invariants. Terminal events carry one consistent session UUID across their outer and nested payloads.
+
+Proxy requests begin with RequestProxy and may continue through WriteProxyBody with explicit stream UUID, byte offset and end-of-body marker. Each chunk is at most the negotiated binary chunk limit (hard maximum 256 KiB); the stream adapter must enforce aggregate body policy (initial 1 MiB), ordered offsets, backpressure, cancellation and expiry. Response head/body/completion use ProxyEvent. The client must construct the request against the selected literal loopback origin, parse an origin-form path/query without URL-join authority replacement, reject redirects outside the allowed target and recheck its local startup flag. Wire token/control/backslash checks are useful defenses, not proof of SSRF-safe HTTP execution.
+
+## Private v1 structural consistency
+
+These are normative single-message rules enforced by `rdc-protocol-wire`.
+They are independent of peer authentication, authorization, current negotiated
+capabilities, route lookup, stream sequencing, process lifecycle transitions,
+path containment and real checkpoint verification, which remain application or
+adapter responsibilities. A structurally valid message grants no authority.
+
+| Message | Legal combinations |
+| --- | --- |
+| Envelope | ClientHello has neither fence nor operation ID. All other messages have a complete fence. Command, CommandAccepted and CommandResult require an operation ID; every optional ID that is present is also a non-nil 16-byte UUID. |
+| CommandAccepted | Accepted or Running only. This is acceptance/progress, not execution completion. |
+| OperationStatus | Accepted/Running/Completed have no Failure. Failed requires a valid Failure other than Cancelled or OutcomeIndeterminate. Cancelled requires Failure(Cancelled); Indeterminate requires Failure(OutcomeIndeterminate, Never). |
+| CommandResult | Final operation states only. Completed carries a non-Failure result; other final states carry the corresponding Failure. A successful query may return a Running terminal, Active/Failed/Expired transfer or Failed search snapshot. `acknowledged` is a void completion, not CommandAccepted. |
+| TerminalSession | Running has no exit code; Exited has an observed code; Terminated may have one. |
+| TerminalEvent | Outer/nested terminal IDs agree. Exited carries Exited or Terminated only. Retained Output remains readable after process exit. |
+| TransferStatus | Acknowledged offset does not exceed declared size. Completed has equal offset/size and a 32-byte digest. `resumable` is current eligibility and can be true only while Active; it is never evidence of a verified matching-content checkpoint. |
+| TransferEvent | Active/Completed/Cancelled have no Failure. Failed requires a valid Failure excluding Cancelled/OutcomeIndeterminate. Expired requires DeadlineExceeded. Unknown publication outcome belongs to the operation's Indeterminate state. |
+| Failure details | CursorGap requires its matching detail and `requested < retained_base <= end`. A future cursor is application InvalidArgument, not a retention gap. LimitExceeded belongs only to ResourceExhausted, with a nonempty NUL-free label of at most 128 bytes and positive maximum. Generic ResourceExhausted may omit detail; all other codes have no typed detail. These checks apply recursively in results, resume and events. |
+| Snapshot collections | Every resource ID is valid and unique within its own typed collection: ResumeRequest/Response and TerminalList/SearchList/ProxyList. Unrelated typed namespaces may reuse the same UUID bytes. |
+| SearchResults | Required status; nonempty bounded NUL-free match paths; optional line numbers are 1-based. `result_count` is cumulative found matches at the snapshot; `next_offset` is the exclusive absolute position after this page. `matches.len <= next_offset <= result_count`, and `truncated` iff `next_offset < result_count`. Empty current Running pages and empty end polling are valid. |
+| DirectoryList | Entries are valid FileInfo; a bounded nonempty continuation token is present iff truncated. |
+| File data | Only regular-file FileInfo may carry line_count. FileContents.line_offset is the actual returned 0-based start within total_lines, not a negative tail request echoed back. Binary metadata may use offset=0,total_lines=0. WriteFile.utf8_content must be valid UTF-8, including empty text; arbitrary binary uses transfer chunks. |
+| ProxyEvent | Head/body/complete/failure are exclusive oneof alternatives; upstream HTTP error statuses remain ordinary Head statuses. Ordering, actual loopback routing, redirects, startup flag and aggregate body limits require stateful adapters. |
+
+SearchResults.truncated and DirectoryList.truncated describe **continuation of
+the captured page**. They do not report incomplete source scanning caused by
+max_results, timeout or retention. Compatibility adapters must preserve/report
+those reasons separately when actual reference behavior is captured; they must
+not silently map a legacy incomplete-search warning into this pagination flag.
+These private wire decisions do not assert hosted MCP schema/result parity.

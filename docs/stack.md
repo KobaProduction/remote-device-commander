@@ -1,6 +1,6 @@
 # Rust stack and contract decisions
 
-Reviewed on 2026-11-09 using official documentation, source manifests, and crates.io metadata. This is the selected implementation direction, not a claim that integrations or target builds already work. The bootstrap remains dependency-free. Add libraries with their actual owning adapters and verify the resolved graph, rather than installing every candidate in advance.
+Reviewed on 2026-11-09 using official documentation, source manifests, and crates.io metadata. This is the selected implementation direction, not a claim that integrations or target builds already work. The two executable bootstraps remain minimal; the new `rdc-protocol-wire` crate now pins Prost and its build-only generator/protoc dependencies. Add libraries with their actual owning adapters and verify the resolved graph, rather than installing every candidate in advance.
 
 ## Selection policy
 
@@ -103,9 +103,11 @@ Schemars generates schemas; it does not execute them as runtime validators. Serd
 
 MCP is JSON-RPC because that is the external interface. The device channel is Protobuf because both gRPC and binary WSS can share typed messages, efficient byte payloads, and a versioned schema. No universal performance claim is made without measurement; Protobuf still needs limits and semantic validation, and JSON remains useful for external MCP inspection. Base64 exists only at JSON file-transfer boundaries; private transport uses bytes.
 
-Put authoritative device `.proto` files in `shared/protocol/proto`, generate bindings for both services, and pin codegen/protoc when implementation arrives. Put JSON DTOs/derived schemas in the owning MCP/API adapter. Neither generated message types nor ORM records replace domain/application models. Mapping tests verify consistent operations and errors; do not maintain manually synchronized copies of the device schema.
+Authoritative device `.proto` files now live in `shared/protocol/proto`; `shared/protocol/wire` generates the shared adapter DTOs with pinned codegen/protoc. Both service adapters must consume that same contract. Put JSON DTOs/derived schemas in the owning MCP/API adapter. Neither generated message types nor ORM records replace domain/application models. Mapping tests verify consistent operations and errors; do not maintain manually synchronized copies of the device schema.
 
 ## Configuration, operations, and tooling
+
+The owner-selected Vue/TypeScript/FSD, shadcn-vue, Pinia persistence and strict Biome frontend stack is owned by [the frontend contract](frontend.md). Server HTTP OpenAPI export and generated TypeScript transport types are owned by [the HTTP API contract](http-api.md). These additions are documented requirements; the current Cargo bootstrap has no frontend dependencies, OpenAPI exporter or frontend quality scripts.
 
 - [config-rs](https://docs.rs/config/latest/config/) 0.15.27 plus Serde: load defaults, optional TOML, environment, then explicit CLI overrides, into narrow typed settings owned by the appropriate runtime. Validate before startup. Do not create a shared global bag of every service's settings. Enable only necessary file-format features. Secrets remain separately supplied and redacted; PostgreSQL connection strings containing passwords are secrets.
 - [Clap](https://github.com/clap-rs/clap) 4.6.7: CLI parsing and help for server/client, including explicit server address and capability switches. The client may use a smaller settings loader if a multi-source configuration framework is unnecessary; retain the same precedence and typed validation.

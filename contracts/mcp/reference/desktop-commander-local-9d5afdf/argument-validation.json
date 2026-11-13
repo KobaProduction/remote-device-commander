@@ -1,0 +1,247 @@
+{
+  "capture_version": 1,
+  "profile": "desktop-commander-local-9d5afdf",
+  "evidence_type": "synthetic-source-argument-validation-not-tool-results",
+  "cases": [
+    {
+      "tool": "start_process",
+      "name": "missing-required-timeout",
+      "input": {
+        "command": "echo fixture"
+      },
+      "success": false,
+      "parsed": null,
+      "issues": [
+        {
+          "code": "invalid_type",
+          "path": [
+            "timeout_ms"
+          ],
+          "message": "Required"
+        }
+      ]
+    },
+    {
+      "tool": "start_process",
+      "name": "minimal",
+      "input": {
+        "command": "echo fixture",
+        "timeout_ms": 0
+      },
+      "success": true,
+      "parsed": {
+        "command": "echo fixture",
+        "timeout_ms": 0
+      },
+      "issues": null
+    },
+    {
+      "tool": "start_process",
+      "name": "ui-origin",
+      "input": {
+        "command": "echo fixture",
+        "timeout_ms": 20,
+        "origin": "ui"
+      },
+      "success": true,
+      "parsed": {
+        "command": "echo fixture",
+        "timeout_ms": 20,
+        "origin": "ui"
+      },
+      "issues": null
+    },
+    {
+      "tool": "kill_process",
+      "name": "zero-rejected",
+      "input": {
+        "pid": 0
+      },
+      "success": false,
+      "parsed": null,
+      "issues": [
+        {
+          "code": "custom",
+          "path": [
+            "pid"
+          ],
+          "message": "Number must be greater than 0"
+        }
+      ]
+    },
+    {
+      "tool": "kill_process",
+      "name": "negative-rejected",
+      "input": {
+        "pid": -1
+      },
+      "success": false,
+      "parsed": null,
+      "issues": [
+        {
+          "code": "custom",
+          "path": [
+            "pid"
+          ],
+          "message": "Number must be greater than 0"
+        }
+      ]
+    },
+    {
+      "tool": "kill_process",
+      "name": "positive",
+      "input": {
+        "pid": 12345
+      },
+      "success": true,
+      "parsed": {
+        "pid": 12345
+      },
+      "issues": null
+    },
+    {
+      "tool": "read_file",
+      "name": "defaults",
+      "input": {
+        "path": "fixture.txt"
+      },
+      "success": true,
+      "parsed": {
+        "path": "fixture.txt",
+        "isUrl": false,
+        "offset": 0,
+        "length": 1000
+      },
+      "issues": null
+    },
+    {
+      "tool": "read_file",
+      "name": "negative-tail",
+      "input": {
+        "path": "fixture.txt",
+        "offset": -5,
+        "length": 1
+      },
+      "success": true,
+      "parsed": {
+        "path": "fixture.txt",
+        "isUrl": false,
+        "offset": -5,
+        "length": 1
+      },
+      "issues": null
+    },
+    {
+      "tool": "write_file",
+      "name": "defaults",
+      "input": {
+        "path": "fixture.txt",
+        "content": "fixture"
+      },
+      "success": true,
+      "parsed": {
+        "path": "fixture.txt",
+        "content": "fixture",
+        "mode": "rewrite"
+      },
+      "issues": null
+    },
+    {
+      "tool": "write_file",
+      "name": "invalid-mode",
+      "input": {
+        "path": "fixture.txt",
+        "content": "fixture",
+        "mode": "create"
+      },
+      "success": false,
+      "parsed": null,
+      "issues": [
+        {
+          "code": "invalid_enum_value",
+          "path": [
+            "mode"
+          ],
+          "message": "Invalid enum value. Expected 'rewrite' | 'append', received 'create'"
+        }
+      ]
+    },
+    {
+      "tool": "edit_block",
+      "name": "defaults",
+      "input": {
+        "file_path": "fixture.txt",
+        "old_string": "old",
+        "new_string": "new"
+      },
+      "success": true,
+      "parsed": {
+        "file_path": "fixture.txt",
+        "old_string": "old",
+        "new_string": "new",
+        "expected_replacements": 1
+      },
+      "issues": null
+    },
+    {
+      "tool": "list_directory",
+      "name": "defaults",
+      "input": {
+        "path": "."
+      },
+      "success": true,
+      "parsed": {
+        "path": ".",
+        "depth": 2
+      },
+      "issues": null
+    },
+    {
+      "tool": "start_search",
+      "name": "defaults",
+      "input": {
+        "path": ".",
+        "pattern": "fixture"
+      },
+      "success": true,
+      "parsed": {
+        "path": ".",
+        "pattern": "fixture",
+        "searchType": "files",
+        "ignoreCase": true,
+        "includeHidden": false,
+        "contextLines": 5,
+        "literalSearch": false
+      },
+      "issues": null
+    },
+    {
+      "tool": "get_more_search_results",
+      "name": "defaults",
+      "input": {
+        "sessionId": "fixture-search"
+      },
+      "success": true,
+      "parsed": {
+        "sessionId": "fixture-search",
+        "offset": 0,
+        "length": 100
+      },
+      "issues": null
+    },
+    {
+      "tool": "track_ui_event",
+      "name": "synthetic-internal-event-input",
+      "input": {
+        "event": "fixture"
+      },
+      "success": true,
+      "parsed": {
+        "event": "fixture",
+        "component": "file_preview",
+        "params": {}
+      },
+      "issues": null
+    }
+  ]
+}

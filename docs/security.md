@@ -87,8 +87,30 @@ Run clients with the least OS privilege needed. Terminal access can exercise tho
 
 Terminal and files are core capabilities. HTTP proxy belongs to the product MVP but is **off unless the device client starts with its explicit proxy flag**. Even when the binary supports the feature, the server must use the currently negotiated `http_proxy` capability rather than assuming it is enabled. No remote request can activate it. Later screenshot, input, and clipboard capabilities require both compiled support and explicit operator enablement at launch. Report enabled capabilities during negotiation and authorize every invocation. No implicit enablement based on desktop detection.
 
+## Browser UI and persisted state
+
+The Vue UI authenticates through the configured external identity flow and calls authorized server APIs; it must not introduce a separate credential directory. Final browser session/cookie, CSRF and CORS behavior must be specified and tested before authenticated HTTP routes ship. Never persist access/refresh tokens, passwords, private device keys, command/output contents or transferred file payloads through Pinia persistence or browser local storage. Persist only explicitly selected non-sensitive preferences, validate hydration and clear user-scoped state on logout/account change. Persisted device/session identifiers and UI visibility never grant access; server-side authorization remains mandatory. See [frontend state ownership](frontend.md#state-and-persistence).
+
+## Security decisions before real adapters
+
+These are bounded design proposals requiring independent security/target review, not newly approved operational settings. The security contract owner freezes the trust sequence, concrete bounds and negative cases before the affected authenticated adapter is implemented. Domain/fake-port tests, deterministic schema export, FSD and build preparation remain independent.
+
+| Boundary | Proposed default and required evidence |
+| --- | --- |
+| Device enrollment/credential | Use mTLS for both gRPC/WSS after operator approval of a proved, signed PKCS#10 CSR, through maintained TLS/CSR implementations. Candidate TLS 1.3/P-256 and 7-day certificate with renewal before its final third require target/library/ingress tests. Define issuer/CA ownership, key protection, expiry, rotation, recovery and revoke behavior; no homemade challenge protocol or shared permanent token. |
+| TLS ingress | Preserve authenticated client identity through TLS passthrough or a separately trusted authenticated termination boundary. Never trust a public client-certificate header. Verify wrong-key/issuer/expired/revoked credentials through the actual ingress path. |
+| Browser session | Same-origin Vue UI and existing Rust server as BFF; server-side OIDC code+S256 PKCE, state/nonce checks, opaque Secure/HttpOnly/SameSite=Lax cookie, CSRF token and Origin checks for mutations. Candidate idle 30 min/absolute 8 h bounds require review with issuer registration, logout/revocation and deployment/CORS policy. No new auth server or browser token persistence. |
+| Connected revoke/lifecycle | Deny dispatch immediately after revoke commit and invalidate caches/routes/channel within the accepted bound (candidate 15 s). Revoke is not rollback. Freeze disconnected child retention and orderly shutdown cleanup with client/server agreement and clock/late-packet tests. |
+
+Mechanism references: [Tonic server TLS](https://docs.rs/tonic/latest/tonic/transport/server/struct.ServerTlsConfig.html), [PKCS#10](https://www.rfc-editor.org/rfc/rfc2986), [OAuth security BCP](https://www.rfc-editor.org/rfc/rfc9700) and [CSRF guidance](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html). They establish mechanisms, not evidence that our proposed deployment already works. If a default fails target compatibility, return to its bounded decision owner; do not disable verification or block unrelated foundation work.
+
 ## Configuration and audit
 
 Public addresses, transport choice, claim mappings, limits, and device labels are ordinary application/runtime configuration. Secret stores contain credentials and key material only. Never put passwords, tokens, private keys, or production domains into examples or source-controlled defaults.
 
 Audit enrollment, approval/revocation, caller/device/operation identity, permission denials, and command lifecycle. Terminal output, command arguments, clipboard data, and transferred content may contain secrets: omit them by default and make any diagnostic capture explicit and bounded. Expose stable error codes and localizable presentations without leaking credentials.
+
+
+## Versioned C1 implementation candidate
+
+`contracts/security/v1/policy.json` records the concrete C1 candidate derived from the accepted design and independent security guidance: device-bound verified CSR approval and clientAuth-only mTLS certificates; bounded same-origin OIDC BFF sessions and CSRF/Origin enforcement; server-owned routing fences, live revocation, retention and uncertain-outcome behavior. It remains subject to independent C1 design acceptance before real authenticated adapters. A reviewed design does not prove deployed CA/IdP/ingress or runtime acceptance; the artifact names the required negative evidence. Pure wire/domain/build work remains independent of those runtime gates.

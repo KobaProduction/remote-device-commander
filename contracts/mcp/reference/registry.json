@@ -1,0 +1,95 @@
+{
+  "registry_version": 1,
+  "status": "planning-evidence-not-runtime-parity",
+  "profiles": [
+    {
+      "profile": "remote-observed-2026-11-11",
+      "provenance": "remote-observed-2026-11-11/provenance.json",
+      "tools": "remote-observed-2026-11-11/tools.json",
+      "evidence_level": "signature_observed",
+      "capture_work_id": "RDC-CONTRACT-01"
+    },
+    {
+      "profile": "desktop-commander-local-9d5afdf",
+      "source": "https://github.com/wonderwhy-er/DesktopCommanderMCP/tree/9d5afdf5da6bdee4d4c52caf9a78128235a1b0d4",
+      "schema_source": "https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/9d5afdf5da6bdee4d4c52caf9a78128235a1b0d4/src/tools/schemas.ts",
+      "license": "MIT",
+      "evidence_level": "source-generated-input-schema-and-synthetic-argument-validation",
+      "vendored_source": false,
+      "input_schema_capture": "desktop-commander-local-9d5afdf/input-schemas.json",
+      "result_fixtures": null,
+      "note": "26 source argument schemas captured with exact source-locked Zod conversion; 25 public registrations plus internal track_ui_event. Not an MCP tools/list or tool-result capture; hosted schema/results remain unknown. MIT notice retained beside source-derived fixtures.",
+      "argument_fixtures": "desktop-commander-local-9d5afdf/argument-validation.json",
+      "provenance": "desktop-commander-local-9d5afdf/provenance.json"
+    },
+    {
+      "profile": "hosted-docs-13f3aad",
+      "source": "https://github.com/desktop-commander/remote-desktop-commander/tree/13f3aad116bcca609cea5714ba1bcba513fc433b",
+      "implementation_available": false,
+      "evidence_level": "advertised-documentation",
+      "note": "Proprietary service implementation; public docs/manifests are not a service code license."
+    },
+    {
+      "profile": "rdc-native-v1",
+      "status": "proposed-not-frozen",
+      "input_schema": null,
+      "output_schema": null,
+      "note": "Canonical UUID/base64 chunk operations are RDC extensions, not already observed legacy contracts."
+    }
+  ],
+  "additional_records": [
+    {
+      "contract_name": "give_feedback_to_desktop_commander",
+      "profile": "desktop-commander-local-9d5afdf",
+      "evidence_level": "source_schema",
+      "input_schema": "desktop-commander-local-9d5afdf/input-schemas.json#/tools/give_feedback_to_desktop_commander",
+      "result_fixtures": null,
+      "proposed_disposition": "vendor-feedback-workflow-not-RDC-telemetry",
+      "evidence_owner_work_id": "RDC-CONTRACT-01",
+      "missing_evidence_reason": "Source input schema captured; tool runtime result and authoritative MCP tools/list capture remain unavailable."
+    },
+    {
+      "contract_name": "track_ui_event",
+      "profile": "desktop-commander-local-9d5afdf",
+      "evidence_level": "source_behavior",
+      "input_schema": "desktop-commander-local-9d5afdf/input-schemas.json#/tools/track_ui_event",
+      "result_fixtures": null,
+      "proposed_disposition": "internal-ui-telemetry-not-observed-public-tool",
+      "evidence_owner_work_id": "RDC-CONTRACT-01",
+      "missing_evidence_reason": "Source input schema captured; tool runtime result and authoritative MCP tools/list capture remain unavailable."
+    },
+    {
+      "advertised_label": "Ping Device",
+      "contract_name": null,
+      "profile": "hosted-docs-13f3aad",
+      "evidence_level": "advertised-unexposed",
+      "input_schema": null,
+      "output_schema": null,
+      "result_fixtures": null,
+      "missing_evidence_reason": "Human label absent observed30; exact API name/schema and alias equivalence unverified.",
+      "evidence_owner_work_id": "RDC-CONTRACT-01"
+    },
+    {
+      "advertised_label": "Get Prompt Library",
+      "contract_name": null,
+      "profile": "hosted-docs-13f3aad",
+      "evidence_level": "advertised-unexposed",
+      "input_schema": null,
+      "output_schema": null,
+      "result_fixtures": null,
+      "missing_evidence_reason": "Human label absent observed30; exact API name/schema and alias equivalence unverified.",
+      "evidence_owner_work_id": "RDC-CONTRACT-01"
+    },
+    {
+      "advertised_label": "Submit Feedback",
+      "contract_name": null,
+      "profile": "hosted-docs-13f3aad",
+      "evidence_level": "advertised-unexposed",
+      "input_schema": null,
+      "output_schema": null,
+      "result_fixtures": null,
+      "missing_evidence_reason": "Human label absent observed30; exact API name/schema and alias equivalence unverified.",
+      "evidence_owner_work_id": "RDC-CONTRACT-01"
+    }
+  ]
+}

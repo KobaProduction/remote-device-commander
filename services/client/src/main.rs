@@ -1,16 +1,38 @@
 //! Remote Device Commander client composition-root bootstrap.
 
 use std::process::ExitCode;
+mod device_run;
 
-fn main() -> ExitCode {
+#[tokio::main]
+async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.len() == 1 && args[0] == "--version" {
+    if args.as_slice() == ["--version"] {
         println!("rdc-client {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-
-    eprintln!(
-        "rdc-client: architecture foundation only; runtime is not implemented. Use --version."
-    );
-    ExitCode::FAILURE
+    if args.as_slice() == ["--help"] {
+        println!(
+            "rdc-client --version | --self-check\nrdc-client --server URL --transport grpc|wss --device-uuid UUID --ca-cert PATH --client-cert PATH --client-key PATH --file-root PATH [--once]\nOnly approved mTLS identity can connect; HTTP proxy is off by default."
+        );
+        return ExitCode::SUCCESS;
+    }
+    let result = if args.as_slice() == ["--self-check"] {
+        tokio::task::spawn_blocking(rdc_client_adapters::self_check::run)
+            .await
+            .unwrap_or(Err(rdc_client_domain::Error::Internal))
+    } else {
+        device_run::run(&args).await
+    };
+    match result {
+        Ok(()) => {
+            if args.as_slice() == ["--self-check"] {
+                println!("terminal=ok binary=ok http_proxy=off");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("rdc-client failed: {error:?}");
+            ExitCode::FAILURE
+        }
+    }
 }

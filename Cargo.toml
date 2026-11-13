@@ -1,5 +1,5 @@
 [workspace]
-members = ["services/client", "services/server"]
+members = ["services/client", "services/client/domain", "services/client/application", "services/client/adapters", "services/server", "services/server/domain", "services/server/application", "services/server/adapters", "shared/protocol/wire", "tools/architecture-check"]
 resolver = "3"
 
 [workspace.package]

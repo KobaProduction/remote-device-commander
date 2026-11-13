@@ -1,0 +1,365 @@
+syntax = "proto3";
+
+package rdc.device.v1;
+
+// Both transports carry this exact envelope. TLS-authenticated identity is
+// authoritative; a claimed UUID or capability never authenticates its sender.
+service DeviceChannel {
+  rpc Connect(stream Envelope) returns (stream Envelope);
+}
+
+// UUID bytes in network order. All resource identities must be non-nil UUIDs.
+message Uuid { bytes value = 1; }
+
+message ProtocolVersion { uint32 major = 1; uint32 minor = 2; }
+
+// The server assigns epoch and generation only after authenticating the device.
+message RouteFence {
+  Uuid device_uuid = 1;
+  Uuid boot_uuid = 2;
+  Uuid connection_uuid = 3;
+  Uuid server_epoch_uuid = 4;
+  uint64 generation = 5;
+}
+
+message TraceContext {
+  string traceparent = 1;
+  string tracestate = 2;
+}
+
+message Capabilities {
+  bool terminal = 1;
+  bool files = 2;
+  bool http_proxy = 3;
+  bool search = 4;
+  bool process_admin = 5;
+  bool shutdown = 6;
+}
+
+// Offers are bounded by local policy; negotiation chooses the lower bounds.
+message Limits {
+  uint32 max_envelope_bytes = 1;
+  uint32 max_chunk_bytes = 2;
+  uint32 max_terminals = 3;
+  uint32 max_transfers = 4;
+  uint32 max_proxy_streams = 5;
+  uint32 retained_output_bytes = 6;
+}
+
+message ClientHello {
+  Uuid device_uuid = 1;
+  Uuid boot_uuid = 2;
+  string client_version = 3;
+  Capabilities capabilities = 4;
+  Limits limits = 5;
+}
+
+message ServerWelcome { Capabilities capabilities = 1; Limits limits = 2; }
+message Heartbeat { uint64 sequence = 1; }
+
+// Resource reconciliation never authorizes replaying an unknown mutation.
+// Each typed request/response collection is a set; unrelated types may reuse IDs.
+message ResumeRequest {
+  repeated Uuid terminal_session_uuids = 1;
+  repeated Uuid transfer_uuids = 2;
+  repeated Uuid accepted_operation_uuids = 3;
+}
+message ResumeResponse {
+  repeated TerminalSession terminals = 1;
+  repeated TransferStatus transfers = 2;
+  repeated OperationStatus operations = 3;
+}
+
+message Envelope {
+  ProtocolVersion version = 1;
+  Uuid message_uuid = 2;
+  // Absent only on ClientHello; every routed message carries the full fence.
+  RouteFence fence = 3;
+  // Required for command/acceptance/result; otherwise optional but valid if present.
+  // Forbidden on ClientHello. A new legacy invocation gets a new ID.
+  Uuid operation_uuid = 4;
+  TraceContext trace_context = 5;
+  oneof payload {
+    ClientHello client_hello = 10;
+    ServerWelcome server_welcome = 11;
+    Heartbeat heartbeat = 12;
+    Command command = 13;
+    CommandAccepted command_accepted = 14;
+    CommandResult command_result = 15;
+    TerminalEvent terminal_event = 16;
+    TransferEvent transfer_event = 17;
+    ProxyEvent proxy_event = 18;
+    ResumeRequest resume_request = 19;
+    ResumeResponse resume_response = 20;
+    Failure failure = 21;
+  }
+  reserved 6 to 9;
+}
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  ERROR_CODE_INVALID_ARGUMENT = 1;
+  ERROR_CODE_UNAUTHENTICATED = 2;
+  ERROR_CODE_ACCESS_DENIED = 3;
+  ERROR_CODE_NOT_FOUND = 4;
+  ERROR_CODE_DEVICE_UNAVAILABLE = 5;
+  ERROR_CODE_CAPABILITY_DISABLED = 6;
+  ERROR_CODE_SESSION_NOT_FOUND = 7;
+  ERROR_CODE_STALE_CONNECTION = 8;
+  ERROR_CODE_CURSOR_GAP = 9;
+  ERROR_CODE_DEADLINE_EXCEEDED = 10;
+  ERROR_CODE_RESOURCE_EXHAUSTED = 11;
+  ERROR_CODE_OPERATION_CONFLICT = 12;
+  ERROR_CODE_OUTCOME_INDETERMINATE = 13;
+  ERROR_CODE_TRANSFER_CONFLICT = 14;
+  ERROR_CODE_INTEGRITY_MISMATCH = 15;
+  ERROR_CODE_INTERNAL = 16;
+  ERROR_CODE_CANCELLED = 17;
+}
+enum RetryDisposition {
+  RETRY_DISPOSITION_UNSPECIFIED = 0;
+  RETRY_DISPOSITION_NEVER = 1;
+  RETRY_DISPOSITION_SAFE_READ = 2;
+  RETRY_DISPOSITION_SAME_OPERATION = 3;
+}
+// CursorGap code requires this detail: requested < retained_base <= end.
+// LimitExceeded is only ResourceExhausted, with a bounded nonempty label and maximum > 0.
+message CursorGap { uint64 requested = 1; uint64 retained_base = 2; uint64 end = 3; }
+message LimitExceeded { string resource = 1; uint64 maximum = 2; }
+message Failure {
+  ErrorCode code = 1;
+  RetryDisposition retry = 2;
+  // Non-secret display text; callers branch on code, never this string.
+  string message = 3;
+  oneof detail { CursorGap cursor_gap = 10; LimitExceeded limit_exceeded = 11; }
+}
+
+message Empty {}
+enum OperationState {
+  OPERATION_STATE_UNSPECIFIED = 0;
+  OPERATION_STATE_ACCEPTED = 1;
+  OPERATION_STATE_RUNNING = 2;
+  OPERATION_STATE_COMPLETED = 3;
+  OPERATION_STATE_FAILED = 4;
+  OPERATION_STATE_CANCELLED = 5;
+  OPERATION_STATE_INDETERMINATE = 6;
+}
+// Acceptance is Accepted/Running only, not completed execution.
+// Status: Accepted/Running/Completed have no Failure; Failed has an ordinary
+// Failure, Cancelled has Cancelled, Indeterminate has OutcomeIndeterminate/Never.
+message CommandAccepted { OperationState state = 1; }
+message OperationStatus { Uuid operation_uuid = 1; OperationState state = 2; Failure failure = 3; }
+
+message Command {
+  oneof action {
+    StartTerminal start_terminal = 10;
+    ListTerminals list_terminals = 11;
+    WriteTerminal write_terminal = 12;
+    ReadTerminal read_terminal = 13;
+    ResizeTerminal resize_terminal = 14;
+    TerminateTerminal terminate_terminal = 15;
+    BeginUpload begin_upload = 20;
+    BeginDownload begin_download = 21;
+    WriteTransferChunk write_transfer_chunk = 22;
+    ReadTransferChunk read_transfer_chunk = 23;
+    CompleteUpload complete_upload = 24;
+    CancelTransfer cancel_transfer = 25;
+    GetTransfer get_transfer = 26;
+    ReadFile read_file = 30;
+    WriteFile write_file = 31;
+    CreateDirectory create_directory = 32;
+    ListDirectory list_directory = 33;
+    MoveFile move_file = 34;
+    GetFileInfo get_file_info = 35;
+    EditText edit_text = 36;
+    StartSearch start_search = 40;
+    ReadSearch read_search = 41;
+    StopSearch stop_search = 42;
+    ListSearches list_searches = 43;
+    OpenProxy open_proxy = 50;
+    RequestProxy request_proxy = 51;
+    CloseProxy close_proxy = 52;
+    ListProxies list_proxies = 53;
+    CancelProxyStream cancel_proxy_stream = 54;
+    WriteProxyBody write_proxy_body = 55;
+  }
+  reserved 1 to 9, 16 to 19, 27 to 29, 37 to 39, 44 to 49;
+}
+
+message StartTerminal {
+  string command = 1;
+  string shell = 2;
+  string working_directory = 3;
+  uint32 initial_wait_ms = 4;
+}
+message ListTerminals {}
+message WriteTerminal { Uuid terminal_session_uuid = 1; bytes input = 2; uint64 input_sequence = 3; }
+// A reader UUID is mapped from verified consumer context, not principal alone.
+message ReadTerminal {
+  Uuid terminal_session_uuid = 1;
+  Uuid reader_uuid = 2;
+  uint64 cursor = 3;
+  uint32 max_bytes = 4;
+  uint32 wait_ms = 5;
+}
+message ResizeTerminal { Uuid terminal_session_uuid = 1; uint32 columns = 2; uint32 rows = 3; }
+message TerminateTerminal { Uuid terminal_session_uuid = 1; }
+enum TerminalState {
+  TERMINAL_STATE_UNSPECIFIED = 0;
+  TERMINAL_STATE_RUNNING = 1;
+  TERMINAL_STATE_EXITED = 2;
+  TERMINAL_STATE_TERMINATED = 3;
+}
+// Running has no exit_code; Exited has a code; Terminated optionally has one.
+message TerminalSession {
+  Uuid terminal_session_uuid = 1;
+  uint64 os_pid = 2;
+  TerminalState state = 3;
+  uint64 retained_base = 4;
+  uint64 output_end = 5;
+  optional sint32 exit_code = 6;
+}
+enum OutputChannel {
+  OUTPUT_CHANNEL_UNSPECIFIED = 0;
+  OUTPUT_CHANNEL_PTY = 1;
+  OUTPUT_CHANNEL_STDOUT = 2;
+  OUTPUT_CHANNEL_STDERR = 3;
+}
+message TerminalOutput {
+  Uuid terminal_session_uuid = 1;
+  uint64 offset = 2;
+  bytes data = 3;
+  uint64 retained_base = 4;
+  uint64 output_end = 5;
+  OutputChannel channel = 6;
+}
+// IDs must agree; exited contains Exited/Terminated only. Output may follow exit.
+message TerminalEvent {
+  Uuid terminal_session_uuid = 1;
+  oneof event { TerminalOutput output = 10; TerminalSession exited = 11; }
+}
+message TerminalList { repeated TerminalSession sessions = 1; }
+
+message BeginUpload { string path = 1; uint64 declared_size = 2; bytes sha256 = 3; bool overwrite = 4; }
+message BeginDownload { string path = 1; }
+message WriteTransferChunk { Uuid transfer_uuid = 1; uint64 offset = 2; bytes data = 3; }
+message ReadTransferChunk { Uuid transfer_uuid = 1; uint64 offset = 2; uint32 max_bytes = 3; }
+message CompleteUpload { Uuid transfer_uuid = 1; }
+message CancelTransfer { Uuid transfer_uuid = 1; }
+message GetTransfer { Uuid transfer_uuid = 1; }
+enum TransferDirection {
+  TRANSFER_DIRECTION_UNSPECIFIED = 0;
+  TRANSFER_DIRECTION_UPLOAD = 1;
+  TRANSFER_DIRECTION_DOWNLOAD = 2;
+}
+enum TransferState {
+  TRANSFER_STATE_UNSPECIFIED = 0;
+  TRANSFER_STATE_ACTIVE = 1;
+  TRANSFER_STATE_COMPLETED = 2;
+  TRANSFER_STATE_CANCELLED = 3;
+  TRANSFER_STATE_EXPIRED = 4;
+  TRANSFER_STATE_FAILED = 5;
+}
+message TransferStatus {
+  Uuid transfer_uuid = 1;
+  TransferDirection direction = 2;
+  TransferState state = 3;
+  uint64 declared_size = 4;
+  uint64 acknowledged_offset = 5;
+  bytes sha256 = 6;
+  // Current eligibility: true only while Active. The application must verify
+  // the actual matching-content checkpoint before resuming.
+  bool resumable = 7;
+}
+message TransferChunk { Uuid transfer_uuid = 1; uint64 offset = 2; bytes data = 3; bool eof = 4; }
+// Active/Completed/Cancelled have no Failure. Failed has an ordinary Failure
+// excluding Cancelled/OutcomeIndeterminate; Expired requires DeadlineExceeded.
+message TransferEvent { TransferStatus status = 1; Failure failure = 2; }
+
+message ReadFile { string path = 1; sint64 line_offset = 2; uint32 max_lines = 3; uint32 max_bytes = 4; }
+enum WriteMode { WRITE_MODE_UNSPECIFIED = 0; WRITE_MODE_REWRITE = 1; WRITE_MODE_APPEND = 2; }
+// utf8_content is valid UTF-8; arbitrary binary belongs to native transfers.
+message WriteFile { string path = 1; bytes utf8_content = 2; WriteMode mode = 3; }
+message CreateDirectory { string path = 1; }
+message ListDirectory { string path = 1; uint32 depth = 2; string cursor = 3; uint32 limit = 4; }
+message MoveFile { string source = 1; string destination = 2; bool overwrite = 3; }
+message GetFileInfo { string path = 1; }
+message EditText { string path = 1; string old_text = 2; string new_text = 3; uint32 expected_replacements = 4; }
+enum FileKind { FILE_KIND_UNSPECIFIED = 0; FILE_KIND_FILE = 1; FILE_KIND_DIRECTORY = 2; FILE_KIND_SYMLINK = 3; }
+// line_count is meaningful only for a regular File.
+message FileInfo { string path = 1; FileKind kind = 2; uint64 size = 3; optional uint64 line_count = 4; }
+// next_cursor is nonempty iff truncated; truncation means page continuation.
+message DirectoryList { repeated FileInfo entries = 1; string next_cursor = 2; bool truncated = 3; }
+// Returned line_offset is a nonnegative actual start <= total_lines.
+message FileContents { bytes data = 1; sint64 line_offset = 2; uint64 total_lines = 3; bool truncated = 4; }
+message EditResult { uint32 replacements = 1; }
+
+enum SearchKind { SEARCH_KIND_UNSPECIFIED = 0; SEARCH_KIND_FILES = 1; SEARCH_KIND_CONTENT = 2; }
+message StartSearch {
+  string path = 1; string pattern = 2; SearchKind kind = 3;
+  string file_pattern = 4; bool ignore_case = 5; bool include_hidden = 6;
+  bool literal = 7; uint32 context_lines = 8; uint32 max_results = 9;
+  uint32 timeout_ms = 10;
+}
+message ReadSearch { Uuid search_uuid = 1; sint64 offset = 2; uint32 limit = 3; }
+message StopSearch { Uuid search_uuid = 1; }
+message ListSearches {}
+// If present, line_number is 1-based; filename-only matches may omit it.
+message SearchMatch { string path = 1; optional uint64 line_number = 2; string text = 3; }
+enum SearchState { SEARCH_STATE_UNSPECIFIED = 0; SEARCH_STATE_RUNNING = 1; SEARCH_STATE_COMPLETED = 2; SEARCH_STATE_STOPPED = 3; SEARCH_STATE_FAILED = 4; }
+message SearchStatus { Uuid search_uuid = 1; SearchState state = 2; uint64 result_count = 3; }
+// status is required. matches.len <= next_offset <= status.result_count.
+// next_offset is exclusive absolute position; truncated iff more snapshot
+// results remain. This is page continuation, not source scan incompleteness.
+message SearchResults { SearchStatus status = 1; repeated SearchMatch matches = 2; uint64 next_offset = 3; bool truncated = 4; }
+message SearchList { repeated SearchStatus searches = 1; }
+
+// There is deliberately no arbitrary hostname/URL or proxy-enable command.
+enum LoopbackAddress { LOOPBACK_ADDRESS_UNSPECIFIED = 0; LOOPBACK_ADDRESS_IPV4 = 1; LOOPBACK_ADDRESS_IPV6 = 2; }
+message OpenProxy { LoopbackAddress address = 1; uint32 port = 2; string base_path = 3; }
+message Header { string name = 1; string value = 2; }
+message RequestProxy {
+  Uuid proxy_session_uuid = 1; Uuid stream_uuid = 2; string method = 3;
+  string relative_path = 4; repeated Header headers = 5; bytes body = 6;
+  bool end_of_body = 7;
+}
+message WriteProxyBody {
+  Uuid proxy_session_uuid = 1; Uuid stream_uuid = 2; uint64 offset = 3;
+  bytes data = 4; bool end_of_body = 5;
+}
+message CloseProxy { Uuid proxy_session_uuid = 1; }
+message ListProxies {}
+message CancelProxyStream { Uuid proxy_session_uuid = 1; Uuid stream_uuid = 2; }
+message ProxySession { Uuid proxy_session_uuid = 1; LoopbackAddress address = 2; uint32 port = 3; string base_path = 4; }
+message ProxyList { repeated ProxySession sessions = 1; }
+message ProxyResponseHead { uint32 status = 1; repeated Header headers = 2; }
+message ProxyBodyChunk { uint64 offset = 1; bytes data = 2; }
+message ProxyEvent {
+  Uuid proxy_session_uuid = 1; Uuid stream_uuid = 2;
+  oneof event { ProxyResponseHead head = 10; ProxyBodyChunk body = 11; Empty complete = 12; Failure failure = 13; }
+}
+
+// Final operation state only. Completed carries non-Failure, including
+// running/failed resource query snapshots; other states carry matching Failure.
+// acknowledged is a void operation completion, not an acceptance receipt.
+message CommandResult {
+  OperationState state = 1;
+  oneof result {
+    Empty acknowledged = 10;
+    TerminalSession terminal = 11;
+    TerminalList terminals = 12;
+    TerminalOutput terminal_output = 13;
+    TransferStatus transfer = 20;
+    TransferChunk transfer_chunk = 21;
+    FileInfo file_info = 30;
+    DirectoryList directory = 31;
+    FileContents file_contents = 32;
+    EditResult edit = 33;
+    SearchStatus search = 40;
+    SearchResults search_results = 41;
+    SearchList searches = 42;
+    ProxySession proxy = 50;
+    ProxyList proxies = 51;
+    Failure failure = 60;
+  }
+}
