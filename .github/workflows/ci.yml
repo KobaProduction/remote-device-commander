@@ -1,4 +1,4 @@
-name: Rust foundation
+name: Foundation quality
 
 on:
   push:
@@ -25,6 +25,14 @@ jobs:
           persist-credentials: false
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain
-      - name: Verify Rust workspace (same gate as pre-push)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.19.0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - name: Install locked project tooling
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Verify foundation (same gate as pre-push)
         shell: bash
         run: ./scripts/verify.sh

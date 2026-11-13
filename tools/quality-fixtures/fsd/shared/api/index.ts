@@ -1,0 +1,1 @@
+export { applicationName } from "../../app";

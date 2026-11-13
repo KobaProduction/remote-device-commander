@@ -1,4 +1,9 @@
 /target/
+node_modules/
+/apps/web/dist/
+/coverage/
+/test-results/
+/playwright-report/
 /.local/
 /.env
 /.env.*

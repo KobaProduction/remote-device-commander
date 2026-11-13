@@ -1,0 +1,42 @@
+import { describe, expect, it } from "vitest";
+import { type DeviceTransport, mapDevice } from "./mapper.ts";
+
+const device: DeviceTransport = {
+  device_uuid: "00000000-0000-4000-8000-000000000001",
+  label: "Workstation",
+  platform: { os: "windows", architecture: "x86_64" },
+  enrollment_status: "approved",
+  connectivity: "online",
+  last_seen_at: "2026-11-11T00:00:00.000Z",
+  connection_generation: "18446744073709551615",
+  capabilities: { terminal: true, files: true, http_proxy: false },
+};
+describe("inventory transport to UI boundary", () => {
+  it("keeps uint64 generation lossless and maps domain-owned presentation", () => {
+    const result = mapDevice(device);
+    expect(result.generation).toBe("18446744073709551615");
+    expect(result.platform).toBe("Windows · x86_64");
+    expect(result.capabilities.proxy).toBe(false);
+  });
+  it("fences stale offline or unapproved capabilities", () => {
+    expect(
+      mapDevice({ ...device, connectivity: "offline" }).capabilities,
+    ).toEqual({ terminal: false, files: false, proxy: false });
+    expect(mapDevice({ ...device, enrollment_status: "revoked" }).online).toBe(
+      false,
+    );
+  });
+  it("rejects malformed or independently versioned remote responses", () => {
+    for (const invalid of [
+      null,
+      {},
+      { ...device, device_uuid: "bad" },
+      { ...device, connection_generation: 9_007_199_254_740_992 },
+      { ...device, last_seen_at: "yesterday" },
+      { ...device, capabilities: null },
+      { ...device, connectivity: "perhaps" },
+    ]) {
+      expect(() => mapDevice(invalid)).toThrow("Invalid device response");
+    }
+  });
+});

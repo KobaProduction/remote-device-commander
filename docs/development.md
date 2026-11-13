@@ -2,7 +2,7 @@
 
 ## Foundation status
 
-The workspace contains two dependency-free bootstrap binaries. Their only successful invocation is `--version`; other invocations return a clear not-implemented message. There are no remote listeners, protocol implementations, domain models, or behavioral tests yet.
+The workspace contains two bootstrap binaries whose only successful invocation is `--version`, plus the generated `rdc-protocol-wire` library and focused structural wire-contract tests. Other binary invocations report not implemented. No remote listeners, service domain/use cases, authentication or OS adapters exist yet; wire tests prove structural contract behavior, not a working remote-control runtime.
 
 This deliberately keeps the initial foundation small. Add domain/application crates and their dependency boundaries before implementing execution, registry, or access logic. Add shared generated contracts only with the first real Protobuf schema. Implement adapters against application-owned Rust traits rather than duplicating use cases per transport.
 
@@ -37,14 +37,20 @@ For **each new checkout**, not just this shared Server workspace:
    and `rust-analyzer` are available **to the Serena process**; a tool
    installed on a different machine/container is not evidence that it is
    accessible. Confirm `rustc --version` and `rust-analyzer --version`.
-3. Register this exact **checkout path** in Serena using MCP
-   `register_project(project_id="remote_device_commander", folder="<absolute path visible to Serena>")`.
-   The repo's [`.serena/project.yml`](../.serena/project.yml) selects
-   Rust; the registered project path and process are local **runtime state**,
-   not copied by Git. Check `get_current_config` for `ready` and run
-   `get_symbols_overview` on `services/client/src/main.rs` or
-   `services/server/src/main.rs` before any code edits. Reuse the project
-   instead of starting a new Serena process in each chat.
+3. Reuse the configured `remote_device_commander` MCP connection for this exact
+   **checkout path**. Inspect the actual exposed surface: a registration wrapper
+   may provide `register_project(project_id="remote_device_commander",
+   folder="<absolute path visible to Serena>")`; native Serena instead uses
+   project/path selection such as `activate_project` or an existing startup
+   selection. Do not call a nonexistent wrapper method. The native name in
+   [`.serena/project.yml`](../.serena/project.yml) is currently
+   `remote-device-commander`; it is distinct from the MCP connection/wrapper ID.
+   The selected path and process are local runtime state, not copied by Git.
+   Verify the actual path, `get_current_config` status `ready`, and a symbol
+   lookup/overview in `services/client/src/main.rs` or
+   `services/server/src/main.rs` before any code edits. Reuse the project; if
+   registration/access is missing, route that infrastructure gap to its owner
+   rather than starting a duplicate server or editing another checkout.
 4. If a laptop checkout is **not mounted/visible to the configured remote
    Serena MCP**, do not point Serena at the old shared Server checkout and
    edit laptop files independently. Connect a supported local Serena MCP
@@ -70,7 +76,9 @@ For **each new checkout**, not just this shared Server workspace:
    Clippy with warnings as errors and
    `cognitive-complexity-threshold = 15`, `cargo test`, `cargo build`
    and both executable version smoke checks. Rust provides static type
-   checking; the project uses **no separate Python/TypeScript type checker**.
+   checking; the Rust services need no separate dynamic type checker.
+   The future Vue frontend requires its own TypeScript/SFC type checks;
+   those are not part of the current Rust-only script.
    Credentials and machine-specific Serena state must never be committed.
 
 No external identity provider, existing server deployment, privileged shell,
@@ -90,6 +98,33 @@ cargo test --workspace --all-targets --locked
 The pinned toolchain and committed Cargo.lock make the build reproducible at the Rust dependency level. CI runs these checks and executable version smoke checks on Windows and Linux for source/tooling changes; Markdown-only changes do not trigger CI. GitHub Actions is a build verification service, not part of the RDC runtime or remote command execution. A passing bootstrap build proves no terminal/network behavior; the empty behavioral test suite is not functional acceptance.
 
 During development, run checks for the affected package/behavior and batch related changes. Run the final workspace suite once before publication. Avoid repeated full-system runs without new evidence or changes.
+
+## Test-driven development
+
+New behavior in the Rust client, Rust server and Vue frontend follows **red -> green -> refactor**. This is the owner's selected development method, starting with the first functional slice; it does not authorize broad implementation before the architecture gate.
+
+1. Define one observable behavior, its boundary and success/failure examples. Write the smallest meaningful test and run it to confirm failure for the intended missing behavior, not a broken environment or unrelated compile error. For a new Rust API, a necessary compile failure can precede a minimal stub; then demonstrate a failing behavioral assertion before completing the implementation.
+2. Implement only enough to pass that test. Prefer application-owned in-memory/fake ports for deterministic use-case tests; do not mock every internal call or add production abstractions solely for a mock.
+3. Refactor while the affected tests stay green. Check relevant type/lint/architecture constraints in batches, then move to the next behavior. Capture the red failure and green outcome in the task handoff without committing deliberately broken code or creating execution-log documents.
+
+Rust domain/application tests exercise invariants and use cases through typed ports. Adapter tests prove OS, protocol, storage and HTTP behavior at their actual boundary. Run the same device behavioral contracts against gRPC and WSS when implemented. Frontend tests use Vitest/Vue Test Utils and Pinia test helpers for observable component/store/adapter behavior; Playwright covers selected real browser flows. Add a regression test before fixing a behavioral bug. Documentation-only edits and purely mechanical changes do not need artificial tests.
+
+Focused red/green checks cover the changed package, test or UI slice; batch related changes. Run one final complete relevant gate before commit/publication or handing off changes. Acceptance includes denied/error/reconnect cases, not just success or snapshot counts. The first wire-contract behavior tests now have captured failing-assertion and passing evidence; the original version-only binary bootstrap was not retroactively made test-driven. Functional client/server/UI behavior still needs its own TDD and real adapter acceptance.
+
+## Quality gate ownership and enforcement
+
+| Area | Current enforcement | Required extension with first implementation |
+| --- | --- | --- |
+| Both Rust packages | Workspace lint inheritance; rustfmt, cargo check, Clippy `-D warnings`, cognitive complexity 15, tests/build/version smoke through `scripts/verify.sh` | Preserve checks for every new crate and relevant feature/target profile |
+| Rust Clean Architecture | Dependency direction documented; two bootstrap binaries only | Separate layer crates plus dependency-graph checks and forbidden-edge fixtures, as [architecture](architecture.md#executable-dependency-rules) specifies |
+| Vue/TypeScript | No frontend package or tooling yet | Strict Biome, SFC/tooling type checks, complexity 15, FSD checks, behavior tests and production build as [frontend](frontend.md) specifies |
+| HTTP/OpenAPI | No HTTP routes, exporter or generated artifacts yet | Schema/handler contract tests, deterministic export/type generation and drift failure as [HTTP API](http-api.md) specifies |
+
+The tracked pre-push hook is the local publication boundary; CI independently runs the same common gate on Windows and Linux for source/configuration changes. Pure Markdown changes currently skip CI. A normal push must fail on any required format/lint/type/architecture/test/build/contract error; do not add `continue-on-error`, `|| true`, blanket lint suppressions or a successful early exit that skips an expected package/tool. Before the first frontend sources land, extend `scripts/verify.sh` and CI together, provision pinned build tooling and test that intentionally failing frontend and Rust checks block the hook. A Rust-only gate must never be presented as validation of a future frontend.
+
+Dependency and FSD checks enforce observable edges/imports; they do not prove responsibilities or business semantics by themselves. Review boundaries in addition to running the checks. Prove cognitive-complexity and dependency enforcement with isolated failing fixtures during the corresponding bootstrap, not by repeatedly breaking and retesting the whole product.
+
+The first meaningful foundation must exercise a real invariant/use case through typed ports, deterministic schema/wire generation and an actual minimal frontend build. A contract-derived development fixture must be labelled and cannot establish live API/device behavior. Reference acceptance must account for [all observed MCP tools](mcp-compatibility.md), their separate evidence profiles and explicit missing schema/result capture; the inventory is not a passing compatibility suite. Include independent consumers sharing one service principal, stateless consumer identity, legacy wait-versus-exit and new invocation-versus-retransmission cases when those adapters arrive. Root build/contract changes have one assigned owner; future reviewers accept the exact integrated artifact using the original goal/chat, not only an author's report.
 
 ## Code contracts
 

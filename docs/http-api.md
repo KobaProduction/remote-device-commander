@@ -1,0 +1,54 @@
+# Server HTTP API and frontend contract generation
+
+Owner-required direction recorded on 2026-11-11. The Rust server will provide a versioned HTTP management API for the Vue operator UI and a machine-readable OpenAPI 3.1 document. Neither routes, schema export nor TypeScript generation exists in the current bootstrap.
+
+## One boundary, one schema owner
+
+The server HTTP presentation adapter owns request/response DTOs, paths, status/error models, pagination/limits and authentication requirements. Expose the same application use cases used by MCP; do not duplicate domain policies in web handlers or the frontend. Inner Rust layers do not import OpenAPI derives, Axum types or generated TypeScript models.
+
+Use [Utoipa with its Axum integration](https://docs.rs/utoipa-axum/latest/utoipa_axum/) as the first implementation candidate to derive/export the specification from typed HTTP DTOs and registered handlers. Verify compatibility with the pinned Rust/Axum stack and the export format before adopting exact versions. Avoid a separately maintained handwritten schema that can disagree with the actual routes. This candidate is not a new Cargo dependency yet.
+
+Keep three contracts distinct:
+
+| Boundary | Contract |
+| --- | --- |
+| Operator UI to server HTTP management API | OpenAPI and generated TypeScript transport types |
+| AI/MCP consumer to server | Official rmcp JSON-RPC/tool schemas |
+| Device client to server | One versioned Protobuf schema over gRPC and WSS |
+
+OpenAPI does not replace MCP discovery, Protobuf or stream/session protocols. Any UI terminal/event stream needs its own typed framing, authorization, limits and reconnect contract; HTTP DTO generation alone does not specify a WebSocket stream.
+
+## Reproducible generation
+
+The first API implementation must provide a deterministic schema export that works without a running database, identity provider, device or production server. Commit the exported artifact under `contracts/http/openapi.json` when it exists. Use stable operation IDs and explicit UUID, timestamp, nullable/optional, pagination and error conventions. Represent integers that may exceed JavaScript's safe range using a documented lossless encoding.
+
+Generate transport types from that artifact with [openapi-typescript](https://openapi-ts.dev/introduction), then consume them through a typed HTTP client such as [openapi-fetch](https://openapi-ts.dev/openapi-fetch/). The proposed generated output is `apps/web/src/shared/api/generated/schema.d.ts`, isolated from handwritten FSD entity models. A generated API schema is not the frontend domain model: owning adapters map transport data into their UI models. Do not hand-maintain copies of request/response interfaces or edit generated output.
+
+Pin exporter/generator versions and serialize deterministically. Hook/CI acceptance exports the current server schema, regenerates types into temporary outputs and compares against both committed artifacts. Missing output, generation failure or any diff fails the gate. A fresh checkout must reproduce the artifacts without contacting a mutable deployed API. Check compatibility of intentionally changed contracts and require a version/migration decision for breaking changes; a synchronized generated file is not proof of backward compatibility.
+
+Generated TypeScript provides static contracts, not runtime validation or authorization. Validate server inputs and security-sensitive external data at boundaries; choose runtime response validation where untrusted or independently versioned data needs it. Keep credentials out of specifications, examples and generated files.
+
+## Proposed first contract and boundary conventions
+
+Freeze one meaningful read-only inventory contract before a remote-control UI. These paths/fields are joint server/frontend proposals for design review, not implemented endpoints or generated schemas:
+
+| Operation | Request | Response/authorization |
+| --- | --- | --- |
+| `listDevices` | `GET /api/v1/devices`; `limit` 1..100, default 50; optional opaque `cursor` | `{items: DeviceSummary[], next_cursor: string|null}`; list only authorized devices, including offline ones |
+| `getDevice` | `GET /api/v1/devices/{device_uuid}` | `DeviceSummary`; absent/inaccessible device both use masked 404 |
+
+Proposed required `DeviceSummary` fields: `device_uuid` (UUID string), `label`, `platform` (`os: windows|linux|unknown`, `architecture: string`), `enrollment_status` (`pending|approved|rejected|revoked`), `connectivity` (`online|offline`), `last_seen_at` (UTC RFC3339 string or null), `capabilities` (`terminal`, `files`, `http_proxy` booleans) and `connection_generation` (decimal string or null). Required-nullable and optional fields are distinct. Capabilities describe current effective negotiated availability; offline execution is unavailable, regardless of cached advertised support. Do not expose credential/key material or infer online status from a stale UI record.
+
+Encode UUIDs as strings and potentially unsafe JavaScript integers (u64 sizes/offsets/generation/cursors) losslessly as documented decimal strings. The proposed error envelope is `{code,message,request_id,retry,details}` with code-discriminated bounded details and retry `never|safe_read|same_operation`; messages are display-only. Use 400 for malformed/invalid input, 401 for unauthenticated callers, masked 404 for inaccessible ordinary reads, 403 for denied administration, 409 for conflicts/stale resources, 429 for bounded concurrency/resource rejection and 503 for unavailable execution targets. Inventory may return offline records normally. Tests must prove errors do not reveal hidden device metadata.
+
+Later route families are proposed under `/api/v1`: caller/session status; enrollment approval/rejection and device revocation; per-device access grants; explicitly addressed terminal sessions/input/output/termination; upload/download transfers with bounded chunks/status/completion/cancellation; proxy sessions/open/request/close/list; and optional asynchronous operation lookup. There is no proxy-enable endpoint, DeviceGroup or generic Action registry. Freeze each family's concrete paths, DTOs and final/202/error behavior before its implementation.
+
+For deduplication-sensitive mutations, a boundary idempotency key scoped to caller/device/request fingerprint maps to a server-generated operation UUID. Same key with changed payload conflicts. Return a final outcome when known, 202 plus operation UUID only for genuinely asynchronous work, and an explicit indeterminate outcome when a mutation may already have occurred. A retry hint is not authorization to repeat an ambiguous mutation.
+
+UI output delivery needs its own typed stream contract: resource UUID, reader cursor, event kind, bounded payload, gap/exit/error, authorization renewal, cancellation and reconnect. Authenticated HTTP streaming/SSE output plus typed POST input is the initial candidate; choose WebSocket only with demonstrated duplex requirements and reviewed session/auth lifecycle. UI streams are distinct from device WSS, MCP sessions and proxy sessions.
+
+## Contract-first behavior and TDD
+
+Before implementing an endpoint, define its acceptance examples and write failing tests for the agreed status, response shape and error/authorization behavior. Then implement its use case and adapter. Test real handler routing/serialization against the exported contract, including denied callers, invalid identifiers, limits and documented errors. Build frontend adapter/component tests from that same contract and explicit error cases rather than duplicated handwritten DTOs.
+
+The first end-to-end UI slice must demonstrate server schema export, deterministic TypeScript generation, a typed call through the real HTTP adapter and browser-visible success/denial/error handling. Independent client/server Rust builds and both device transports remain required. No current bootstrap smoke check proves this contract is implemented.

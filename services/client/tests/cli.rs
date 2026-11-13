@@ -3,12 +3,9 @@ use std::process::Command;
 #[test]
 fn isolated_self_check_runs_a_real_terminal_and_binary_transfer()
 -> Result<(), Box<dyn std::error::Error>> {
-    let output = Command::new(
-        option_env!("CARGO_BIN_EXE_rdc-client")
-            .ok_or("client executable unavailable in Cargo test context")?,
-    )
-    .arg("--self-check")
-    .output()?;
+    let output = Command::new(std::env::var("CARGO_BIN_EXE_rdc-client")?)
+        .arg("--self-check")
+        .output()?;
     assert!(
         output.status.success(),
         "{}",
@@ -27,12 +24,9 @@ fn absent_configuration_and_unknown_options_fail_closed() -> Result<(), Box<dyn 
         vec!["--disable-tls-verification"],
         vec!["--enable-http-proxy"],
     ] {
-        let output = Command::new(
-            option_env!("CARGO_BIN_EXE_rdc-client")
-                .ok_or("client executable unavailable in Cargo test context")?,
-        )
-        .args(arguments)
-        .output()?;
+        let output = Command::new(std::env::var("CARGO_BIN_EXE_rdc-client")?)
+            .args(arguments)
+            .output()?;
         assert!(!output.status.success());
     }
     Ok(())

@@ -16,16 +16,17 @@ foundation**, not a deployable remote-control service.
 4. Read only the project contracts and source needed by the current decision.
    If a mandatory source cannot be fully retrieved, stop dependent work rather
    than substituting a preview or guessing.
+5. For new behavior, follow [TDD and verification ownership](docs/development.md#test-driven-development) in client, server and frontend. Read [frontend](docs/frontend.md) and [HTTP API](docs/http-api.md) contracts before their bootstrap; documented selections are not installed tooling.
 
 ## Mandatory Serena development gate
 
-For **every repository implementation, code exploration, symbol edit, refactor, or source modification**, use the dedicated Serena MCP project for this repository and its Rust language server. Register the repository checkout once as project ID `remote_device_commander` (if not already registered), and reuse this exact project across agents; do not start duplicate Serena servers for parallel chats. The authoritative checked-in Serena language selection is [`.serena/project.yml`](.serena/project.yml).
+For **every repository implementation, code exploration, symbol edit, refactor, or source modification**, use the dedicated Serena MCP project for this repository and its Rust language server. Reuse the configured MCP connection `remote_device_commander` and the exact checkout across agents; do not start duplicate Serena servers for parallel chats. A wrapper may expose registration ID `remote_device_commander`; native Serena selects the checkout path/project name from `.serena/project.yml` (currently `remote-device-commander`). Connection IDs, wrapper IDs and native project names are distinct; use the operations actually exposed by that surface. The authoritative checked-in Serena language selection is [`.serena/project.yml`](.serena/project.yml).
 
 Before source work, confirm the selected Serena project is running, its Rust language server reports `ready`, and a symbol lookup works. Use Serena's semantic navigation and editing/refactoring tools for source changes. Run build, format, Clippy, and tests through the normal terminal/CI only as **verification**; terminals and Git APIs are not substitutes for Serena edits.
 
 **Fail closed:** if Serena, rust-analyzer, indexing, or the required semantic operation is unavailable or fails, **stop affected development immediately**. Do not switch to shell text editing, raw file APIs, direct GitHub mutations, or another refactoring tool. State the concrete failure and resume without Serena **only after explicit task-specific permission from the project owner**. A previously granted exception is not blanket permission for subsequent tasks. Unaffected read-only research or infrastructure repairs may proceed.
 
-Serena expects `rust-analyzer` from the shared server toolchain on `PATH`. Provisioning that shared operator-owned toolchain belongs to infrastructure, not to unprivileged project agents or the Serena container.
+Serena requires `rust-analyzer` from the approved toolchain on the host that sees the actual checkout. A shared server toolchain does not establish local Windows availability. Toolchain provisioning belongs to authorized infrastructure work. When frontend sources are introduced, configure and verify Vue/TypeScript language services for the same checkout too; a ready Rust LSP does not prove frontend semantic support.
 
 ## AI Agent Workflow routes
 
@@ -35,6 +36,7 @@ These links point to the canonical workflow library, not local copies.
 | --- | --- |
 | New service design, requirements, acceptance before implementation | [New Project Playbook](https://github.com/ArthurKoba/ai-agent-workflow/blob/main/playbook/new-project.md) |
 | Bounded contexts, entities, Clean Architecture and DDD | [Software Engineering](https://github.com/ArthurKoba/ai-agent-workflow/blob/main/skills/software-engineering/README.md) → [Clean Architecture / DDD](https://github.com/ArthurKoba/ai-agent-workflow/blob/main/skills/software-engineering/clean-architecture-ddd.md) |
+| Vue/TypeScript frontend, state and Feature-Sliced Design | [Frontend Engineering](https://github.com/ArthurKoba/ai-agent-workflow/blob/main/skills/frontend-engineering/README.md) → [Vue/TypeScript](https://github.com/ArthurKoba/ai-agent-workflow/blob/main/skills/frontend-engineering/vue-typescript.md) and [FSD](https://github.com/ArthurKoba/ai-agent-workflow/blob/main/skills/frontend-engineering/feature-sliced-design.md), as applicable |
 | Repository maps, document ownership and just-in-time rule loading | [Context Engineering](https://github.com/ArthurKoba/ai-agent-workflow/blob/main/skills/context-engineering.md) |
 | Toolchain, quality gates, tracked hooks and CI | [Project Bootstrap](https://github.com/ArthurKoba/ai-agent-workflow/blob/main/skills/project-bootstrap.md) |
 | Git, commits, Issues, publishing directly to main when permitted | [Git Workflow](https://github.com/ArthurKoba/ai-agent-workflow/blob/main/skills/git-workflow.md) |
@@ -56,7 +58,10 @@ Do not create duplicate local skills or new prompt layers.
 | Product scope, workspace entry points | [README.md](README.md), [Cargo.toml](Cargo.toml) |
 | Conceptual entities, relationships and proposed application contracts | [System model (proposal)](docs/system-model.md); owner review in [Issue #2](https://github.com/KobaProduction/remote-device-commander/issues/2) |
 | System boundaries, dependency direction | [Architecture](docs/architecture.md) |
+| Frontend layers, UI stack, state and frontend quality requirements | [Frontend](docs/frontend.md) |
+| HTTP API schema ownership and generated TypeScript boundary | [HTTP API](docs/http-api.md) |
 | Protocol, terminal, file-transfer contracts | [Protocol](docs/protocol.md) |
+| Reference MCP profiles, all-tool inventory and parity evidence | [MCP compatibility](docs/mcp-compatibility.md), [reference registry](contracts/mcp/reference/registry.json) |
 | Device-local HTTP reverse proxy and MCP streams | [HTTP proxy](docs/http-proxy.md) |
 | Device enrollment, identity and authorization | [Security](docs/security.md) |
 | Library decisions, database and telemetry strategy | [Stack](docs/stack.md) |
@@ -72,6 +77,8 @@ criteria **before** expanding the runtime or building broad domain scaffolds.
 Existing design documents are inputs to be validated against current owner
 decisions, not evidence that the documented features are implemented. Resolve
 material contradictions before dependent implementation.
+
+The active MVP execution workspace is [Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10); [Issue #3](https://github.com/KobaProduction/remote-device-commander/issues/3) preserves the accepted plan history. The coordinator assigns explicit, nonoverlapping component file leases in this shared checkout. Server owns `services/server/**` and serializes root `Cargo.toml`/`Cargo.lock` integration; client owns `services/client/**` and requests shared Cargo changes from the server owner. Web owns `apps/web/**` and serializes root JavaScript workspace, lockfile and quality-configuration changes. Shared protocol, Git/index and publication operations each have one explicit owner. Never write the same shared file simultaneously; coordinate a bounded ownership transfer instead. All source actors use the same globally serialized Serena API, semantic tools and scoped TDD; do not start duplicate servers or create another checkout/worktree. Implementation and independent acceptance remain separate responsibilities, using the original goal/chat and exact contract revision. Current tooling contracts and staged gate obligations are in [Build tooling](docs/build-tooling.md).
 
 ## Repository workflow
 
