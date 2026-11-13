@@ -166,6 +166,34 @@ fn execute(
     }
 }
 
+fn cursor_gap_failure(
+    device: &mut OwnedDevice,
+    envelope: &wire::Envelope,
+) -> Result<wire::Failure, Error> {
+    let Some(wire::envelope::Payload::Command(command)) = &envelope.payload else {
+        return Err(Error::InvalidArgument);
+    };
+    let Some(wire::command::Action::ReadTerminal(read)) = &command.action else {
+        return Err(Error::InvalidArgument);
+    };
+    let route = route_from_wire(envelope.fence.clone().ok_or(Error::InvalidArgument)?)?;
+    let session = terminal_uuid(read.terminal_session_uuid.clone())?;
+    let snapshot = device.terminal(route, session)?;
+    if read.cursor >= snapshot.retained_base || snapshot.retained_base > snapshot.output_end {
+        return Err(Error::Internal);
+    }
+    Ok(wire::Failure {
+        code: wire::ErrorCode::CursorGap.into(),
+        retry: wire::RetryDisposition::SafeRead.into(),
+        message: "Requested terminal output is no longer retained".into(),
+        detail: Some(wire::failure::Detail::CursorGap(wire::CursorGap {
+            requested: read.cursor,
+            retained_base: snapshot.retained_base,
+            end: snapshot.output_end,
+        })),
+    })
+}
+
 /// Dispatch a validated command at the typed boundary; every effect checks its full route.
 /// # Errors
 /// Rejects malformed outer payloads before any OS operation.
@@ -180,14 +208,21 @@ pub fn dispatch(
     let outcome = execute(device, &envelope, *command, working_directory);
     let (state, result) = match outcome {
         Ok(output) => (wire::OperationState::Completed, output),
-        Err(error) => (
-            if error == Error::OutcomeIndeterminate {
-                wire::OperationState::Indeterminate
+        Err(error) => {
+            let error_detail = if error == Error::CursorGap {
+                cursor_gap_failure(device, &envelope).unwrap_or_else(|_| failure(Error::Internal))
             } else {
-                wire::OperationState::Failed
-            },
-            wire::command_result::Result::Failure(failure(error)),
-        ),
+                failure(error)
+            };
+            (
+                if error == Error::OutcomeIndeterminate {
+                    wire::OperationState::Indeterminate
+                } else {
+                    wire::OperationState::Failed
+                },
+                wire::command_result::Result::Failure(error_detail),
+            )
+        }
     };
     Ok(wire::Envelope {
         version: Some(wire::ProtocolVersion { major: 1, minor: 0 }),

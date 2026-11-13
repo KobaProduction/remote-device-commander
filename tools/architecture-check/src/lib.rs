@@ -300,7 +300,7 @@ impl Graph {
         seen
     }
 
-    fn transitive_failures(&self) -> Vec<String> {
+    fn transitive_failures(&self, include_client_from_combined_graph: bool) -> Vec<String> {
         let mut failures = Vec::new();
         for (id, role) in &self.roles {
             let inner = matches!(role.layer, Layer::Domain | Layer::Application);
@@ -312,7 +312,10 @@ impl Graph {
                         self.label(id)
                     ));
                 }
-                if role.service == Service::Client && forbidden_client(&name) {
+                if include_client_from_combined_graph
+                    && role.service == Service::Client
+                    && forbidden_client(&name)
+                {
                     failures.push(format!(
                         "[client-transitive] {} reaches {name}",
                         self.label(id)
@@ -451,12 +454,15 @@ fn infrastructure_family(name: &str, prefix: &str) -> bool {
 ///
 /// # Errors
 /// Returns an error for incomplete metadata or a violated repository boundary.
-pub fn check_metadata_json(input: &str) -> Result<usize, CheckError> {
+fn check_metadata_json_impl(
+    input: &str,
+    check_global_client_dependencies: bool,
+) -> Result<usize, CheckError> {
     let metadata: Metadata =
         serde_json::from_str(input).map_err(|error| failure("metadata", error))?;
     let graph = Graph::new(metadata)?;
     let mut details = graph.direct_failures();
-    details.extend(graph.transitive_failures());
+    details.extend(graph.transitive_failures(check_global_client_dependencies));
     if graph.has_cycle() {
         details.push("[cycle] first-party dependency cycle".to_owned());
     }
@@ -467,4 +473,60 @@ pub fn check_metadata_json(input: &str) -> Result<usize, CheckError> {
     } else {
         Err(CheckError { details })
     }
+}
+
+/// Validates Cargo metadata and a separately resolved client-only dependency tree.
+///
+/// Cargo metadata merges enabled features across workspace members, so its
+/// all-feature graph can contain server-only transitive dependencies that
+/// are absent from independently built client artifacts. Direct first-party
+/// edges and inner-layer isolation remain checked on the full metadata graph;
+/// the independent client tree is required to prove client runtime isolation.
+///
+/// # Errors
+/// Rejects malformed/missing client tree evidence, forbidden client dependencies,
+/// or any other workspace architecture-policy violation.
+pub fn check_metadata_json_with_client_tree(
+    input: &str,
+    client_tree: &str,
+) -> Result<usize, CheckError> {
+    let count = check_metadata_json_impl(input, false)?;
+    let mut names = std::collections::BTreeSet::new();
+    for line in client_tree.lines().filter(|line| !line.trim().is_empty()) {
+        let (name, rest) = line
+            .split_once(" v")
+            .ok_or_else(|| failure("client-tree", "malformed client tree package entry"))?;
+        if name.is_empty() || rest.is_empty() {
+            return Err(failure(
+                "client-tree",
+                "incomplete client tree package entry",
+            ));
+        }
+        names.insert(name);
+    }
+    if !names.contains("rdc-client") {
+        return Err(failure(
+            "client-tree",
+            "client runtime package missing from independent graph",
+        ));
+    }
+    if let Some(forbidden) = names.into_iter().find(|name| forbidden_client(name)) {
+        return Err(failure(
+            "client-transitive",
+            format!("rdc-client reaches {forbidden}"),
+        ));
+    }
+    Ok(count)
+}
+
+/// Validates a complete Cargo metadata document, using its combined graph.
+///
+/// This is the strict fixture-checking API, preserving negative graph tests.
+/// Actual workspace checking must additionally use an independently resolved
+/// client-only tree to avoid false positives from cross-package feature union.
+///
+/// # Errors
+/// Rejects any forbidden or malformed dependency relationship.
+pub fn check_metadata_json(input: &str) -> Result<usize, CheckError> {
+    check_metadata_json_impl(input, true)
 }

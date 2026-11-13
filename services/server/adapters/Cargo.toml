@@ -63,3 +63,10 @@ workspace = true
 [package.metadata.rdc]
 service = "server"
 layer = "adapters"
+
+[package.metadata.rdc.test_dependencies]
+tokio-tungstenite = "Owned WSS client for mTLS transport contract tests"
+tonic = "Owned gRPC client for authenticated device stream contract tests"
+tempfile = "Isolated temporary database and synthetic certificate fixtures"
+tower = "ServiceExt for handler and HTTP gateway acceptance tests"
+http-body-util = "Bounded HTTP response body collection in adapter tests"
