@@ -48,6 +48,7 @@ impl Output {
 
 struct OwnedTerminal {
     child: Box<dyn Child + Send + Sync>,
+    os_pid: u32,
     master: Option<Box<dyn MasterPty + Send>>,
     writer: Option<Box<dyn Write + Send>>,
     output: Arc<Mutex<Output>>,
@@ -276,6 +277,7 @@ impl TerminalPort for PortableTerminals {
         let reader = pair.master.try_clone_reader().map_err(|_| Error::Io)?;
         let writer = pair.master.take_writer().map_err(|_| Error::Io)?;
         let child = pair.slave.spawn_command(command).map_err(|_| Error::Io)?;
+        let os_pid = child.process_id().ok_or(Error::Io)?;
         drop(pair.slave);
         let output = Arc::new(Mutex::new(Output {
             bytes: VecDeque::new(),
@@ -285,6 +287,7 @@ impl TerminalPort for PortableTerminals {
         }));
         let mut terminal = OwnedTerminal {
             child,
+            os_pid,
             master: Some(pair.master),
             writer: Some(writer),
             output: Arc::clone(&output),
@@ -336,7 +339,7 @@ impl TerminalPort for PortableTerminals {
         };
         Ok(TerminalSnapshot {
             terminal_session_uuid: session,
-            os_pid: terminal.child.process_id().ok_or(Error::Io)?,
+            os_pid: terminal.os_pid,
             state,
             retained_base: output.end - output.bytes.len() as u64,
             output_end: output.end,
