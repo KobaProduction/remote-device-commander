@@ -16,10 +16,10 @@ The following versions were the stable releases reported by crates.io at review 
 | HTTP endpoints and server-side WebSocket upgrade | [Axum](https://docs.rs/axum/latest/axum/) | 0.8.9 | Server presentation/transport adapters; typed extractors and Tower integration |
 | Middleware | [Tower](https://github.com/tower-rs/tower), appropriate tower-http modules | 0.5.3 (Tower) | Request tracing, concurrency/body limits, authentication boundaries; not domain policy |
 | MCP | [Official Rust SDK / rmcp](https://github.com/modelcontextprotocol/rust-sdk) | 3.9.0 | Server MCP adapter; typed tools, schema integration, Streamable HTTP |
-| Bidirectional gRPC | [Tonic](https://docs.rs/tonic/latest/tonic/) | 0.14.9 | Device transport adapters; Tokio/Hyper/Tower ecosystem |
+| Bidirectional gRPC (deferred compatibility) | [Tonic](https://docs.rs/tonic/latest/tonic/) | 0.14.9 | Existing optional adapter only; exclude from baseline WSS-only client, no assumed parity for new data streams |
 | Protobuf messages | [Prost](https://github.com/tokio-rs/prost) | 0.14.4 | Generated shared wire contract, not domain objects |
 | gRPC Protobuf generation | [tonic-prost-build](https://docs.rs/tonic-prost-build/latest/tonic_prost_build/) and compatible tonic-prost | Match the Tonic release family | Build-time generation/runtime codec; do not assume old tonic-build examples match current releases |
-| Outbound WebSocket | [tokio-tungstenite](https://github.com/snapview/tokio-tungstenite) | 0.30.0 | Device WSS adapter; common Prost messages and application dispatch |
+| Outbound WebSocket | [tokio-tungstenite](https://github.com/snapview/tokio-tungstenite) | 0.30.0 | Device **persistent control WSS + lazy auxiliary data WSS**, sharing Prost messages, TLS identity and route fencing; see [channel contract](data-channel.md) |
 | TLS | [rustls](https://github.com/rustls/rustls) | 0.23.46 | Network adapters; select one compatible crypto/root-provider policy and verify small-target footprint |
 | External OIDC client | [openidconnect](https://docs.rs/openidconnect/latest/openidconnect/) | 4.1.0 | Server identity adapter, discovery and login flows; no vendor-specific SDK |
 | Outbound HTTP | [Reqwest](https://github.com/seanmonstar/reqwest) | 0.13.5 | Identity/HTTP adapters; use the version compatible with selected OIDC/SDK integrations |

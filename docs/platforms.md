@@ -19,13 +19,13 @@ Record an artifact's complete target triple, minimum runtime requirements, enabl
 
 ## Build profiles
 
-- **Minimal:** terminal/files, device identity, selected transport adapters, and optional device-local HTTP proxy code when supported. **Proxy runtime behavior is always disabled by default** and requires an explicit device-client launch switch; no GUI, browser engine, Node, Python, or mandatory container runtime on the device.
+- **Minimal:** terminal/files, device identity, **control WSS plus lazy data WSS when demanded**, and optional device-local HTTP proxy code when supported. The second connection consumes no TLS/session memory when dormant. **Proxy runtime behavior is always disabled by default** and requires an explicit device-client launch switch; no GUI, browser engine, Node, Python, or mandatory container runtime on the device.
 - **Desktop (future):** optional screenshot/input/clipboard adapters, including supported ARM desktop targets. Features remain disabled at runtime until explicitly granted.
 - **Server:** MCP, registry, authorization, operation routing, persistence, and transport listeners. Server-only dependencies do not enter client builds.
 
-Both gRPC and WSS are product requirements. Allow selecting one or both adapters at build time for size-constrained clients; use the same application protocol and publish the selected capability set.
+**WSS is the primary device transport:** one persistent control WSS and one on-demand auxiliary WSS when files/HTTP need it. For size-constrained clients the baseline builds **WSS-only**, with the proxy feature compiled separately and off by default at runtime. Existing gRPC remains an optional compatibility adapter; no new file/proxy feature is assumed to work through gRPC without explicit implementation and acceptance. Publish the selected feature/capability set and measured dependencies.
 
-The [stack decision](stack.md) selects mainstream Rust TLS/network adapter libraries, with platform-sensitive providers and features still subject to validation. Measure executable size, idle/active RSS, CPU use, latency, reconnect cost, and dependency footprint on representative small targets before certifying a minimal profile. The minimal client must not depend on Axum, MCP, SeaORM, or server database drivers. Device-side HTTP proxying uses a narrowly scoped HTTP client adapter behind application ports rather than an HTTP/MCP server on the device.
+The [stack decision](stack.md) selects mainstream Rust TLS/network adapter libraries, with platform-sensitive providers and features still subject to validation. Measure executable size, control-only idle RSS, incremental auxiliary WSS/TLS memory, active multiplexed-stream RSS, CPU use, control-command latency under data-channel saturation, reconnect cost and dependency footprint on representative small targets before certifying a minimal profile. [Auxiliary channel contract](data-channel.md) owns wake/sleep, timeouts and bounds. The minimal client must not depend on Axum, MCP, SeaORM, or server database drivers. Device-side HTTP proxying uses a narrowly scoped HTTP client adapter behind application ports rather than an HTTP/MCP server on the device.
 
 ## System curl
 

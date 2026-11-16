@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd -- "$(dirname -- "$0")/.."
+repository_root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+cd -- "$repository_root"
+
+# All independent Rust workspaces share one disposable development build cache.
+# Never run cargo clean automatically; a separate reset requires operator approval.
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repository_root/target}"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
 
 if [[ -n "${RDC_MINGW_BIN:-}" ]]; then
   toolchain_bin="$RDC_MINGW_BIN"
@@ -10,47 +16,84 @@ if [[ -n "${RDC_MINGW_BIN:-}" ]]; then
   fi
   export PATH="$toolchain_bin:$PATH"
 fi
-if rustc -vV | sed -n 's/^host: //p' | grep -Eq 'windows-gnu$'; then
+if (cd services/server && rustc -vV) | sed -n 's/^host: //p' | grep -Eq 'windows-gnu$'; then
   for tool in gcc as dlltool; do
     if ! command -v "$tool" >/dev/null 2>&1; then
-      echo "Missing GNU host build tool: $tool. Put an approved complete MinGW bin directory on PATH or set RDC_MINGW_BIN. No global installation is performed." >&2
+      echo "Missing GNU host build tool: $tool. Put an approved complete MinGW bin directory on PATH or set RDC_MINGW_BIN." >&2
       exit 1
     fi
   done
 fi
-if [[ "$(bun --version)" != "1.4.2" ]]; then
-  echo "The quality gate requires Bun 1.4.2 (packageManager pin)." >&2
+
+bun_version="$(bun --version)"
+if [[ ! "$bun_version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] ||
+   (( BASH_REMATCH[1] < 1 || (BASH_REMATCH[1] == 1 && BASH_REMATCH[2] < 4) )); then
+  echo "The quality gate requires Bun >= 1.4.0 (found: $bun_version)." >&2
   exit 1
 fi
 if [[ "$(node --version)" != "v24.19.0" ]]; then
-  echo "The quality gate requires Node v24.19.0 (CI tooling pin)." >&2
+  echo "The quality gate requires Node v24.19.0." >&2
   exit 1
 fi
-# B1: once the Vue app exists, its lint/type/FSD/contract/unit/build gates
-# are mandatory. Missing sources or generated transport artifacts must fail.
-for required in apps/web/package.json contracts/http/openapi.json apps/web/src/shared/api/generated/schema.d.ts; do
+
+for required in \
+  services/frontend/package.json \
+  services/frontend/bun.lock \
+  services/client/Cargo.lock \
+  services/server/Cargo.lock \
+  shared/contracts/http/openapi.json \
+  services/frontend/src/shared/api/generated/schema.d.ts; do
   if [[ ! -f "$required" ]]; then
-    echo "Missing required B1 application or contract artifact: $required" >&2
+    echo "Missing required application/contract artifact: $required" >&2
     exit 1
   fi
 done
 
-bun run check:format
-bun run typecheck:quality
-bun run test:quality
-bun run check:fsd
 (
-  cd apps/web
+  cd services/frontend
+  bun run check:format
+  bun run typecheck:quality
+  bun run test:quality
+  bun run check:fsd
   bun run typecheck
   bun run test
   bun run check:api
   bun run build
 )
-cargo run --locked --quiet -p rdc-architecture-check --
-cargo fmt --all -- --check
-cargo check --workspace --all-targets --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --all-targets --locked
-cargo build --workspace --locked
-cargo run --locked --quiet -p rdc-client -- --version
-cargo run --locked --quiet -p rdc-server -- --version
+
+(cd tools/architecture-check && cargo run --locked --quiet --)
+for manifest in \
+  services/server/Cargo.toml \
+  services/client/Cargo.toml \
+  shared/protocol/wire/Cargo.toml \
+  tools/architecture-check/Cargo.toml; do
+  (
+    cd "$(dirname "$repository_root/$manifest")"
+    cargo fmt --all -- --check
+    cargo check --workspace --all-targets --locked
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo test --workspace --all-targets --locked
+    cargo build --workspace --locked
+  )
+done
+
+# Verify the exact binaries already produced by the two service workspaces.
+target_root="$(cd services/server && cargo metadata --locked --no-deps --format-version 1 | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).target_directory')"
+if command -v cygpath >/dev/null 2>&1; then
+  target_root="$(cygpath -u -- "$target_root")"
+fi
+if [[ -n "${CARGO_BUILD_TARGET:-}" ]]; then
+  target_root="$target_root/$CARGO_BUILD_TARGET"
+fi
+case "${OSTYPE:-}" in
+  msys*|cygwin*|win32*) binary_extension=.exe ;;
+  *) binary_extension= ;;
+esac
+for binary in rdc-client rdc-server; do
+  executable="$target_root/debug/$binary$binary_extension"
+  if [[ ! -f "$executable" ]]; then
+    echo "Missing built executable: $executable" >&2
+    exit 1
+  fi
+  "$executable" --version
+done

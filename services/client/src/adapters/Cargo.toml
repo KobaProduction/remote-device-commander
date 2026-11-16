@@ -1,0 +1,57 @@
+[package]
+name = "rdc-client-adapters"
+description = "Remote Device Commander client adapters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.rdc]
+service = "client"
+layer = "adapters"
+
+[lints]
+workspace = true
+
+[dependencies]
+rdc-client-domain = { path = "../domain" }
+rdc-client-application = { path = "../application" }
+rdc-protocol-wire = { path = "../../../../shared/protocol/wire" }
+portable-pty = { version = "=0.9.0", default-features = false }
+cap-std = "=4.0.3"
+sha2 = "=0.10.9"
+uuid = { version = "1", features = ["v4"] }
+
+tempfile = "3"
+prost = "=0.14.4"
+tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "time", "sync", "net", "fs", "io-util"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring"] }
+rustls-pemfile = "=2.2.0"
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"], optional = true }
+hyper-util = { version = "=0.1.21", features = ["tokio"], optional = true }
+tower = { version = "=0.5.3", features = ["util"], optional = true }
+tokio-stream = { version = "=0.1.19", optional = true }
+http = "=1.5.0"
+hyper = { version = "=1.12.0", default-features = false, features = ["client", "http1"], optional = true }
+http-body-util = { version = "=0.1.3", optional = true }
+bytes = { version = "=1.12.1", optional = true }
+zeroize = "=1.9.1"
+futures-util = { version = "=0.3.34", features = ["sink"] }
+tonic = { version = "=0.14.9", default-features = false, features = ["codegen", "channel", "tls-ring"], optional = true }
+tonic-prost = { version = "=0.14.9", optional = true }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"], optional = true }
+
+[features]
+default = ["grpc", "wss", "http-proxy"]
+grpc = ["dep:tonic", "dep:tonic-prost", "dep:tokio-rustls", "dep:hyper-util", "dep:tower", "dep:tokio-stream"]
+wss = ["dep:tokio-tungstenite"]
+http-proxy = ["wss", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes"]
+
+[build-dependencies]
+tonic-prost-build = "=0.14.9"
+protoc-bin-vendored = "=3.2.0"
+
+[package.metadata.rdc.test_dependencies]
+tempfile = "Owned temporary filesystem roots for adapter acceptance"

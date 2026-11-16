@@ -1,6 +1,6 @@
 # Frontend architecture and tooling
 
-Owner-selected direction recorded on 2026-11-11. This is a bootstrap contract, not a claim of installed packages, generated UI or passing frontend checks. The repository currently contains only two Rust bootstrap binaries. The operator UI will live in `apps/web/` in this monorepo when implementation starts; do not create empty slices or a second backend in advance.
+The implemented operator UI lives in the standalone `services/frontend/` service with its own Bun lockfile, Vue/FSD layers, and static Nginx deployment. Browser OIDC/BFF is still incomplete. These architecture rules govern further frontend work.
 
 ## Selected stack
 
@@ -67,4 +67,4 @@ Browser identity/storage requirements belong to [security](security.md#browser-u
 
 Before the first frontend feature, wire format/lint, SFC and tooling type checks, FSD checks, focused behavior tests, production build and OpenAPI generation-drift checks into the common pre-push and CI contract. Add a browser smoke path for application startup/navigation and behavior acceptance as features arrive. Missing expected packages, schemas, tools or checks must fail that gate rather than silently skipping it.
 
-Follow [TDD](development.md#test-driven-development) for UI behavior, stores and adapters. Prove rejection of excessive complexity, unsafe types, forbidden imports and stale generated contracts using isolated negative fixtures during bootstrap. This acceptance has not been executed: `apps/web`, its package scripts, Bun lockfile and all frontend gates are still absent.
+Follow [TDD](development.md#test-driven-development) for UI behavior, stores and adapters. Prove rejection of excessive complexity, unsafe types, forbidden imports and stale generated contracts using isolated negative fixtures during bootstrap. This acceptance has not been executed: `services/frontend`, its package scripts, Bun lockfile and all frontend gates are still absent.

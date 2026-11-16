@@ -1,0 +1,13 @@
+.git
+**/.git
+**/node_modules
+**/target
+**/dist
+**/.env
+**/.env.*
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+local-idp
+local-runtime

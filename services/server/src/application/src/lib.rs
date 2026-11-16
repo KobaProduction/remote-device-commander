@@ -1,0 +1,233 @@
+//! Inventory use cases and typed infrastructure ports.
+pub mod control;
+pub mod data_channel;
+pub mod files;
+pub mod proxy;
+pub mod registry;
+pub mod routing;
+pub mod terminals;
+use rdc_server_domain::{DeviceRegistration, DeviceUuid, EnrollmentStatus, PrincipalRef};
+use std::{future::Future, pin::Pin, sync::Arc};
+
+/// A bounded infrastructure operation.
+pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, UseCaseError>> + Send + 'a>>;
+
+/// Stable application failure categories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UseCaseError {
+    /// Invalid pagination or input.
+    InvalidInput,
+    /// Missing and inaccessible resources share this category.
+    NotFound,
+    /// A repository or projection is unavailable.
+    Unavailable,
+}
+
+/// Registry metadata excluding credential material.
+#[derive(Debug, Clone)]
+pub struct RegisteredDevice {
+    /// Registry aggregate.
+    pub registration: DeviceRegistration,
+    /// Descriptive OS family.
+    pub os: OperatingSystem,
+    /// Descriptive architecture.
+    pub architecture: String,
+}
+
+/// Supported descriptive OS families.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperatingSystem {
+    /// Windows.
+    Windows,
+    /// Linux.
+    Linux,
+    /// Unknown or unclassified.
+    Unknown,
+}
+
+/// Current negotiated capability availability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Capabilities {
+    /// Terminal execution.
+    pub terminal: bool,
+    /// Filesystem operations.
+    pub files: bool,
+    /// Startup-enabled loopback proxy.
+    pub http_proxy: bool,
+}
+
+/// Volatile connection projection; it is not device approval.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ConnectionProjection {
+    /// Whether the current authenticated route is alive.
+    pub online: bool,
+    /// Last observation in Unix milliseconds.
+    pub last_seen_unix_ms: Option<u64>,
+    /// Current server-assigned generation.
+    pub generation: Option<u64>,
+    /// Negotiated capability availability.
+    pub capabilities: Capabilities,
+}
+
+/// Inventory result without key material or unrelated metadata.
+#[derive(Debug, Clone)]
+pub struct DeviceView {
+    /// Stable identity.
+    pub device_uuid: DeviceUuid,
+    /// Descriptive label.
+    pub label: String,
+    /// Descriptive OS.
+    pub os: OperatingSystem,
+    /// Descriptive architecture.
+    pub architecture: String,
+    /// Approval state.
+    pub enrollment_status: EnrollmentStatus,
+    /// Current connection projection.
+    pub connection: ConnectionProjection,
+}
+
+/// Registry persistence boundary.
+pub trait DeviceRegistry: Send + Sync {
+    /// Loads one registered device.
+    fn get(&self, device_uuid: DeviceUuid) -> PortFuture<'_, Option<RegisteredDevice>>;
+}
+
+/// Current per-device authorization persistence boundary.
+pub trait AccessGrantRepository: Send + Sync {
+    /// Returns sorted, currently granted identities after the supplied cursor.
+    fn granted_after<'a>(
+        &'a self,
+        principal: &'a PrincipalRef,
+        after: Option<DeviceUuid>,
+        limit: usize,
+    ) -> PortFuture<'a, Vec<DeviceUuid>>;
+    /// Rechecks current access for ordinary resource reads.
+    fn permits<'a>(
+        &'a self,
+        principal: &'a PrincipalRef,
+        device_uuid: DeviceUuid,
+    ) -> PortFuture<'a, bool>;
+}
+
+/// Current connectivity projections, independently owned from registry state.
+pub trait ConnectionDirectory: Send + Sync {
+    /// Returns the latest projection, or an offline default.
+    fn projection(&self, device_uuid: DeviceUuid) -> PortFuture<'_, ConnectionProjection>;
+}
+
+/// Bounded inventory query.
+#[derive(Debug, Clone, Copy)]
+pub struct InventoryPage {
+    /// Requested number of visible devices, 1..=100.
+    pub limit: u16,
+    /// Last granted device from an opaque presentation cursor.
+    pub after: Option<DeviceUuid>,
+}
+impl InventoryPage {
+    /// Validates pagination before any repository work.
+    ///
+    /// # Errors
+    /// Rejects a limit outside 1..=100.
+    pub fn new(limit: u16, after: Option<DeviceUuid>) -> Result<Self, UseCaseError> {
+        if !(1..=100).contains(&limit) {
+            return Err(UseCaseError::InvalidInput);
+        }
+        Ok(Self { limit, after })
+    }
+}
+
+/// One bounded authorized inventory response.
+#[derive(Debug, Clone)]
+pub struct InventoryResult {
+    /// Visible records.
+    pub items: Vec<DeviceView>,
+    /// Continuation selector, encoded opaquely by presentation.
+    pub next_after: Option<DeviceUuid>,
+}
+
+/// Shared inventory use cases used by HTTP and MCP adapters.
+pub struct Inventory {
+    registry: Arc<dyn DeviceRegistry>,
+    access: Arc<dyn AccessGrantRepository>,
+    connections: Arc<dyn ConnectionDirectory>,
+}
+impl Inventory {
+    /// Composes abstract ports.
+    #[must_use]
+    pub fn new(
+        registry: Arc<dyn DeviceRegistry>,
+        access: Arc<dyn AccessGrantRepository>,
+        connections: Arc<dyn ConnectionDirectory>,
+    ) -> Self {
+        Self {
+            registry,
+            access,
+            connections,
+        }
+    }
+    /// Lists only currently accessible devices, including offline records.
+    ///
+    /// # Errors
+    /// Returns invalid-input or infrastructure failures.
+    pub async fn list(
+        &self,
+        principal: &PrincipalRef,
+        page: InventoryPage,
+    ) -> Result<InventoryResult, UseCaseError> {
+        let page = InventoryPage::new(page.limit, page.after)?;
+        let limit = usize::from(page.limit);
+        let granted = self
+            .access
+            .granted_after(principal, page.after, limit + 1)
+            .await?;
+        if granted.len() > limit + 1 || granted.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(UseCaseError::Unavailable);
+        }
+        let next_after = if granted.len() > limit {
+            granted.get(limit - 1).copied()
+        } else {
+            None
+        };
+        let mut items = Vec::with_capacity(limit);
+        for device_uuid in granted.into_iter().take(limit) {
+            match self.get(principal, device_uuid).await {
+                Ok(item) => items.push(item),
+                Err(UseCaseError::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(InventoryResult { items, next_after })
+    }
+    /// Gets one visible device with masked inaccessible/missing behavior.
+    ///
+    /// # Errors
+    /// Returns masked not-found or infrastructure failures.
+    pub async fn get(
+        &self,
+        principal: &PrincipalRef,
+        device_uuid: DeviceUuid,
+    ) -> Result<DeviceView, UseCaseError> {
+        if !self.access.permits(principal, device_uuid).await? {
+            return Err(UseCaseError::NotFound);
+        }
+        let record = self
+            .registry
+            .get(device_uuid)
+            .await?
+            .ok_or(UseCaseError::NotFound)?;
+        let mut connection = self.connections.projection(device_uuid).await?;
+        if !connection.online || record.registration.status() != EnrollmentStatus::Approved {
+            connection.online = false;
+            connection.capabilities = Capabilities::default();
+            connection.generation = None;
+        }
+        Ok(DeviceView {
+            device_uuid,
+            label: record.registration.label().into(),
+            enrollment_status: record.registration.status(),
+            os: record.os,
+            architecture: record.architecture,
+            connection,
+        })
+    }
+}

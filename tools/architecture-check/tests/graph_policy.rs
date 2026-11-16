@@ -57,7 +57,7 @@ fn reject(input: &str, code: &str) {
 fn accepts_isolated_domain_with_uuid() {
     let input = fixture(
         &[
-            local("domain", "services/client/domain", "client", "domain"),
+            local("domain", "services/client/src/domain", "client", "domain"),
             external("uuid"),
         ],
         &[("domain", "uuid", None, None)],
@@ -67,14 +67,14 @@ fn accepts_isolated_domain_with_uuid() {
 
 #[test]
 fn rejects_missing_first_party_role() {
-    let mut package = local("domain", "services/client/domain", "client", "domain");
+    let mut package = local("domain", "services/client/src/domain", "client", "domain");
     package["metadata"] = Value::Null;
     reject(&fixture(&[package], &[]), "missing-role");
 }
 
 #[test]
 fn rejects_role_that_disagrees_with_path() {
-    let package = local("domain", "services/client/domain", "server", "domain");
+    let package = local("domain", "services/client/src/domain", "server", "domain");
     reject(&fixture(&[package], &[]), "role-path");
 }
 
@@ -83,11 +83,16 @@ fn rejects_reverse_layer_dependency() {
     let packages = vec![
         local(
             "application",
-            "services/server/application",
+            "services/server/src/application",
             "server",
             "application",
         ),
-        local("adapters", "services/server/adapters", "server", "adapters"),
+        local(
+            "adapters",
+            "services/server/src/adapters",
+            "server",
+            "adapters",
+        ),
     ];
     reject(
         &fixture(&packages, &[("application", "adapters", None, None)]),
@@ -100,11 +105,11 @@ fn rejects_cross_service_domain_dependency() {
     let packages = vec![
         local(
             "application",
-            "services/server/application",
+            "services/server/src/application",
             "server",
             "application",
         ),
-        local("domain", "services/client/domain", "client", "domain"),
+        local("domain", "services/client/src/domain", "client", "domain"),
     ];
     reject(
         &fixture(&packages, &[("application", "domain", None, None)]),
@@ -115,7 +120,7 @@ fn rejects_cross_service_domain_dependency() {
 #[test]
 fn rejects_renamed_direct_infrastructure_dependency() {
     let packages = vec![
-        local("domain", "services/client/domain", "client", "domain"),
+        local("domain", "services/client/src/domain", "client", "domain"),
         external("tokio"),
     ];
     reject(
@@ -127,7 +132,7 @@ fn rejects_renamed_direct_infrastructure_dependency() {
 #[test]
 fn rejects_infrastructure_hidden_behind_allowed_dependency() {
     let packages = vec![
-        local("domain", "services/client/domain", "client", "domain"),
+        local("domain", "services/client/src/domain", "client", "domain"),
         external("uuid"),
         external("tokio"),
     ];
@@ -145,7 +150,7 @@ fn rejects_infrastructure_hidden_behind_allowed_dependency() {
 
 #[test]
 fn rejects_target_specific_build_edge_even_when_dev_is_justified() {
-    let mut domain = local("domain", "services/client/domain", "client", "domain");
+    let mut domain = local("domain", "services/client/src/domain", "client", "domain");
     domain["metadata"]["rdc"]["test_dependencies"] = json!({"tokio": "test executor only"});
     let packages = vec![domain, external("tokio")];
     reject(
@@ -200,7 +205,7 @@ fn accepts_wire_build_dependencies_but_not_runtime_codegen() {
 #[test]
 fn rejects_unjustified_dev_dependency() {
     let packages = vec![
-        local("domain", "services/client/domain", "client", "domain"),
+        local("domain", "services/client/src/domain", "client", "domain"),
         external("tokio"),
     ];
     reject(
@@ -216,8 +221,8 @@ fn rejects_incomplete_graph_and_cycles() {
         "metadata",
     );
     let packages = vec![
-        local("a", "services/client/adapters/a", "client", "adapters"),
-        local("b", "services/client/adapters/b", "client", "adapters"),
+        local("a", "services/client/src/adapters/a", "client", "adapters"),
+        local("b", "services/client/src/adapters/b", "client", "adapters"),
     ];
     reject(
         &fixture(&packages, &[("a", "b", None, None), ("b", "a", None, None)]),
@@ -228,7 +233,7 @@ fn rejects_incomplete_graph_and_cycles() {
 #[test]
 fn rejects_target_specific_normal_edge() {
     let packages = [
-        local("domain", "services/client/domain", "client", "domain"),
+        local("domain", "services/client/src/domain", "client", "domain"),
         external("tokio"),
     ];
     reject(
@@ -239,7 +244,7 @@ fn rejects_target_specific_normal_edge() {
 
 #[test]
 fn explicit_dev_justification_does_not_authorize_normal_edge() {
-    let mut domain = local("domain", "services/client/domain", "client", "domain");
+    let mut domain = local("domain", "services/client/src/domain", "client", "domain");
     domain["metadata"]["rdc"]["test_dependencies"] = json!({"tokio": "test executor only"});
     let packages = [domain, external("tokio")];
     let dev = fixture(&packages, &[("domain", "tokio", Some("dev"), None)]);
@@ -253,7 +258,7 @@ fn explicit_dev_justification_does_not_authorize_normal_edge() {
 #[test]
 fn permits_pure_uuid_support_feature_unification() {
     let packages = [
-        local("domain", "services/client/domain", "client", "domain"),
+        local("domain", "services/client/src/domain", "client", "domain"),
         external("uuid"),
         external("serde"),
     ];
@@ -269,7 +274,7 @@ fn permits_pure_uuid_support_feature_unification() {
 
 #[test]
 fn rejects_local_package_outside_declared_workspace() {
-    let mut package = local("outside", "services/client/domain", "client", "domain");
+    let mut package = local("outside", "services/client/src/domain", "client", "domain");
     package["manifest_path"] = json!("/somewhere/else/Cargo.toml");
     reject(&fixture(&[package], &[]), "role-path");
 }
@@ -278,7 +283,7 @@ fn rejects_local_package_outside_declared_workspace() {
 fn runtime_and_adapter_dev_dependencies_need_reasons() {
     for (layer, path) in [
         ("runtime", "services/client"),
-        ("adapters", "services/client/adapters"),
+        ("adapters", "services/client/src/adapters"),
     ] {
         let packages = [local("client", path, "client", layer), external("sea-orm")];
         reject(
@@ -299,7 +304,7 @@ fn inner_layers_reject_all_selected_infrastructure_families_transitively() {
         "libsqlite3-sys",
     ] {
         let packages = [
-            local("domain", "services/client/domain", "client", "domain"),
+            local("domain", "services/client/src/domain", "client", "domain"),
             external("uuid"),
             external(dependency),
         ];

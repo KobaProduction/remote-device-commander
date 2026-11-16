@@ -79,10 +79,16 @@ fn completed(envelope: wire::Envelope) -> bool {
 async fn retransmitted_launch_reconciles_even_at_current_capacity() -> Result<(), Error> {
     let route = route()?;
     let device = device(route)?;
+    let files = Arc::new(Mutex::new(Files::open(&std::env::temp_dir())?));
+    let proxies = Arc::new(Mutex::new(ProxyRoutes::new(false)));
     let envelope = start(route);
     assert!(completed(
         command(
-            Arc::clone(&device),
+            ClientResources {
+                device: Arc::clone(&device),
+                files: Arc::clone(&files),
+                proxies: Arc::clone(&proxies),
+            },
             envelope.clone(),
             std::env::temp_dir(),
             route,
@@ -93,7 +99,11 @@ async fn retransmitted_launch_reconciles_even_at_current_capacity() -> Result<()
     ));
     assert!(completed(
         command(
-            Arc::clone(&device),
+            ClientResources {
+                device: Arc::clone(&device),
+                files: Arc::clone(&files),
+                proxies: Arc::clone(&proxies),
+            },
             envelope,
             std::env::temp_dir(),
             route,
@@ -149,4 +159,44 @@ async fn authenticated_reconnect_lowers_the_actual_terminal_port_limit() -> Resu
         Err(Error::ResourceExhausted)
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn unrelated_data_demand_cannot_abort_active_auxiliary_channel() -> Result<(), Error> {
+    let mut data = DataTask::new();
+    data.channel = Some(vec![5; 16]);
+    data.task = Some(tokio::spawn(std::future::pending::<()>()));
+
+    assert_eq!(
+        data.reserve_channel(vec![6; 16]),
+        Err(Error::ResourceExhausted)
+    );
+    assert_eq!(data.channel.as_deref(), Some(vec![5; 16].as_slice()));
+    assert!(!data.task.as_ref().ok_or(Error::Internal)?.is_finished());
+    assert_eq!(data.reserve_channel(vec![5; 16]), Ok(false));
+
+    let current = data.task.take().ok_or(Error::Internal)?;
+    current.abort();
+    let _ = current.await;
+    assert_eq!(
+        data.reserve_channel(vec![5; 16]),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(data.reserve_channel(vec![6; 16]), Ok(true));
+    assert_eq!(data.channel.as_deref(), Some(vec![6; 16].as_slice()));
+    Ok(())
+}
+
+#[test]
+fn malformed_auxiliary_channel_uuid_is_rejected_before_reservation() {
+    let mut data = DataTask::new();
+    assert_eq!(
+        data.reserve_channel(vec![1; 8]),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        data.reserve_channel(vec![0; 16]),
+        Err(Error::InvalidArgument)
+    );
+    assert!(data.channel.is_none());
 }

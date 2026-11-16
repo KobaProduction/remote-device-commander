@@ -1,6 +1,6 @@
 # Device protocol and MCP contract
 
-The v1 Protobuf source and generated wire foundation now exist (see below). Network/OS adapters and runtime interoperability remain unimplemented; structural wire validation is not authentication or functional acceptance. Field evolution and security decisions remain reviewed versioned contracts.
+The v1 Protobuf source and generated wire foundation exist, with partial live client/server transport, terminal and MCP execution already implemented. The **on-demand auxiliary data WSS** and real file/proxy runtime are **not implemented**. Structural wire validation is not authentication or acceptance of the new two-channel lifecycle. Field evolution and security decisions require reviewed versioned contracts.
 
 See the [conceptual model](system-model.md) for device/client/server entities, application use cases and common error semantics. This document remains the owner of concrete transport and wire decisions. The [MCP 2026-07-28 specification](https://modelcontextprotocol.io/specification/2026-07-28) introduced stateless requests without protocol-level MCP sessions; **terminal sessions remain explicit RDC resources**. The current project has not selected and validated the exact MCP revision(s) of its real consumers or Rust SDK, so compatibility and any legacy adapter must be decided before implementation. Do not mistake the private gRPC/WSS connection lifecycle for MCP protocol sessions.
 
@@ -10,20 +10,21 @@ The operator UI additionally uses a server-owned HTTP management API with OpenAP
 
 MCP uses JSON-RPC and JSON Schema through the official Rust MCP SDK. Derive JSON serialization/deserialization and tool schemas from typed Rust boundary DTOs using Serde and Schemars. Validate constraints before invoking application ports; schema generation alone is not runtime validation.
 
-Device connections use Protobuf through Prost over both gRPC and binary WSS. One versioned `.proto` source generates the message types used by client and server. Do not maintain separate handwritten device wire structs or an additional JSON device protocol. Generated types stay at adapters and map into domain/application models; no Protobuf dependency in the domain.
+The primary lightweight device connection uses **control WSS and lazy auxiliary WSS**, both with Prost-generated Protobuf. gRPC remains a deferred optional compatibility transport, not a dependency of the new two-WSS baseline. One versioned `.proto` source generates the message types used by client and server. Do not maintain separate handwritten device wire structs or an additional JSON device protocol. Generated types stay at adapters and map into domain/application models; no Protobuf dependency in the domain.
 
 The JSON MCP schema and binary device schema serve different boundaries. They share application operations and explicit typed mappings, rather than forcing one transport model through the whole system. Protobuf decoding verifies encoding, not business constraints: validate message sizes, UUIDs, enum values, negotiated capabilities, offsets, paths, and permissions before execution. Preserve unknown-field compatibility instead of treating additive fields as invalid automatically. See [contract tooling](stack.md#typed-contracts-and-validation).
 
-## Two transports, one application
+## Primary transport: control WSS and on-demand auxiliary WSS
 
-| Adapter | Framing | Shared semantics |
+| Device connection | Lifetime | Typed traffic |
 | --- | --- | --- |
-| gRPC | One bidirectional `Connect(stream Envelope) returns (stream Envelope)` RPC | Version, identity, commands, results, events, acknowledgement, resume |
-| WSS | One binary WebSocket message per serialized Protobuf envelope | The same envelope and application handlers |
+| Control WSS | Held while the enrolled client is online | Current route/mTLS identity, heartbeat, commands, terminal I/O, file/proxy admission, status, cancellation and auxiliary-channel demand |
+| Auxiliary WSS | Opens outbound only for authorized live file/HTTP data demand; sleeps when idle | Multiplexed binary transfer chunks and local HTTP/MCP request/response streams with separate flow control |
+| gRPC adapter | Existing compatibility code, further feature parity deferred | Must not be silently advertised as supporting the new auxiliary lifecycle |
 
-TLS is required outside explicit loopback development. Both adapters expose the same send/receive/close port. Connection establishment, transport-specific keepalive, framing, cancellation mapping, and buffering belong in adapters. Application negotiation, command reconciliation, and transfer state belong in common service logic.
+Both WSS connections use device-bound mTLS, Protobuf binary framing and one authoritative route lease; the auxiliary binds to the currently authenticated control fence using a short-lived one-use demand nonce. Control commands never depend on the auxiliary socket's throughput. A failed auxiliary channel must not cause file bytes or proxy traffic to fall back onto control. See **[auxiliary channel contract](data-channel.md)** for exact admission, lifecycle, idle timers, race handling, loss/reconnect behavior and acceptance cases.
 
-The envelope carries a protocol version, message identity, correlation/operation identity where relevant, and a typed `oneof` payload. Payload families cover handshake/capabilities, heartbeat, command acceptance/result/error, terminal input/output/resize/exit, file transfer, **HTTP proxy request/response stream and cancellation**, acknowledgements, and resume. The [HTTP proxy contract](http-proxy.md) owns target authorization and HTTP semantics; both gRPC and WSS use the same Protobuf message families. Do not transport arbitrary JSON command bags.
+The existing `Envelope` carries control-plane version, message and operation identity and typed payloads. The **same** .proto source now also declares draft control-channel demand/status messages and a separately framed `DataEnvelope` with typed binary transfer and HTTP/MCP messages. Structural validation and tests are present, but **no auxiliary WSS listener/client is attached yet**; the new payloads must not be treated as an available capability until authenticated attach, feature negotiation, runtime ownership and negative tests are implemented. Avoid additional JSON command bags or handwritten alternative schemas.
 
 Negotiate protocol version, supported operations, transfer/message limits, and optional capabilities before accepting commands. Reject incompatible major versions clearly. Preserve Protobuf field numbers, reserve removed fields, and test older peer compatibility as schemas evolve.
 
@@ -50,8 +51,10 @@ These initial numeric budgets are analyst proposals, not approved production set
 | Retained terminal ring per session | 4 MiB |
 | Heartbeat / unresponsive timeout | 15 s / 45 s |
 | Connected revocation propagation | At most 15 s; new dispatch denied immediately after revoke commit |
-| Proxy body / headers / idle stream timeout | 1 MiB / 32 KiB / 30 s, refreshed by active streaming |
-| Transfer inactivity expiry | 15 min |
+| Proxy body / headers / initial request idle budget | 1 MiB / 32 KiB / 30 s; separate long-lived SSE liveness policy |
+| Active transfer progress stall | **10 s** candidate, per transfer (not refreshed by heartbeat) |
+| Proxy warm idle / auxiliary handshake | **300 s** / **15 s** candidates, configurable |
+| Expired upload temporary-state cleanup retention | 15 min candidate, distinct from active-transfer stall |
 
 Temporary disconnect does not itself kill client-owned children. The proposed lifecycle default keeps them under bounded resources while disconnected and kills/reaps them on orderly client shutdown; a configurable disconnected retention window (initial candidate 15 min) needs explicit lifecycle acceptance. Embedded measurements may require smaller bounds. The shared contract owner and client/server reviewers close the encoding, fencing and lifecycle decisions before real routing/adapters; pure-domain/build work is independent of those adapter gates.
 
@@ -82,7 +85,7 @@ Windows uses an appropriate ConPTY adapter; Linux uses PTY/process-group adapter
 
 ## File transfer
 
-The MCP boundary accepts/returns base64 chunks. Decode once into Protobuf `bytes` for device transport; never base64-encode the internal binary stream again.
+MCP JSON tools may accept/return bounded Base64 chunks where the host has no binary/artifact transport. For supported hosts, a server-managed authenticated binary response/artifact stream avoids forcing the agent to drive each device chunk. Internally transfer Protobuf `bytes` over **auxiliary WSS**; never Base64-encode the private binary stream. See [on-demand auxiliary file sessions](data-channel.md#file-downloadupload-caller-ux).
 
 Each transfer has a distinct **`transfer_uuid`**, not a file ID, plus direction, authorized path, declared size, bounded chunk size, offsets, progress acknowledgements, integrity metadata, and expiry. Requests after transfer creation must identify that transfer. Downloads need a consistent source snapshot or explicit failure when the source changes.
 
@@ -108,8 +111,7 @@ closes it. These are typed method contracts, not a generic `Action`
 registry. There is no separate `HttpEndpoint` registration entity, no
 published-route permission table, and no additional proxy-specific grant.
 
-Both gRPC and binary WSS carry the same Protobuf request/response header,
-bounded body-chunk, stream-cancellation and completion message families.
+The selected new transport sends proxy session admission and control outcomes on **control WSS**, and binary HTTP/MCP headers, body chunks, SSE and cancellation on **auxiliary WSS**. The additive schema now provides an independent `DataEnvelope`, but the runtime still uses only the existing control connection; gRPC stays compatibility-only rather than being extended automatically.
 The only MVP device-side targets are explicitly selected **loopback ports**
 on `127.0.0.1` or `::1`, never arbitrary external destinations.
 An authenticated gateway URL derived from device UUID + port + path may
@@ -118,11 +120,11 @@ publication state. The exact public route shape is pending
 interoperability verification.
 
 See [device opt-in HTTP reverse proxy](http-proxy.md) for the single
-startup switch, target restrictions, stream behavior and tests.
+startup switch, target restrictions, stream behavior and tests; [auxiliary data channel](data-channel.md) owns transport wake/sleep and mixed file/proxy demand.
 
 ## Contract verification
 
-Run the same behavioral contract against both transports: handshake/version rejection, authorization, command deduplication, process exit, output ordering/cursors, bounded backpressure, disconnect/resume, revocation, transfer integrity, proxy-off rejection / proxy-on routing, MCP POST/SSE streams, and cancellation. Test transport-specific failures separately. These tests are acceptance requirements, not tests already present in this bootstrap.
+Run the behavioral contract against **control-only WSS** and **two-channel WSS**: handshake/version rejection, nonce/route binding, authorization, deduplication, process exit, output ordering, per-transfer stall and integrity, fairness/backpressure, concurrent file+proxy, loss/reconnect/revocation, default-off proxy, MCP POST/SSE and cancellation. Keep separate gRPC compatibility checks for any behavior still advertised by that adapter; do not claim parity for deferred features. See [auxiliary acceptance matrix](data-channel.md#loss-recovery-and-safety-matrix). These tests are acceptance requirements, not tests already present in this bootstrap.
 
 
 ## Implemented C0 wire foundation
@@ -140,7 +142,7 @@ An authenticated TLS peer whose initial Hello is rejected receives a transport-l
 
 CommandAccepted means accepted/running only. CommandResult is final: completed has a success result, failed/cancelled/indeterminate has the corresponding typed Failure; cancelled and indeterminate errors use their own stable codes, and an indeterminate mutation never advertises automatic retry. Resume operation statuses follow the same failure/state invariants. Terminal events carry one consistent session UUID across their outer and nested payloads.
 
-Proxy requests begin with RequestProxy and may continue through WriteProxyBody with explicit stream UUID, byte offset and end-of-body marker. Each chunk is at most the negotiated binary chunk limit (hard maximum 256 KiB); the stream adapter must enforce aggregate body policy (initial 1 MiB), ordered offsets, backpressure, cancellation and expiry. Response head/body/completion use ProxyEvent. The client must construct the request against the selected literal loopback origin, parse an origin-form path/query without URL-join authority replacement, reject redirects outside the allowed target and recheck its local startup flag. Wire token/control/backslash checks are useful defenses, not proof of SSRF-safe HTTP execution.
+The existing **single-envelope v1 wire** expresses proxy requests with RequestProxy and continuing WriteProxyBody using explicit stream UUID, byte offset and end-of-body marker. The planned auxiliary WSS will split data frames from control admission without changing these semantic requirements. Each chunk is at most the negotiated binary chunk limit (hard maximum 256 KiB); the stream adapter must enforce aggregate body policy (initial 1 MiB), ordered offsets, backpressure, cancellation and expiry. Response head/body/completion use ProxyEvent. The client must construct the request against the selected literal loopback origin, parse an origin-form path/query without URL-join authority replacement, reject redirects outside the allowed target and recheck its local startup flag. Wire token/control/backslash checks are useful defenses, not proof of SSRF-safe HTTP execution.
 
 ## Private v1 structural consistency
 

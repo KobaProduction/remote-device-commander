@@ -419,6 +419,7 @@ fn malformed_proxy_method_header_and_authority_path_are_rejected() {
                     headers,
                     body: vec![],
                     end_of_body: true,
+                    stream_response: false,
                 },
             ))),
         };

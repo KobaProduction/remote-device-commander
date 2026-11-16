@@ -1,0 +1,28 @@
+# Coolify Git-backed Compose entrypoint for the SAME stack (not a second copy).
+# Verify Coolify's generated Compose preserves web.network_mode=service:server.
+services:
+  server:
+    extends:
+      file: ./docker-compose.yaml
+      service: server
+    environment:
+      # Re-declare inherited required inputs for Coolify ENV discovery.
+      RDC_SERVICE_TOKEN: ${RDC_SERVICE_TOKEN:?}
+      RDC_SERVICE_ISSUER: ${RDC_SERVICE_ISSUER:?}
+      RDC_SERVICE_SUBJECT: ${RDC_SERVICE_SUBJECT:?}
+      RDC_TLS_DIRECTORY: ${RDC_TLS_DIRECTORY:?}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:?}
+      OTEL_ENDPOINT: ${OTEL_ENDPOINT:?}
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      RDC_WSS_PUBLISH_IP: ${RDC_WSS_PUBLISH_IP:-127.0.0.1}
+      # Route to Nginx on shared server network namespace, NOT to Rust API.
+      SERVICE_URL_SERVER_8080: /
+
+  web:
+    extends:
+      file: ./docker-compose.yaml
+      service: web
+
+# extends does not inherit top-level volume declarations.
+volumes:
+  rdc-state:

@@ -2,7 +2,7 @@
 
 ## Foundation status
 
-The workspace contains two bootstrap binaries whose only successful invocation is `--version`, plus the generated `rdc-protocol-wire` library and focused structural wire-contract tests. Other binary invocations report not implemented. No remote listeners, service domain/use cases, authentication or OS adapters exist yet; wire tests prove structural contract behavior, not a working remote-control runtime.
+The workspace contains Rust server/client binaries, application/adapters, generated `rdc-protocol-wire` and selected functional terminal/MCP behavior. An isolated Linux client has executed real MCP-to-device terminal commands through mTLS/gRPC. Separate isolated mTLS WSS and client-side loopback fixtures now exercise the auxiliary data channel with binary file transfer, simultaneous HTTP, late file admission and cancellation. These checks do **not** establish complete device-to-MCP file/proxy interoperability, production deployment, browser authorization or broad parity. An authorized HTTP Gateway with credit-backed HTTP/SSE streaming is integrated with `ProxyControl`. A pinned official `rmcp` 3.9 Streamable HTTP client (2026-07-28, no fallback) has completed `tools/list` and a denied `tools/call` through an actual loopback HTTP Gateway to a separate real MCP server, using distinct RDC and upstream Bearer identities. A second network fixture verifies independent HTTP Basic and API-key authorization. The earlier SDK network fixtures use a fixed-address test proxy instead of WSS. An additional opt-in local Linux binary test now exercises the **complete** route: generated P-256 CSR/CA, SQLite enrollment/approval/grant, real RDC Server, outbound RDC Client control and Data WSS with mTLS, SDK `tools/list` and denied `tools/call`, streamed SSE, concurrent HTTP on the same data channel and startup proxy opt-out. Physically separate devices, browser/OIDC authentication, public HTTPS ingress and release/security acceptance remain open.
 
 This deliberately keeps the initial foundation small. Add domain/application crates and their dependency boundaries before implementing execution, registry, or access logic. Add shared generated contracts only with the first real Protobuf schema. Implement adapters against application-owned Rust traits rather than duplicating use cases per transport.
 
@@ -22,8 +22,9 @@ history or a copied assistant prompt. The agent's startup entry is
 AI Agent Workflow skills, project contracts and [architecture Issue #2](https://github.com/KobaProduction/remote-device-commander/issues/2)
 only as needed. Issue #2 is still **design/open**: existing protocol, security
 and entity documents are requirements/proposals, **not** deployed behavior or
-approval to implement broad scaffolding. The only working binaries currently
-are version-printing Rust bootstraps.
+approval to implement broad scaffolding. The runnable binaries include partial authenticated runtime behavior, not just
+version-printing bootstraps; actual supported operations must be checked against
+current source and tests.
 
 For **each new checkout**, not just this shared Server workspace:
 
@@ -32,19 +33,19 @@ For **each new checkout**, not just this shared Server workspace:
    `git status --short --branch`, `git rev-parse HEAD` and
    `git fetch origin main` before assuming the checkout is current.
    Preserve any local changes rather than overwriting them.
-2. Install the Rust version pinned by [`rust-toolchain.toml`](../rust-toolchain.toml)
+2. Install the Rust version pinned by the [server toolchain](../services/server/rust-toolchain.toml) and [client toolchain](../services/client/rust-toolchain.toml)
    through the local approved toolchain manager. Ensure `rustfmt`, `clippy`
    and `rust-analyzer` are available **to the Serena process**; a tool
    installed on a different machine/container is not evidence that it is
    accessible. Confirm `rustc --version` and `rust-analyzer --version`.
-3. Reuse the configured `remote_device_commander` MCP connection for this exact
+3. Reuse the configured `remote-device-commander` MCP connection for this exact
    **checkout path**. Inspect the actual exposed surface: a registration wrapper
-   may provide `register_project(project_id="remote_device_commander",
+   may provide `register_project(project_id="remote-device-commander",
    folder="<absolute path visible to Serena>")`; native Serena instead uses
    project/path selection such as `activate_project` or an existing startup
    selection. Do not call a nonexistent wrapper method. The native name in
    [`.serena/project.yml`](../.serena/project.yml) is currently
-   `remote-device-commander`; it is distinct from the MCP connection/wrapper ID.
+   `remote-device-commander`, matching the MCP wrapper registration ID.
    The selected path and process are local runtime state, not copied by Git.
    Verify the actual path, `get_current_config` status `ready`, and a symbol
    lookup/overview in `services/client/src/main.rs` or
@@ -90,14 +91,40 @@ claim that every laptop already has working Serena and Rust toolchains.
 ## Local checks
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --all-targets --locked
+(cd services/server && cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --all-targets --locked)
+(cd services/client && cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --all-targets --locked)
+(cd services/frontend && bun run typecheck && bun run test && bun run build)
 ```
 
-The pinned toolchain and committed Cargo.lock make the build reproducible at the Rust dependency level. CI runs these checks and executable version smoke checks on Windows and Linux for source/tooling changes; Markdown-only changes do not trigger CI. GitHub Actions is a build verification service, not part of the RDC runtime or remote command execution. A passing bootstrap build proves no terminal/network behavior; the empty behavioral test suite is not functional acceptance.
+Each service's pinned toolchain and Cargo.lock make its build reproducible at the Rust dependency level. The current GitHub Actions workflow checks Linux; the same quality gate also runs on the authorized server workspace before publication. Windows native acceptance requires separate authorized target evidence; Markdown-only changes do not trigger CI. GitHub Actions is a build verification service, not part of the RDC runtime or remote command execution. A passing bootstrap build proves no terminal/network behavior; the empty behavioral test suite is not functional acceptance.
 
 During development, run checks for the affected package/behavior and batch related changes. Run the final workspace suite once before publication. Avoid repeated full-system runs without new evidence or changes.
+
+## Opt-in local end-to-end acceptance (Linux, no Docker)
+
+The black-box [live WSS/MCP test](../scripts/test-live-wss-e2e.py) launches
+actual `rdc-server` and `rdc-client` binaries plus a local MCP service,
+using isolated SQLite, dynamically allocated loopback ports, generated P-256
+CA/CSR/device certificates and temporary credentials. It calls the official
+`rmcp` SDK with MCP 2026-07-28 through the public Gateway and **both real
+mTLS WebSocket channels**; the local SSE target holds its response open
+while another HTTP request completes on the same data socket. Finally the
+client restarts without its proxy flag and the Gateway must deny HTTP.
+
+```sh
+CARGO_BUILD_JOBS=1 cargo build --locked --manifest-path services/server/Cargo.toml
+CARGO_BUILD_JOBS=1 cargo build --locked --manifest-path services/client/Cargo.toml
+CARGO_BUILD_JOBS=1 cargo test --locked --manifest-path services/server/Cargo.toml -p rdc-server-adapters --test mcp_smoke --no-run
+python3 scripts/test-live-wss-e2e.py
+```
+
+Requires `openssl` and Python 3; no Docker or external PostgreSQL instance.
+Only temporary host-local listeners and files are created; the script
+terminates its own processes and deletes generated private keys and SQLite
+state even when a check fails. This is a **single-host Linux integration
+fixture**, not proof of remote Windows/Linux hardware interoperability or
+public OAuth deployment. The test remains opt-in rather than adding
+platform-specific process orchestration to Windows CI.
 
 ## Test-driven development
 
@@ -107,7 +134,7 @@ New behavior in the Rust client, Rust server and Vue frontend follows **red -> g
 2. Implement only enough to pass that test. Prefer application-owned in-memory/fake ports for deterministic use-case tests; do not mock every internal call or add production abstractions solely for a mock.
 3. Refactor while the affected tests stay green. Check relevant type/lint/architecture constraints in batches, then move to the next behavior. Capture the red failure and green outcome in the task handoff without committing deliberately broken code or creating execution-log documents.
 
-Rust domain/application tests exercise invariants and use cases through typed ports. Adapter tests prove OS, protocol, storage and HTTP behavior at their actual boundary. Run the same device behavioral contracts against gRPC and WSS when implemented. Frontend tests use Vitest/Vue Test Utils and Pinia test helpers for observable component/store/adapter behavior; Playwright covers selected real browser flows. Add a regression test before fixing a behavioral bug. Documentation-only edits and purely mechanical changes do not need artificial tests.
+Rust domain/application tests exercise invariants and use cases through typed ports. Adapter tests prove OS, protocol, storage and HTTP behavior at their actual boundary. Run the current core terminal contract against its supported adapters; prioritize the **WSS-only control** and **two-WSS data** behavior. Keep separately scoped gRPC compatibility tests for functionality still advertised by that optional transport, rather than claiming unimplemented feature parity. Frontend tests use Vitest/Vue Test Utils and Pinia test helpers for observable component/store/adapter behavior; Playwright covers selected real browser flows. Add a regression test before fixing a behavioral bug. Documentation-only edits and purely mechanical changes do not need artificial tests.
 
 Focused red/green checks cover the changed package, test or UI slice; batch related changes. Run one final complete relevant gate before commit/publication or handing off changes. Acceptance includes denied/error/reconnect cases, not just success or snapshot counts. The first wire-contract behavior tests now have captured failing-assertion and passing evidence; the original version-only binary bootstrap was not retroactively made test-driven. Functional client/server/UI behavior still needs its own TDD and real adapter acceptance.
 
@@ -116,9 +143,9 @@ Focused red/green checks cover the changed package, test or UI slice; batch rela
 | Area | Current enforcement | Required extension with first implementation |
 | --- | --- | --- |
 | Both Rust packages | Workspace lint inheritance; rustfmt, cargo check, Clippy `-D warnings`, cognitive complexity 15, tests/build/version smoke through `scripts/verify.sh` | Preserve checks for every new crate and relevant feature/target profile |
-| Rust Clean Architecture | Dependency direction documented; two bootstrap binaries only | Separate layer crates plus dependency-graph checks and forbidden-edge fixtures, as [architecture](architecture.md#executable-dependency-rules) specifies |
-| Vue/TypeScript | No frontend package or tooling yet | Strict Biome, SFC/tooling type checks, complexity 15, FSD checks, behavior tests and production build as [frontend](frontend.md) specifies |
-| HTTP/OpenAPI | No HTTP routes, exporter or generated artifacts yet | Schema/handler contract tests, deterministic export/type generation and drift failure as [HTTP API](http-api.md) specifies |
+| Rust Clean Architecture | Layer crates and a tested dependency-graph checker; isolated forbidden-edge fixtures in the build gate | Preserve the checker, verify actual architectural responsibilities and full-feature/client-only graphs as [architecture](architecture.md#executable-dependency-rules) specifies |
+| Vue/TypeScript | Existing Vue app with strict type/SFC checks, Biome, FSD gate, 20 tests and production build in the integrated gate | Expand browser/OIDC workflows and independent UI acceptance under [frontend](frontend.md) |
+| HTTP/OpenAPI | Read-only device and terminal inventory routes with deterministic OpenAPI export, generated TypeScript types and drift checks | Complete authenticated proxy gateway and remaining management routes with contract tests under [HTTP API](http-api.md) |
 
 The tracked pre-push hook is the local publication boundary; CI independently runs the same common gate on Windows and Linux for source/configuration changes. Pure Markdown changes currently skip CI. A normal push must fail on any required format/lint/type/architecture/test/build/contract error; do not add `continue-on-error`, `|| true`, blanket lint suppressions or a successful early exit that skips an expected package/tool. Before the first frontend sources land, extend `scripts/verify.sh` and CI together, provision pinned build tooling and test that intentionally failing frontend and Rust checks block the hook. A Rust-only gate must never be presented as validation of a future frontend.
 
@@ -138,7 +165,7 @@ The first meaningful foundation must exercise a real invariant/use case through 
 
 ## First functional acceptance
 
-The first vertical slice must enroll an approved Windows and Linux client, list it through MCP, execute a terminal command, interact with/read/terminate multiple explicitly identified terminal sessions, transfer a file in each direction by `transfer_uuid`, and reach a device-local **loopback** HTTP/MCP server through `proxy_session_uuid` **only when the device client is launched with the explicit opt-in proxy flag**. Run this against both gRPC and WSS with the same behavior contracts.
+The first vertical slice must enroll an approved Windows and Linux client, list it through MCP, execute a terminal command, interact with/read/terminate multiple explicitly identified terminal sessions, transfer a file in each direction by `transfer_uuid`, and reach a device-local **loopback** HTTP/MCP server through `proxy_session_uuid` **only when the device client is launched with the explicit opt-in proxy flag**. Run the primary path against **persistent control WSS + lazy multiplexed auxiliary WSS**, and check control-only behavior when no data demand exists. The existing gRPC adapter retains separate compatibility checks for currently supported functions; gRPC file/proxy feature parity is deferred. Include simultaneous transfers, proxy requests, HTTP/SSE, loss of either WSS, 10-second transfer stalls, five-minute proxy idle shutdown, late generations and revocation as [data-channel.md](data-channel.md) defines.
 
 Include rejected/unapproved/revoked devices, denied users, ordinary per-device caller authorization across a shared access context, missing/wrong session IDs, disconnect/reconnect, duplicate commands, indeterminate post-crash outcomes, process exit and reaping, output gaps/backpressure, corrupt/out-of-order chunks, traversal/symlink paths, transfer expiry, proxy-off refusal even when the server sends a request, proxy-on loopback-only routing, denied remote/LAN destinations, and MCP POST/SSE compatibility. Verify that GUI capabilities remain unavailable unless explicitly built and enabled.
 

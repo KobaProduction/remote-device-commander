@@ -131,6 +131,164 @@ fn payload_value(
         Payload::ResumeRequest(value) => resume_request(value),
         Payload::ResumeResponse(value) => resume_response(value),
         Payload::Failure(value) => failure(value),
+        Payload::DataChannelDemand(demand) => {
+            if frame.operation_uuid.is_some() {
+                return Err(WireViolation::InvalidValue);
+            }
+            data_channel_demand(demand, limits)
+        }
+        Payload::DataChannelState(state) => {
+            if frame.operation_uuid.is_some() {
+                return Err(WireViolation::InvalidValue);
+            }
+            uuid(state.data_channel_uuid.as_ref())?;
+            if matches!(
+                v1::DataChannelPhase::try_from(state.phase),
+                Ok(v1::DataChannelPhase::Unspecified) | Err(_)
+            ) {
+                return Err(WireViolation::InvalidValue);
+            }
+            Ok(())
+        }
+        Payload::DataChannelClose(close) => {
+            if frame.operation_uuid.is_some() {
+                return Err(WireViolation::InvalidValue);
+            }
+            uuid(close.data_channel_uuid.as_ref())
+        }
+    }
+}
+
+fn data_channel_nonce(value: &[u8]) -> Result<(), WireViolation> {
+    if value.len() != 32 || value.iter().all(|byte| *byte == 0) {
+        return Err(WireViolation::InvalidValue);
+    }
+    Ok(())
+}
+
+fn data_limits(chunk_bytes: u32, streams: u32, limits: DecodeLimits) -> Result<(), WireViolation> {
+    if chunk_bytes == 0
+        || usize::try_from(chunk_bytes).map_err(|_| WireViolation::InvalidValue)?
+            > limits.max_chunk_bytes
+        || !(1..=4).contains(&streams)
+    {
+        return Err(WireViolation::InvalidValue);
+    }
+    Ok(())
+}
+
+fn data_channel_demand(
+    demand: &v1::DataChannelDemand,
+    limits: DecodeLimits,
+) -> Result<(), WireViolation> {
+    uuid(demand.data_channel_uuid.as_ref()).map_err(|_| WireViolation::InvalidValue)?;
+    data_channel_nonce(&demand.nonce)?;
+    if demand.expires_unix_ms == 0
+        || [
+            demand.file_progress_timeout_ms,
+            demand.proxy_idle_timeout_ms,
+            demand.http_stream_timeout_ms,
+            demand.close_grace_timeout_ms,
+        ]
+        .iter()
+        .any(|value| !(1..=3_600_000).contains(value))
+        || demand.transfer_uuids.len() + demand.upload_uuids.len() + demand.proxy_streams.len()
+            > demand.max_streams as usize
+    {
+        return Err(WireViolation::InvalidValue);
+    }
+    unique_ids(demand.transfer_uuids.iter().map(Some))?;
+    unique_ids(demand.upload_uuids.iter().map(Some))?;
+    if demand
+        .upload_uuids
+        .iter()
+        .any(|id| demand.transfer_uuids.contains(id))
+    {
+        return Err(WireViolation::InvalidValue);
+    }
+    let mut proxy_owners = std::collections::HashSet::new();
+    for stream in &demand.proxy_streams {
+        uuid(stream.proxy_session_uuid.as_ref())?;
+        uuid(stream.stream_uuid.as_ref())?;
+        if !proxy_owners.insert((
+            stream.proxy_session_uuid.as_ref(),
+            stream.stream_uuid.as_ref(),
+        )) {
+            return Err(WireViolation::InvalidUuid);
+        }
+    }
+    data_limits(demand.max_chunk_bytes, demand.max_streams, limits)
+}
+
+fn data_stream_ref(value: Option<&v1::DataStreamRef>) -> Result<(), WireViolation> {
+    use v1::data_stream_ref::Owner;
+    let value = value.ok_or(WireViolation::InvalidUuid)?;
+    match value.owner.as_ref().ok_or(WireViolation::InvalidUuid)? {
+        Owner::TransferUuid(value) => uuid(Some(value)),
+        Owner::Proxy(value) => {
+            uuid(value.proxy_session_uuid.as_ref())?;
+            uuid(value.stream_uuid.as_ref())
+        }
+    }
+}
+
+pub(crate) fn data_envelope(
+    frame: &v1::DataEnvelope,
+    limits: DecodeLimits,
+) -> Result<(), WireViolation> {
+    if frame.encoded_len() > limits.max_envelope_bytes {
+        return Err(WireViolation::FrameTooLarge);
+    }
+    if frame
+        .version
+        .as_ref()
+        .is_none_or(|version| version.major != PROTOCOL_MAJOR)
+    {
+        return Err(WireViolation::UnsupportedVersion);
+    }
+    uuid(frame.data_channel_uuid.as_ref())?;
+    uuid(frame.message_uuid.as_ref())?;
+    fence(frame.control_fence.as_ref())?;
+    let payload = frame
+        .payload
+        .as_ref()
+        .ok_or(WireViolation::MissingPayload)?;
+    data_payload(payload, limits)
+}
+
+fn data_payload(
+    payload: &v1::data_envelope::Payload,
+    limits: DecodeLimits,
+) -> Result<(), WireViolation> {
+    use v1::data_envelope::Payload;
+    match payload {
+        Payload::Hello(value) => data_channel_nonce(&value.nonce),
+        Payload::Welcome(value) => data_limits(value.max_chunk_bytes, value.max_streams, limits),
+        Payload::FileChunk(value) => {
+            uuid(value.transfer_uuid.as_ref())?;
+            chunk(value.offset, &value.data, limits)
+        }
+        Payload::FileAck(value) => uuid(value.transfer_uuid.as_ref()),
+        Payload::HttpRequest(value) => proxy_request(value, limits),
+        Payload::HttpRequestBody(value) => {
+            uuid(value.proxy_session_uuid.as_ref())?;
+            uuid(value.stream_uuid.as_ref())?;
+            chunk(value.offset, &value.data, limits)
+        }
+        Payload::HttpResponse(value) => proxy_event(value, limits),
+        Payload::Credit(value) => {
+            data_stream_ref(value.stream.as_ref())?;
+            read_size(value.bytes_available, limits)
+        }
+        Payload::End(value) => data_stream_ref(value.stream.as_ref()),
+        Payload::Cancel(value) => {
+            data_stream_ref(value.stream.as_ref())?;
+            match v1::ErrorCode::try_from(value.reason) {
+                Ok(v1::ErrorCode::Cancelled | v1::ErrorCode::DeadlineExceeded) => Ok(()),
+                _ => Err(WireViolation::InvalidValue),
+            }
+        }
+        Payload::Failure(value) => failure(value),
     }
 }
 

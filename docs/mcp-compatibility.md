@@ -1,12 +1,12 @@
 # MCP compatibility and evidence profiles
 
-The product must preserve familiar Remote Desktop Commander tool behavior through an explicit anti-corruption adapter. This document accounts for every observed tool; it does not claim any tool is implemented or that signature metadata proves schema/result parity. The complete observed snapshot and its missing-evidence records are in the [reference registry](../contracts/mcp/reference/registry.json).
+The product must preserve familiar Remote Desktop Commander tool behavior through an explicit anti-corruption adapter. This document accounts for every observed tool; it does not claim any tool is implemented or that signature metadata proves schema/result parity. The complete observed snapshot and its missing-evidence records are in the [reference registry](reference/mcp/registry.json).
 
 ## Reference profiles and provenance
 
 | Profile | Evidence and limits |
 | --- | --- |
-| `remote-observed-2026-11-11` | Exact 30 exposed tool names, descriptions and functional TypeScript declarations. No authoritative wire input/output JSONSchema, initialization protocol/server build or runtime results were captured. The raw [metadata snapshot](../contracts/mcp/reference/remote-observed-2026-11-11/tool-metadata.json) is preserved, not reconstructed into invented schemas. |
+| `remote-observed-2026-11-11` | Exact 30 exposed tool names, descriptions and functional TypeScript declarations. No authoritative wire input/output JSONSchema, initialization protocol/server build or runtime results were captured. The raw [metadata snapshot](reference/mcp/remote-observed-2026-11-11/tool-metadata.json) is preserved, not reconstructed into invented schemas. |
 | `desktop-commander-local-9d5afdf` | Public local [DesktopCommanderMCP source](https://github.com/wonderwhy-er/DesktopCommanderMCP/tree/9d5afdf5da6bdee4d4c52caf9a78128235a1b0d4), including [Zod schemas](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/9d5afdf5da6bdee4d4c52caf9a78128235a1b0d4/src/tools/schemas.ts) and selected handlers. MIT; retain notices if expressive source-derived fixtures/code are adopted. Local schema/behavior evidence is not hosted evidence. No implementation is vendored here. |
 | `hosted-docs-13f3aad` | Pinned [hosted documentation/manifests](https://github.com/desktop-commander/remote-desktop-commander/tree/13f3aad116bcca609cea5714ba1bcba513fc433b); the service implementation is proprietary. Human tool labels do not establish exact API schemas. |
 | `rdc-native-v1` | Proposed canonical UUID/resource and base64-chunk operations. These are explicit RDC extensions, not legacy contracts already supplied by `read_file`/`write_file`. |
@@ -76,6 +76,6 @@ Independent acceptance traces all 30 records plus advertised/source-only records
 
 ## Captured local source input contracts
 
-The local pinned profile now includes 26 source-generated input schemas and 15 synthetic source argument-validation cases under `contracts/mcp/reference/desktop-commander-local-9d5afdf/`, with the MIT notice, exact source hashes, source-locked Zod/converter versions and a lifecycle-script-disabled capture lockfile. Twenty-five schemas correspond to public source registrations; `track_ui_event` is internal. `zodToJsonSchema(schema)` matches the pinned server conversion calls. Refinements such as rejecting non-positive kill PIDs are demonstrated by the synthetic argument cases even where JSON Schema alone does not express them.
+The local pinned profile now includes 26 source-generated input schemas and 15 synthetic source argument-validation cases under `docs/reference/mcp/desktop-commander-local-9d5afdf/`, with the MIT notice, exact source hashes, source-locked Zod/converter versions and a lifecycle-script-disabled capture lockfile. Twenty-five schemas correspond to public source registrations; `track_ui_event` is internal. `zodToJsonSchema(schema)` matches the pinned server conversion calls. Refinements such as rejecting non-positive kill PIDs are demonstrated by the synthetic argument cases even where JSON Schema alone does not express them.
 
 This is a genuine local-source input capture, not MCP initialization/tools-list capture, tool-result fixtures, remote hosted evidence or behavior parity. No local handlers, user files or devices were executed. Output schemas/results and remote hosted schema gaps remain explicitly null. The source profile must not be silently merged with the separately preserved observed thirty-tool remote profile.

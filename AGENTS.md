@@ -1,8 +1,7 @@
 # Remote Device Commander — agent entry map
 
 This repository is an independent Rust client/server product for remote terminal
-and file operations through MCP. It is currently an **architecture/build
-foundation**, not a deployable remote-control service.
+and file operations through MCP. It has a **partial authenticated terminal/MCP runtime** with an isolated mTLS control/data WSS path for binary files and device-loopback HTTP, but is **not yet a deployable complete remote-control service**. An authenticated HTTP Gateway with credit-backed SSE has passed a local full-binary MCP SDK → Gateway → mTLS control/data WSS → RDC Client → local MCP server test. Shared OIDC/OAuth, remote physical devices, public HTTPS ingress and release/security acceptance remain open. The [README](README.md) maps the current scope; source and tests own implemented behavior.
 
 ## Startup
 
@@ -20,7 +19,7 @@ foundation**, not a deployable remote-control service.
 
 ## Mandatory Serena development gate
 
-For **every repository implementation, code exploration, symbol edit, refactor, or source modification**, use the dedicated Serena MCP project for this repository and its Rust language server. Reuse the configured MCP connection `remote_device_commander` and the exact checkout across agents; do not start duplicate Serena servers for parallel chats. A wrapper may expose registration ID `remote_device_commander`; native Serena selects the checkout path/project name from `.serena/project.yml` (currently `remote-device-commander`). Connection IDs, wrapper IDs and native project names are distinct; use the operations actually exposed by that surface. The authoritative checked-in Serena language selection is [`.serena/project.yml`](.serena/project.yml).
+For **every repository implementation, code exploration, symbol edit, refactor, or source modification**, use the dedicated Serena MCP project for this repository and its Rust language server. Reuse the configured MCP connection `remote-device-commander` and the exact checkout across agents; do not start duplicate Serena servers for parallel chats. A wrapper may expose registration ID `remote-device-commander`; native Serena selects the checkout path/project name from `.serena/project.yml` (currently `remote-device-commander`). The wrapper registration ID and the native Serena project name both use the repository name; use the operations actually exposed by that surface. The authoritative checked-in Serena language selection is [`.serena/project.yml`](.serena/project.yml).
 
 Before source work, confirm the selected Serena project is running, its Rust language server reports `ready`, and a symbol lookup works. Use Serena's semantic navigation and editing/refactoring tools for source changes. Run build, format, Clippy, and tests through the normal terminal/CI only as **verification**; terminals and Git APIs are not substitutes for Serena edits.
 
@@ -55,13 +54,13 @@ Do not create duplicate local skills or new prompt layers.
 
 | Concern | Owning source |
 | --- | --- |
-| Product scope, workspace entry points | [README.md](README.md), [Cargo.toml](Cargo.toml) |
+| Product scope, workspace entry points | [README.md](README.md), [server workspace](services/server/Cargo.toml), [client workspace](services/client/Cargo.toml), [frontend package](services/frontend/package.json) |
 | Conceptual entities, relationships and proposed application contracts | [System model (proposal)](docs/system-model.md); owner review in [Issue #2](https://github.com/KobaProduction/remote-device-commander/issues/2) |
 | System boundaries, dependency direction | [Architecture](docs/architecture.md) |
 | Frontend layers, UI stack, state and frontend quality requirements | [Frontend](docs/frontend.md) |
 | HTTP API schema ownership and generated TypeScript boundary | [HTTP API](docs/http-api.md) |
 | Protocol, terminal, file-transfer contracts | [Protocol](docs/protocol.md) |
-| Reference MCP profiles, all-tool inventory and parity evidence | [MCP compatibility](docs/mcp-compatibility.md), [reference registry](contracts/mcp/reference/registry.json) |
+| Reference MCP profiles, all-tool inventory and parity evidence | [MCP compatibility](docs/mcp-compatibility.md), [reference registry](docs/reference/mcp/registry.json) |
 | Device-local HTTP reverse proxy and MCP streams | [HTTP proxy](docs/http-proxy.md) |
 | Device enrollment, identity and authorization | [Security](docs/security.md) |
 | Library decisions, database and telemetry strategy | [Stack](docs/stack.md) |
@@ -78,7 +77,7 @@ Existing design documents are inputs to be validated against current owner
 decisions, not evidence that the documented features are implemented. Resolve
 material contradictions before dependent implementation.
 
-The active MVP execution workspace is [Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10); [Issue #3](https://github.com/KobaProduction/remote-device-commander/issues/3) preserves the accepted plan history. The coordinator assigns explicit, nonoverlapping component file leases in this shared checkout. Server owns `services/server/**` and serializes root `Cargo.toml`/`Cargo.lock` integration; client owns `services/client/**` and requests shared Cargo changes from the server owner. Web owns `apps/web/**` and serializes root JavaScript workspace, lockfile and quality-configuration changes. Shared protocol, Git/index and publication operations each have one explicit owner. Never write the same shared file simultaneously; coordinate a bounded ownership transfer instead. All source actors use the same globally serialized Serena API, semantic tools and scoped TDD; do not start duplicate servers or create another checkout/worktree. Implementation and independent acceptance remain separate responsibilities, using the original goal/chat and exact contract revision. Current tooling contracts and staged gate obligations are in [Build tooling](docs/build-tooling.md).
+The active MVP execution workspace is [Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10); [Issue #3](https://github.com/KobaProduction/remote-device-commander/issues/3) preserves the accepted plan history. The coordinator assigns explicit, nonoverlapping component file leases in this shared checkout. Server owns `services/server/**` (own Cargo workspace and lockfile); client owns `services/client/**` (own Cargo workspace and lockfile). Frontend owns `services/frontend/**` (own Bun package, lockfile, lint and browser tooling). No root package/Cargo workspace exists; shared wire, tooling, CI, deploy and publication have coordinated owners. Shared protocol, Git/index and publication operations each have one explicit owner. Never write the same shared file simultaneously; coordinate a bounded ownership transfer instead. All source actors use the same globally serialized Serena API, semantic tools and scoped TDD; do not start duplicate servers or create another checkout/worktree. Implementation and independent acceptance remain separate responsibilities, using the original goal/chat and exact contract revision. Current tooling contracts and staged gate obligations are in [Build tooling](docs/build-tooling.md).
 
 ## Repository workflow
 

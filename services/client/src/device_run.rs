@@ -1,9 +1,11 @@
 //! Runtime composition of credentials, bounded outbound connection and native use cases.
 use rdc_client_adapters::{
+    files::Files,
+    http_proxy::ProxyRoutes,
     route_from_wire,
     terminal::PortableTerminals,
     transport::{self, Connection, TlsCredentials, TransportKind},
-    wire,
+    wire, wire_files,
     wire_terminal::{self, NoLoopback, OwnedDevice},
 };
 use rdc_client_application::Device;
@@ -14,6 +16,101 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Data-only task; any control disconnect drops this guard and aborts the
+/// auxiliary socket without terminating a client-owned terminal process.
+struct DataTask {
+    channel: Option<Vec<u8>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+    updates: Option<tokio::sync::mpsc::Sender<wire::DataChannelDemand>>,
+}
+impl DataTask {
+    fn new() -> Self {
+        Self {
+            channel: None,
+            task: None,
+            updates: None,
+        }
+    }
+
+    /// One data socket belongs to one authenticated control route. A second
+    /// demand must neither kill an active stream nor replay an ended nonce.
+    fn reserve_channel(&mut self, channel: Vec<u8>) -> Result<bool, Error> {
+        if channel.len() != 16 || channel.iter().all(|byte| *byte == 0) {
+            return Err(Error::InvalidArgument);
+        }
+        if self.task.as_ref().is_some_and(|task| !task.is_finished()) {
+            return if self.channel.as_ref() == Some(&channel) {
+                Ok(false)
+            } else {
+                Err(Error::ResourceExhausted)
+            };
+        }
+        if self.channel.as_ref() == Some(&channel) {
+            return Err(Error::InvalidArgument);
+        }
+        self.task.take();
+        self.updates = None;
+        self.channel = Some(channel);
+        Ok(true)
+    }
+
+    fn request(
+        &mut self,
+        endpoint: &str,
+        credentials: Arc<TlsCredentials>,
+        files: Arc<Mutex<Files>>,
+        proxies: Arc<Mutex<ProxyRoutes>>,
+        route: wire::RouteFence,
+        demand: &wire::DataChannelDemand,
+    ) -> Result<(), Error> {
+        let channel = demand
+            .data_channel_uuid
+            .as_ref()
+            .ok_or(Error::InvalidArgument)?
+            .value
+            .clone();
+        if !self.reserve_channel(channel)? {
+            return self
+                .updates
+                .as_ref()
+                .ok_or(Error::Internal)?
+                .try_send(demand.clone())
+                .map_err(|_| Error::ResourceExhausted);
+        }
+        let (sender, updates) = tokio::sync::mpsc::channel(4);
+        self.updates = Some(sender);
+        let address = endpoint.to_owned();
+        let request = demand.clone();
+        self.task = Some(tokio::spawn(async move {
+            let Ok(socket) =
+                transport::connect_data(&address, &credentials, &route, &request).await
+            else {
+                eprintln!("auxiliary device connection refused or unavailable");
+                return;
+            };
+            if socket.run_streams(files, proxies, updates).await.is_err() {
+                eprintln!("auxiliary device stream ended with an error");
+            }
+        }));
+        Ok(())
+    }
+}
+impl Drop for DataTask {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Shared client-owned runtime ports, without introducing any network listener.
+#[derive(Clone)]
+struct ClientResources {
+    device: Arc<Mutex<Option<OwnedDevice>>>,
+    files: Arc<Mutex<Files>>,
+    proxies: Arc<Mutex<ProxyRoutes>>,
+}
+
 struct Settings {
     server: String,
     transport: TransportKind,
@@ -23,11 +120,13 @@ struct Settings {
     key: PathBuf,
     root: PathBuf,
     once: bool,
+    enable_http_proxy: bool,
 }
 impl Settings {
     fn parse(arguments: &[String]) -> Result<Self, Error> {
         let mut values = BTreeMap::new();
         let mut once = false;
+        let mut enable_http_proxy = false;
         let mut index = 0;
         while index < arguments.len() {
             let key = arguments[index].as_str();
@@ -37,7 +136,12 @@ impl Settings {
                 continue;
             }
             if key == "--enable-http-proxy" {
-                return Err(Error::CapabilityDisabled);
+                if enable_http_proxy {
+                    return Err(Error::InvalidArgument);
+                }
+                enable_http_proxy = true;
+                index += 1;
+                continue;
             }
             if ![
                 "--server",
@@ -66,6 +170,9 @@ impl Settings {
         };
         let server = get("--server")?.to_owned();
         transport::validate_endpoint(transport, &server)?;
+        if enable_http_proxy && (transport != TransportKind::Wss || !cfg!(feature = "http-proxy")) {
+            return Err(Error::CapabilityDisabled);
+        }
         let root =
             std::fs::canonicalize(get("--file-root")?).map_err(|_| Error::InvalidArgument)?;
         if !root.is_dir() {
@@ -80,11 +187,17 @@ impl Settings {
             key: get("--client-key")?.into(),
             root,
             once,
+            enable_http_proxy,
         })
     }
 }
 
-fn hello(device: DeviceUuid, boot: BootUuid) -> wire::Envelope {
+fn hello(
+    device: DeviceUuid,
+    boot: BootUuid,
+    transport: TransportKind,
+    enable_http_proxy: bool,
+) -> wire::Envelope {
     wire::Envelope {
         version: Some(wire::ProtocolVersion { major: 1, minor: 0 }),
         message_uuid: Some(wire_terminal::new_message_uuid()),
@@ -102,8 +215,8 @@ fn hello(device: DeviceUuid, boot: BootUuid) -> wire::Envelope {
                 client_version: env!("CARGO_PKG_VERSION").into(),
                 capabilities: Some(wire::Capabilities {
                     terminal: true,
-                    files: false,
-                    http_proxy: false,
+                    files: transport == TransportKind::Wss,
+                    http_proxy: transport == TransportKind::Wss && enable_http_proxy,
                     search: false,
                     process_admin: false,
                     shutdown: false,
@@ -112,8 +225,16 @@ fn hello(device: DeviceUuid, boot: BootUuid) -> wire::Envelope {
                     max_envelope_bytes: 1024 * 1024,
                     max_chunk_bytes: 256 * 1024,
                     max_terminals: 4,
-                    max_transfers: 0,
-                    max_proxy_streams: 0,
+                    max_transfers: if transport == TransportKind::Wss {
+                        4
+                    } else {
+                        0
+                    },
+                    max_proxy_streams: if transport == TransportKind::Wss && enable_http_proxy {
+                        4
+                    } else {
+                        0
+                    },
                     retained_output_bytes: 4 * 1024 * 1024,
                 }),
             },
@@ -125,6 +246,7 @@ fn welcome(
     envelope: wire::Envelope,
     device: DeviceUuid,
     boot: BootUuid,
+    proxy_enabled: bool,
 ) -> Result<(wire::RouteFence, wire::ServerWelcome), Error> {
     let route = envelope.fence.ok_or(Error::Unauthenticated)?;
     let domain = route_from_wire(route.clone())?;
@@ -139,16 +261,15 @@ fn welcome(
         .as_ref()
         .ok_or(Error::InvalidArgument)?;
     let limits = welcome.limits.as_ref().ok_or(Error::InvalidArgument)?;
-    if capabilities.files
-        || capabilities.http_proxy
+    if (capabilities.http_proxy && !proxy_enabled)
         || capabilities.search
         || capabilities.process_admin
         || capabilities.shutdown
         || limits.max_envelope_bytes > 1024 * 1024
         || limits.max_chunk_bytes > 256 * 1024
         || limits.max_terminals > 4
-        || limits.max_transfers > 0
-        || limits.max_proxy_streams > 0
+        || limits.max_transfers > 4
+        || limits.max_proxy_streams > (if proxy_enabled { 4 } else { 0 })
         || limits.retained_output_bytes > 4 * 1024 * 1024
     {
         return Err(Error::InvalidArgument);
@@ -218,41 +339,97 @@ async fn install(
 }
 
 async fn command(
-    device: Arc<Mutex<Option<OwnedDevice>>>,
+    resources: ClientResources,
     envelope: wire::Envelope,
     root: PathBuf,
     current: RouteFence,
     capabilities: &wire::Capabilities,
     _maximum_terminals: u32,
 ) -> Result<wire::Envelope, Error> {
+    let ClientResources {
+        device,
+        files,
+        proxies,
+    } = resources;
     let claimed = route_from_wire(envelope.fence.clone().ok_or(Error::InvalidArgument)?)?;
     if current.require_current(claimed).is_err() {
         return Ok(rejected(envelope, Error::StaleConnection));
     }
-    if !capabilities.terminal {
+    let proxy_command = matches!(
+        &envelope.payload,
+        Some(wire::envelope::Payload::Command(command))
+            if matches!(
+                command.action.as_ref(),
+                Some(
+                    wire::command::Action::OpenProxy(_)
+                    | wire::command::Action::CloseProxy(_)
+                    | wire::command::Action::ListProxies(_)
+                )
+            )
+    );
+    let file_command = matches!(
+        &envelope.payload,
+        Some(wire::envelope::Payload::Command(command))
+            if matches!(
+                command.action.as_ref(),
+                Some(
+                    wire::command::Action::BeginDownload(_)
+                    | wire::command::Action::BeginUpload(_)
+                    | wire::command::Action::CompleteUpload(_)
+                    | wire::command::Action::GetTransfer(_)
+                    | wire::command::Action::CancelTransfer(_)
+                )
+            )
+    );
+    if !(if proxy_command {
+        capabilities.http_proxy
+    } else if file_command {
+        capabilities.files
+    } else {
+        capabilities.terminal
+    }) {
         return Ok(rejected(envelope, Error::CapabilityDisabled));
     }
     tokio::task::spawn_blocking(move || {
-        let mut guard = device.lock().map_err(|_| Error::Internal)?;
-        let device = guard.as_mut().ok_or(Error::DeviceUnavailable)?;
-        // The accepted-operation ledger runs before the real port's current capacity check.
-        wire_terminal::dispatch(device, envelope, &root)
+        if proxy_command {
+            let mut proxies = proxies.lock().map_err(|_| Error::Internal)?;
+            rdc_client_adapters::http_proxy::dispatch(&mut proxies, envelope)
+        } else if file_command {
+            let mut files = files.lock().map_err(|_| Error::Internal)?;
+            wire_files::dispatch(&mut files, envelope)
+        } else {
+            let mut guard = device.lock().map_err(|_| Error::Internal)?;
+            let device = guard.as_mut().ok_or(Error::DeviceUnavailable)?;
+            // The accepted-operation ledger runs before the real OS effect.
+            wire_terminal::dispatch(device, envelope, &root)
+        }
     })
     .await
     .map_err(|_| Error::Internal)?
+}
+
+fn proxy_status(enabled: bool) -> &'static str {
+    if enabled { "on" } else { "off" }
 }
 
 async fn connected(
     connection: &mut Connection,
     route: wire::RouteFence,
     welcome: wire::ServerWelcome,
-    device: Arc<Mutex<Option<OwnedDevice>>>,
+    resources: ClientResources,
+    credentials: Arc<TlsCredentials>,
     settings: &Settings,
 ) -> Result<(), Error> {
+    let ClientResources {
+        device,
+        files,
+        proxies,
+    } = resources;
     let current = route_from_wire(route.clone())?;
     let capabilities = welcome.capabilities.ok_or(Error::InvalidArgument)?;
     let limits = welcome.limits.ok_or(Error::InvalidArgument)?;
     let mut sequence = 1;
+    let mut data_task = DataTask::new();
     connection.send(heartbeat(&route, sequence))?;
     if settings.once {
         let message = tokio::time::timeout(Duration::from_secs(5), connection.receive())
@@ -264,10 +441,16 @@ async fn connected(
         if !matches!(message.payload, Some(wire::envelope::Payload::Heartbeat(_))) {
             return Err(Error::InvalidArgument);
         }
-        println!("connected heartbeat=ok http_proxy=off");
+        println!(
+            "connected heartbeat=ok http_proxy={}",
+            proxy_status(settings.enable_http_proxy)
+        );
         return Ok(());
     }
-    println!("connected http_proxy=off");
+    println!(
+        "connected http_proxy={}",
+        proxy_status(settings.enable_http_proxy)
+    );
     let mut timer = tokio::time::interval(Duration::from_secs(15));
     timer.tick().await;
     let mut last_received = Instant::now();
@@ -285,10 +468,53 @@ async fn connected(
                 last_received = Instant::now();
                 match message.payload.as_ref() {
                     Some(wire::envelope::Payload::Heartbeat(_)) => {},
+                    Some(wire::envelope::Payload::DataChannelDemand(demand)) => {
+                        // This will be reachable only after file/proxy capability
+                        // admission is implemented and negotiated on control.
+                        if settings.transport != TransportKind::Wss
+                            || !(capabilities.files || capabilities.http_proxy)
+                        {
+                            return Err(Error::CapabilityDisabled);
+                        }
+                        match data_task.request(
+                            &settings.server,
+                            Arc::clone(&credentials),
+                            Arc::clone(&files),
+                            Arc::clone(&proxies),
+                            route.clone(),
+                            demand,
+                        ) {
+                            Ok(()) => {},
+                            Err(Error::ResourceExhausted) => {
+                                // Reject the competing demand without dropping
+                                // the control connection or its live data task.
+                                eprintln!("auxiliary channel busy; preserving current transfers");
+                            },
+                            Err(error) => return Err(error),
+                        }
+                    },
+                    Some(wire::envelope::Payload::DataChannelClose(close)) => {
+                        if data_task.channel.as_ref().is_some_and(|channel| {
+                            close.data_channel_uuid.as_ref().is_some_and(|id| id.value == *channel)
+                        }) {
+                            data_task = DataTask::new();
+                        }
+                    },
                     Some(wire::envelope::Payload::Command(_)) => {
                         let accepted = wire::Envelope { version: message.version, message_uuid: Some(wire_terminal::new_message_uuid()), fence: message.fence.clone(), operation_uuid: message.operation_uuid.clone(), trace_context: message.trace_context.clone(), payload: Some(wire::envelope::Payload::CommandAccepted(wire::CommandAccepted { state: wire::OperationState::Accepted.into() })) };
                         connection.send(accepted)?;
-                        connection.send(command(Arc::clone(&device), message, settings.root.clone(), current, &capabilities, limits.max_terminals).await?)?;
+                        connection.send(command(
+                            ClientResources {
+                                device: Arc::clone(&device),
+                                files: Arc::clone(&files),
+                                proxies: Arc::clone(&proxies),
+                            },
+                            message,
+                            settings.root.clone(),
+                            current,
+                            &capabilities,
+                            limits.max_terminals
+                        ).await?)?;
                     }
                     _ => return Err(Error::InvalidArgument),
                 }
@@ -299,10 +525,18 @@ async fn connected(
 
 pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
     let settings = Settings::parse(arguments)?;
-    let credentials =
-        TlsCredentials::from_files(&settings.ca, &settings.certificate, &settings.key).await?;
+    let credentials = Arc::new(
+        TlsCredentials::from_files(&settings.ca, &settings.certificate, &settings.key).await?,
+    );
     let boot = wire_terminal::new_boot_uuid()?;
     let device = Arc::new(Mutex::new(None));
+    let files = Arc::new(Mutex::new(Files::open(&settings.root)?));
+    let proxies = Arc::new(Mutex::new(ProxyRoutes::new(settings.enable_http_proxy)));
+    let resources = ClientResources {
+        device,
+        files,
+        proxies,
+    };
     let clock = Instant::now();
     let mut reconnect = ReconnectPolicy::default();
     loop {
@@ -311,25 +545,37 @@ pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
                 settings.transport,
                 &settings.server,
                 &credentials,
-                hello(settings.device, boot),
+                hello(
+                    settings.device,
+                    boot,
+                    settings.transport,
+                    settings.enable_http_proxy,
+                ),
             )
             .await?;
             let envelope = tokio::time::timeout(Duration::from_secs(5), connection.receive())
                 .await
                 .map_err(|_| Error::DeadlineExceeded)??;
-            let (route, welcome) = welcome(envelope, settings.device, boot)?;
+            let (route, welcome) =
+                welcome(envelope, settings.device, boot, settings.enable_http_proxy)?;
             install(
-                Arc::clone(&device),
+                Arc::clone(&resources.device),
                 route_from_wire(route.clone())?,
                 &welcome,
             )
             .await?;
+            resources
+                .proxies
+                .lock()
+                .map_err(|_| Error::Internal)?
+                .reset_routes();
             reconnect.established();
             connected(
                 &mut connection,
                 route,
                 welcome,
-                Arc::clone(&device),
+                resources.clone(),
+                Arc::clone(&credentials),
                 &settings,
             )
             .await
@@ -340,7 +586,7 @@ pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
         }
         reconnect.disconnected(clock.elapsed());
         if reconnect.take_expired(clock.elapsed()) {
-            let device = Arc::clone(&device);
+            let device = Arc::clone(&resources.device);
             tokio::task::spawn_blocking(move || {
                 device.lock().map_err(|_| Error::Internal)?.take();
                 Ok::<_, Error>(())

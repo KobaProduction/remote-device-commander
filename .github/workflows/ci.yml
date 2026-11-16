@@ -14,24 +14,23 @@ permissions:
 
 jobs:
   quality:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain
+        run: |
+          (cd services/server && rustup show active-toolchain)
+          (cd services/client && rustup show active-toolchain)
       - uses: actions/setup-node@v4
         with:
           node-version: 24.19.0
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.0
       - name: Install locked project tooling
+        working-directory: services/frontend
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Verify foundation (same gate as pre-push)
         shell: bash

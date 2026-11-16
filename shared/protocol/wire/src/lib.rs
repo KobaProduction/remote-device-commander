@@ -113,3 +113,30 @@ pub fn validate_envelope(
 ) -> Result<(), WireViolation> {
     validation::envelope(envelope, limits)
 }
+
+/// Decode a bounded auxiliary data frame. Success alone grants no device access.
+///
+/// # Errors
+/// Rejects oversized, malformed or structurally invalid data frames.
+pub fn decode_data_envelope(
+    bytes: &[u8],
+    limits: DecodeLimits,
+) -> Result<v1::DataEnvelope, WireViolation> {
+    if bytes.len() > limits.max_envelope_bytes {
+        return Err(WireViolation::FrameTooLarge);
+    }
+    let frame = v1::DataEnvelope::decode(bytes).map_err(|_| WireViolation::MalformedProtobuf)?;
+    validate_data_envelope(&frame, limits)?;
+    Ok(frame)
+}
+
+/// Validate the independent auxiliary WSS Protobuf envelope.
+///
+/// # Errors
+/// Rejects missing, oversized or malformed protocol fields.
+pub fn validate_data_envelope(
+    frame: &v1::DataEnvelope,
+    limits: DecodeLimits,
+) -> Result<(), WireViolation> {
+    validation::data_envelope(frame, limits)
+}

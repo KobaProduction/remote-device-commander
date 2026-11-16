@@ -1,3 +1,41 @@
+[workspace]
+members = [".", "src/domain", "src/application", "src/adapters"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+repository = "https://github.com/KobaProduction/remote-device-commander"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+cognitive_complexity = "deny"
+
+# Shared compact verification defaults; release artifacts retain their own profile.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.test]
+debug = "line-tables-only"
+incremental = false
+
+[profile.test.package."*"]
+debug = 0
+
 [package]
 name = "rdc-client"
 description = "Remote Device Commander client bootstrap"
@@ -9,12 +47,16 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
+default = ["grpc", "wss", "http-proxy"]
+grpc = ["rdc-client-adapters/grpc"]
+wss = ["rdc-client-adapters/wss"]
+http-proxy = ["rdc-client-adapters/http-proxy"]
 owned-server-integration = []
 
 [dependencies]
-rdc-client-domain = { path = "domain" }
-rdc-client-application = { path = "application" }
-rdc-client-adapters = { path = "adapters" }
+rdc-client-domain = { path = "src/domain" }
+rdc-client-application = { path = "src/application" }
+rdc-client-adapters = { path = "src/adapters", default-features = false }
 tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "signal"] }
 
 [lints]

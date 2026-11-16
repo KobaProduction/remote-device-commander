@@ -1,27 +1,87 @@
 //! Runtime composition of registry, telemetry, management HTTP and authenticated devices.
 use rdc_server_adapters::{
-    device_gateway::HeartbeatGateway,
+    device_gateway::DeviceCommandGateway,
     device_transport::{
-        TransportPolicy, TransportState, serve_grpc, serve_wss, tls_config_from_pem,
+        DataChannelAdmissions, TransportPolicy, TransportState, serve_grpc, serve_wss,
+        tls_config_from_pem,
     },
+    file_gateway::DataDownloadGateway,
     http::{HttpState, ServiceCredential, router},
     live_routes::{LiveRoutes, SystemClock},
+    mcp,
     memory::MemoryStore,
     persistence::SeaRegistry,
+    proxy_gateway::ProxyGateway,
     telemetry::Telemetry,
 };
 use rdc_server_application::{
-    AccessGrantRepository, DeviceRegistry, Inventory, routing::ConnectionLifecycle,
+    AccessGrantRepository, DeviceRegistry, Inventory, control::TerminalControl,
+    data_channel::DataChannelPolicy, files::FileControl, proxy::ProxyControl,
+    routing::ConnectionLifecycle, terminals::TerminalQueries,
 };
 use rdc_server_domain::{PrincipalRef, route::ServerEpochUuid};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 type Error = Box<dyn std::error::Error>;
 
+/// Read resource/idle bounds once at server startup. Never silently accept
+/// invalid values or use mismatched fixed timeouts in separate adapters.
+fn configured_data_policy() -> Result<DataChannelPolicy, Error> {
+    fn duration_env(name: &str, default: Duration, maximum_secs: u64) -> Result<Duration, Error> {
+        match std::env::var(name) {
+            Ok(value) => {
+                let seconds = value
+                    .parse::<u64>()
+                    .map_err(|_| format!("{name} must contain seconds as a positive integer"))?;
+                if !(1..=maximum_secs).contains(&seconds) {
+                    return Err(
+                        format!("{name} must be between 1 and {maximum_secs} seconds").into(),
+                    );
+                }
+                Ok(Duration::from_secs(seconds))
+            }
+            Err(std::env::VarError::NotPresent) => Ok(default),
+            Err(error) => Err(format!("{name} is invalid: {error}").into()),
+        }
+    }
+    let mut policy = DataChannelPolicy::default();
+    policy.attach_timeout =
+        duration_env("RDC_DATA_ATTACH_TIMEOUT_SECS", policy.attach_timeout, 60)?;
+    policy.file_progress_timeout = duration_env(
+        "RDC_FILE_STALL_TIMEOUT_SECS",
+        policy.file_progress_timeout,
+        3600,
+    )?;
+    policy.proxy_warm_timeout = duration_env(
+        "RDC_PROXY_IDLE_TIMEOUT_SECS",
+        policy.proxy_warm_timeout,
+        3600,
+    )?;
+    policy.http_stream_timeout = duration_env(
+        "RDC_HTTP_STREAM_TIMEOUT_SECS",
+        policy.http_stream_timeout,
+        3600,
+    )?;
+    policy.close_grace = duration_env("RDC_DATA_CLOSE_GRACE_SECS", policy.close_grace, 60)?;
+    policy
+        .validate()
+        .map_err(|error| format!("invalid data channel policy: {error:?}").into())
+}
+
+fn configured_data_admissions() -> Result<Arc<DataChannelAdmissions>, Error> {
+    let policy = configured_data_policy()?;
+    Ok(Arc::new(
+        DataChannelAdmissions::with_policy(policy)
+            .map_err(|error| format!("invalid auxiliary channel policy: {error:?}"))?,
+    ))
+}
+
 async fn spawn_device_listeners(
     ephemeral: bool,
     lifecycle: Arc<ConnectionLifecycle>,
     routes: Arc<LiveRoutes>,
+    gateway: Arc<DeviceCommandGateway>,
+    data: Arc<DataChannelAdmissions>,
     shutdown: &CancellationToken,
     tasks: &mut tokio::task::JoinSet<Result<(), String>>,
 ) -> Result<(), Error> {
@@ -47,12 +107,8 @@ async fn spawn_device_listeners(
             .map_err(|e| format!("device TLS configuration rejected: {e:?}"))?;
         let wss_tls = tls_config_from_pem(&ca, &cert, &key, b"http/1.1")
             .map_err(|e| format!("device TLS configuration rejected: {e:?}"))?;
-        let state = TransportState::new(
-            lifecycle,
-            routes,
-            Arc::new(HeartbeatGateway),
-            TransportPolicy::default(),
-        );
+        let state =
+            TransportState::with_data(lifecycle, routes, gateway, TransportPolicy::default(), data);
         let grpc =
             tokio::net::TcpListener::bind(device_bind("RDC_DEVICE_GRPC_BIND", "127.0.0.1:9031")?)
                 .await?;
@@ -111,8 +167,42 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool, trusted_service: bool) -> 
         routes.clone(),
         clock,
     ));
-    let inventory = Arc::new(Inventory::new(registry, access, routes.clone()));
-    let (app, _) = router(HttpState::new(inventory, credential));
+    let inventory = Arc::new(Inventory::new(registry, access.clone(), routes.clone()));
+    let gateway = Arc::new(DeviceCommandGateway::new(routes.clone()));
+    let data = configured_data_admissions()?;
+    let files = Arc::new(FileControl::new(
+        inventory.clone(),
+        routes.clone(),
+        Arc::new(DataDownloadGateway::new(
+            gateway.clone(),
+            data.clone(),
+            access.clone(),
+        )),
+    ));
+    let proxy = Arc::new(ProxyControl::new(
+        inventory.clone(),
+        routes.clone(),
+        Arc::new(ProxyGateway::new(gateway.clone(), data.clone(), access)),
+    ));
+    let terminals = Arc::new(TerminalQueries::new(
+        inventory.clone(),
+        routes.clone(),
+        gateway.clone(),
+    ));
+    let control = Arc::new(TerminalControl::new(
+        inventory.clone(),
+        routes.clone(),
+        gateway.clone(),
+    ));
+    let state = HttpState::new(inventory.clone(), credential.clone())
+        .with_terminals(terminals)
+        .with_proxy(proxy.clone());
+    let (app, _) = router(state);
+    let app = if let Some(credential) = credential {
+        mcp::mount(app, inventory, control, files, proxy, Arc::new(credential))
+    } else {
+        app
+    };
     let listener = tokio::net::TcpListener::bind(bind).await?;
     eprintln!(
         "rdc-server management listening on {}; authentication required",
@@ -126,7 +216,10 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool, trusted_service: bool) -> 
             .await
             .map_err(|e| e.to_string())
     });
-    spawn_device_listeners(ephemeral, lifecycle, routes, &shutdown, &mut tasks).await?;
+    spawn_device_listeners(
+        ephemeral, lifecycle, routes, gateway, data, &shutdown, &mut tasks,
+    )
+    .await?;
     let result = tokio::select! {
         signal=tokio::signal::ctrl_c()=>signal.map_err(|e|e.to_string()),
         result=tasks.join_next()=>match result {Some(Ok(result))=>result,Some(Err(error))=>Err(error.to_string()),None=>Ok(())},

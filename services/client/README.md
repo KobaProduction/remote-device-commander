@@ -1,19 +1,30 @@
-# Device client runtime checkpoint
+# RDC Client
 
-`rdc-client --self-check` runs a short native PTY/ConPTY command and a SHA256-verified binary file roundtrip in an owned temporary directory. No server or reference-device connection is used. `--version` and `--help` remain available.
+Independent Rust Cargo workspace for the remote-device connector.
 
-The implemented connection CLI is:
+## Layout
 
-```text
-rdc-client --server https://localhost:9031 --transport grpc --device-uuid <uuid> --ca-cert <ca.pem> --client-cert <approved-device.pem> --client-key <device-key.pem> --file-root <owned-directory> [--once]
+- `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`: client-specific dependencies and toolchain.
+- `src/main.rs`, `src/device_run.rs`: binary entrypoint and runtime composition.
+- `src/domain/`: device, process and file invariants; separate Cargo library.
+- `src/application/`: use cases and typed ports; separate Cargo library.
+- `src/adapters/`: platform and transport implementations; separate Cargo library.
+- `Dockerfile`: optional isolated Linux test-device image. The normal client runs natively on Windows/Linux.
+- `../../shared/protocol/`: separately owned versioned wire messages.
+
+## Build and checks
+
+Run from this folder:
+
+```sh
+cargo fmt --all -- --check
+cargo check --workspace --all-targets --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --all-targets --locked
+cargo build --workspace --locked
+cargo check --locked -p rdc-client --no-default-features --features wss
 ```
 
-WSS uses `--transport wss --server wss://localhost:9032/device/v1/connect`. Identity files must already be operator-provisioned and approved. Both adapters require verified TLS1.3 and the same versioned Protobuf envelope. `--once` requires Welcome and a current-fence heartbeat reply within five seconds. Normal mode retains the client boot identity while reconnecting.
+Full integrated checks live in `../../scripts/verify.sh`; it shares a single root compilation cache, while a direct service build may use `services/client/target/`. Native installation still requires explicit approved mTLS identity; the device HTTP/MCP proxy is disabled unless started with `--enable-http-proxy`.
 
-The current live offer enables terminal only. Native Start/List/Read/Write/Resize/Terminate commands map through client-owned application ports; every effect checks the complete current route. Accepted launch operations record identical retransmissions, payload conflicts and indeterminate IO without automatic replay. Input uses explicit session UUIDs and ordered sequences. Native terminal output uses independent byte cursors and bounded retention.
-
-Binary upload/read adapters exist and have isolated OS tests; their live wire dispatch is still pending. Search and live HTTP proxy dispatch are pending. The proxy offer is false, and `--enable-http-proxy` currently fails with CapabilityDisabled. No remote message can enable it.
-
-The explicit `owned-server-integration` test profile runs both actual built-client `--once` paths against an already-running owned approved local server. Supply `RDC_OWNED_TLS_FIXTURE_DIR`, `RDC_OWNED_DATA_ROOT` and `RDC_OWNED_DEVICE_UUID`, then run `cargo test -p rdc-client --test owned_mtls --features owned-server-integration`. Missing inputs fail; this profile is not a substitute for fixture provisioning or the default unit suite.
-
-This is a build/runtime checkpoint. Actual approved mTLS connection evidence, both-transport terminal acceptance, process-tree cleanup, complete retention/reconciliation, protected credential provisioning, client OTLP signals and platform/embedded acceptance remain open. Windows short-process and isolated binary IO tests do not establish Linux or embedded support. Final shared CI/hook integration belongs to the designated build owner.
+The Rust client makes outbound connections to RDC Server; it does not need an inbound listener. Check `../../docs/platforms.md` and `../../docs/data-channel.md` before shipping a platform build.

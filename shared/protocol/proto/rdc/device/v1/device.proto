@@ -92,6 +92,9 @@ message Envelope {
     ResumeRequest resume_request = 19;
     ResumeResponse resume_response = 20;
     Failure failure = 21;
+    DataChannelDemand data_channel_demand = 22;
+    DataChannelState data_channel_state = 23;
+    DataChannelClose data_channel_close = 24;
   }
   reserved 6 to 9;
 }
@@ -322,6 +325,9 @@ message RequestProxy {
   Uuid proxy_session_uuid = 1; Uuid stream_uuid = 2; string method = 3;
   string relative_path = 4; repeated Header headers = 5; bytes body = 6;
   bool end_of_body = 7;
+  // A public HTTP response may outlive a bounded MCP tool call. Enable
+  // per-stream receiver credit and unbounded (backpressured) body offsets.
+  bool stream_response = 8;
 }
 message WriteProxyBody {
   Uuid proxy_session_uuid = 1; Uuid stream_uuid = 2; uint64 offset = 3;
@@ -342,6 +348,92 @@ message ProxyEvent {
 // Final operation state only. Completed carries non-Failure, including
 // running/failed resource query snapshots; other states carry matching Failure.
 // acknowledged is a void operation completion, not an acceptance receipt.
+
+
+// Auxiliary WSS is a separate outbound TLS socket bound to the live control
+// route. These tags are additive; transport/mTLS admission is NOT granted by
+// Protobuf decoding or by possession of a channel/session UUID.
+enum DataChannelPhase {
+  DATA_CHANNEL_PHASE_UNSPECIFIED = 0;
+  DATA_CHANNEL_PHASE_REQUESTED = 1;
+  DATA_CHANNEL_PHASE_CONNECTING = 2;
+  DATA_CHANNEL_PHASE_ACTIVE = 3;
+  DATA_CHANNEL_PHASE_DRAINING = 4;
+  DATA_CHANNEL_PHASE_CLOSED = 5;
+}
+message DataChannelDemand {
+  Uuid data_channel_uuid = 1;
+  bytes nonce = 2;                 // 32 unpredictable bytes, consumed once
+  uint64 expires_unix_ms = 3;     // checked against server wall clock
+  uint32 max_chunk_bytes = 4;     // downward negotiated
+  uint32 max_streams = 5;         // bounded total data streams
+  repeated Uuid transfer_uuids = 6; // device-to-server file downloads
+  repeated Uuid upload_uuids = 7;   // server-to-device file uploads
+  repeated ProxyStreamRef proxy_streams = 8; // authorized local HTTP request streams
+  uint32 file_progress_timeout_ms = 9; // server-selected; per transfer
+  uint32 proxy_idle_timeout_ms = 10; // channel warm retention after last HTTP stream
+  uint32 http_stream_timeout_ms = 11; // per HTTP/SSE stream progress
+  uint32 close_grace_timeout_ms = 12; // ACK drain after final file
+
+}
+message DataChannelState {
+  Uuid data_channel_uuid = 1;
+  DataChannelPhase phase = 2;
+}
+message DataChannelClose { Uuid data_channel_uuid = 1; }
+message DataChannelHello { bytes nonce = 1; }
+message DataChannelWelcome {
+  uint32 max_chunk_bytes = 1;
+  uint32 max_streams = 2;
+}
+message ProxyStreamRef {
+  Uuid proxy_session_uuid = 1;
+  Uuid stream_uuid = 2;
+}
+message DataStreamRef {
+  oneof owner {
+    Uuid transfer_uuid = 1;
+    ProxyStreamRef proxy = 2;
+  }
+}
+message DataStreamCredit {
+  DataStreamRef stream = 1;
+  uint32 bytes_available = 2;
+}
+message DataStreamEnd { DataStreamRef stream = 1; }
+message DataStreamCancel {
+  DataStreamRef stream = 1;
+  ErrorCode reason = 2;           // CANCELLED or DEADLINE_EXCEEDED
+}
+message TransferAck {
+  Uuid transfer_uuid = 1;
+  uint64 acknowledged_offset = 2;
+}
+
+// One binary WSS frame per bounded Protobuf DataEnvelope. The first inbound
+// frame MUST be Hello; no data is accepted until a mTLS+nonce+fence-verified
+// Welcome. Transfer/proxy data, credit and stream endings are checked against
+// the owning admission record before any side effect.
+message DataEnvelope {
+  ProtocolVersion version = 1;
+  Uuid data_channel_uuid = 2;
+  RouteFence control_fence = 3;
+  Uuid message_uuid = 4;
+  oneof payload {
+    DataChannelHello hello = 10;
+    DataChannelWelcome welcome = 11;
+    TransferChunk file_chunk = 20;
+    TransferAck file_ack = 21;
+    RequestProxy http_request = 30;
+    WriteProxyBody http_request_body = 31;
+    ProxyEvent http_response = 32;
+    DataStreamCredit credit = 40;
+    DataStreamEnd end = 41;
+    DataStreamCancel cancel = 42;
+    Failure failure = 43;
+  }
+}
+
 message CommandResult {
   OperationState state = 1;
   oneof result {

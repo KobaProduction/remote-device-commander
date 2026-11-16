@@ -16,7 +16,7 @@ The [Rust stack decision](stack.md) evaluates libraries independently of these p
 
 ## Primary compatibility references
 
-The complete observed tool inventory, reference profile separation, pinned-source provenance and missing schema/result evidence are owned by [MCP compatibility](mcp-compatibility.md) and the [reference registry](../contracts/mcp/reference/registry.json). Public local source, observed remote signatures and proprietary hosted behavior are different evidence profiles; none alone establishes drop-in runtime parity.
+The complete observed tool inventory, reference profile separation, pinned-source provenance and missing schema/result evidence are owned by [MCP compatibility](mcp-compatibility.md) and the [reference registry](reference/mcp/registry.json). Public local source, observed remote signatures and proprietary hosted behavior are different evidence profiles; none alone establishes drop-in runtime parity.
 
 ### DesktopCommanderMCP
 

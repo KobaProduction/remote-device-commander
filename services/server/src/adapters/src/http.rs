@@ -1,0 +1,839 @@
+//! Management HTTP handlers and their single-source `OpenAPI` contract.
+use axum::{
+    Json, Router,
+    body::{Body, Bytes},
+    extract::{
+        DefaultBodyLimit, OriginalUri, Path, Query, State,
+        rejection::{PathRejection, QueryRejection},
+    },
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
+    response::{IntoResponse, Response},
+    routing::any,
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::{DateTime, SecondsFormat, Utc};
+use futures_util::StreamExt as _;
+use rdc_server_application::{
+    DeviceView, Inventory, InventoryPage, OperatingSystem, UseCaseError,
+    proxy::{GatewayRequestInput, ProxyControl, ProxyError},
+    terminals::{TerminalError, TerminalQueries, TerminalSession, TerminalState},
+};
+use rdc_server_domain::{DeviceUuid, EnrollmentStatus, PrincipalRef};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, sync::Arc};
+use subtle::ConstantTimeEq;
+use utoipa::{
+    IntoParams, ToSchema,
+    openapi::{
+        OpenApi,
+        security::{HttpAuthScheme, HttpBuilder, SecurityScheme},
+    },
+};
+use utoipa_axum::{router::OpenApiRouter, routes};
+use uuid::Uuid;
+
+/// Explicit service authentication; no forwarded identity headers are trusted.
+#[derive(Clone)]
+pub struct ServiceCredential {
+    token: Vec<u8>,
+    principal: PrincipalRef,
+}
+impl ServiceCredential {
+    /// Creates a service credential from separately supplied secret configuration.
+    ///
+    /// # Errors
+    /// Rejects a secret shorter than 32 bytes or containing whitespace.
+    pub fn new(token: String, principal: PrincipalRef) -> Result<Self, &'static str> {
+        if token.len() < 32 || token.bytes().any(|byte| byte.is_ascii_whitespace()) {
+            return Err("service credential must contain at least 32 non-whitespace bytes");
+        }
+        Ok(Self {
+            token: token.into_bytes(),
+            principal,
+        })
+    }
+    /// Match an actual bearer token before any request may exercise a service grant.
+    pub(crate) fn principal(&self) -> PrincipalRef {
+        self.principal.clone()
+    }
+    pub(crate) fn verify(&self, headers: &HeaderMap) -> Option<PrincipalRef> {
+        let value = headers
+            .get(axum::http::header::AUTHORIZATION)?
+            .to_str()
+            .ok()?
+            .strip_prefix("Bearer ")?;
+        if self.token.as_slice().ct_eq(value.as_bytes()).into() {
+            Some(self.principal.clone())
+        } else {
+            None
+        }
+    }
+}
+
+/// Immutable HTTP dependencies; absent credentials deny every inventory call.
+#[derive(Clone)]
+pub struct HttpState {
+    inventory: Arc<Inventory>,
+    credential: Option<Arc<ServiceCredential>>,
+    terminals: Option<Arc<TerminalQueries>>,
+    proxy: Option<Arc<ProxyControl>>,
+}
+impl HttpState {
+    /// Composes a real inventory application and optional explicit service identity.
+    #[must_use]
+    pub fn new(inventory: Arc<Inventory>, credential: Option<ServiceCredential>) -> Self {
+        Self {
+            inventory,
+            credential: credential.map(Arc::new),
+            terminals: None,
+            proxy: None,
+        }
+    }
+    /// Adds an authorized terminal query service; the caller identity is still verified per request.
+    #[must_use]
+    pub fn with_terminals(mut self, terminals: Arc<TerminalQueries>) -> Self {
+        self.terminals = Some(terminals);
+        self
+    }
+
+    /// Reuse the same caller authenticator for external device-loopback requests.
+    #[must_use]
+    pub fn with_proxy(mut self, proxy: Arc<ProxyControl>) -> Self {
+        self.proxy = Some(proxy);
+        self
+    }
+    fn principal(&self, headers: &HeaderMap) -> Result<PrincipalRef, ApiError> {
+        self.credential
+            .as_ref()
+            .and_then(|c| c.verify(headers))
+            .ok_or_else(ApiError::unauthenticated)
+    }
+}
+
+/// OS descriptor.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OsDto {
+    /// Windows.
+    Windows,
+    /// Linux.
+    Linux,
+    /// Unknown.
+    Unknown,
+}
+/// Device enrollment approval state.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EnrollmentDto {
+    /// Awaiting approval.
+    Pending,
+    /// Approved.
+    Approved,
+    /// Rejected.
+    Rejected,
+    /// Revoked.
+    Revoked,
+}
+/// Current connectivity, separate from registry approval.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectivityDto {
+    /// A current route exists.
+    Online,
+    /// No current execution route.
+    Offline,
+}
+/// Descriptive platform metadata.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PlatformDto {
+    /// Operating system family.
+    pub os: OsDto,
+    /// Architecture description.
+    pub architecture: String,
+}
+/// Effective negotiated capabilities; offline devices have all false.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CapabilitiesDto {
+    /// Terminal availability.
+    pub terminal: bool,
+    /// File availability.
+    pub files: bool,
+    /// Startup-opted-in loopback proxy availability.
+    pub http_proxy: bool,
+}
+/// Credential-free inventory transport representation.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DeviceSummary {
+    /// Stable enrolled identity.
+    pub device_uuid: Uuid,
+    /// Descriptive label.
+    pub label: String,
+    /// Descriptive platform.
+    pub platform: PlatformDto,
+    /// Approval status.
+    pub enrollment_status: EnrollmentDto,
+    /// Current execution availability.
+    pub connectivity: ConnectivityDto,
+    /// UTC RFC3339 observation, present even when null.
+    #[schema(required = true, format = DateTime)]
+    pub last_seen_at: Option<String>,
+    /// Effective capability availability.
+    pub capabilities: CapabilitiesDto,
+    /// Lossless decimal u64, present even when null.
+    #[schema(required = true, pattern = "^[0-9]+$")]
+    pub connection_generation: Option<String>,
+}
+impl TryFrom<DeviceView> for DeviceSummary {
+    type Error = ApiError;
+    fn try_from(view: DeviceView) -> Result<Self, Self::Error> {
+        let last_seen_at = view
+            .connection
+            .last_seen_unix_ms
+            .map(|ms| {
+                i64::try_from(ms)
+                    .ok()
+                    .and_then(DateTime::<Utc>::from_timestamp_millis)
+                    .map(|date| date.to_rfc3339_opts(SecondsFormat::Millis, true))
+                    .ok_or_else(ApiError::unavailable)
+            })
+            .transpose()?;
+        Ok(Self {
+            device_uuid: view.device_uuid.value(),
+            label: view.label,
+            platform: PlatformDto {
+                os: match view.os {
+                    OperatingSystem::Windows => OsDto::Windows,
+                    OperatingSystem::Linux => OsDto::Linux,
+                    OperatingSystem::Unknown => OsDto::Unknown,
+                },
+                architecture: view.architecture,
+            },
+            enrollment_status: match view.enrollment_status {
+                EnrollmentStatus::Pending => EnrollmentDto::Pending,
+                EnrollmentStatus::Approved => EnrollmentDto::Approved,
+                EnrollmentStatus::Rejected => EnrollmentDto::Rejected,
+                EnrollmentStatus::Revoked => EnrollmentDto::Revoked,
+            },
+            connectivity: if view.connection.online {
+                ConnectivityDto::Online
+            } else {
+                ConnectivityDto::Offline
+            },
+            last_seen_at,
+            connection_generation: view.connection.generation.map(|g| g.to_string()),
+            capabilities: CapabilitiesDto {
+                terminal: view.connection.capabilities.terminal,
+                files: view.connection.capabilities.files,
+                http_proxy: view.connection.capabilities.http_proxy,
+            },
+        })
+    }
+}
+/// Bounded authorized inventory page.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DeviceList {
+    /// Accessible records.
+    pub items: Vec<DeviceSummary>,
+    /// Opaque continuation, always present.
+    #[schema(required = true)]
+    pub next_cursor: Option<String>,
+}
+/// Stable error code; messages carry no programmatic semantics.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+    /// Invalid query/UUID.
+    InvalidArgument,
+    /// Missing or invalid authentication.
+    Unauthenticated,
+    /// Missing or inaccessible resource.
+    NotFound,
+    /// Infrastructure unavailable.
+    DeviceUnavailable,
+    /// The live device did not negotiate terminal access.
+    CapabilityDisabled,
+    /// A dispatched request may have reached the device without a final result.
+    OutcomeIndeterminate,
+}
+/// Safe retry guidance.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RetryDto {
+    /// Do not repeat.
+    Never,
+    /// A read may be retried.
+    SafeRead,
+}
+/// Bounded machine-readable boundary details.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ErrorDetails {
+    /// Invalid boundary parameter.
+    InvalidParameter {
+        /// Stable parameter name, never caller input.
+        parameter: String,
+    },
+}
+/// Uniform non-secret API failure.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ErrorEnvelope {
+    /// Stable category.
+    pub code: ErrorCode,
+    /// Display-only text.
+    pub message: String,
+    /// Server-generated request correlation.
+    pub request_id: Uuid,
+    /// Retry disposition.
+    pub retry: RetryDto,
+    /// Bounded typed details, present even when null.
+    #[schema(required = true)]
+    pub details: Option<ErrorDetails>,
+}
+/// HTTP-adapter error with stable serialization.
+#[derive(Debug)]
+pub struct ApiError(StatusCode, ErrorEnvelope);
+impl ApiError {
+    fn new(status: StatusCode, code: ErrorCode, message: &str, retry: RetryDto) -> Self {
+        Self(
+            status,
+            ErrorEnvelope {
+                code,
+                message: message.into(),
+                request_id: Uuid::new_v4(),
+                retry,
+                details: None,
+            },
+        )
+    }
+    fn invalid() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidArgument,
+            "Invalid request parameters",
+            RetryDto::Never,
+        )
+    }
+    fn unauthenticated() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::Unauthenticated,
+            "Authentication required",
+            RetryDto::Never,
+        )
+    }
+    fn unavailable() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::DeviceUnavailable,
+            "Service temporarily unavailable",
+            RetryDto::SafeRead,
+        )
+    }
+}
+impl From<UseCaseError> for ApiError {
+    fn from(error: UseCaseError) -> Self {
+        match error {
+            UseCaseError::InvalidInput => Self::invalid(),
+            UseCaseError::NotFound => Self::new(
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                "Resource not found",
+                RetryDto::Never,
+            ),
+            UseCaseError::Unavailable => Self::unavailable(),
+        }
+    }
+}
+impl From<TerminalError> for ApiError {
+    fn from(error: TerminalError) -> Self {
+        match error {
+            TerminalError::InvalidInput => Self::invalid(),
+            TerminalError::NotFound => Self::new(
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                "Resource not found",
+                RetryDto::Never,
+            ),
+            TerminalError::CapabilityDisabled => Self::new(
+                StatusCode::CONFLICT,
+                ErrorCode::CapabilityDisabled,
+                "Terminal capability unavailable",
+                RetryDto::Never,
+            ),
+            TerminalError::OutcomeIndeterminate => Self::new(
+                StatusCode::CONFLICT,
+                ErrorCode::OutcomeIndeterminate,
+                "Device result cannot be established",
+                RetryDto::Never,
+            ),
+            TerminalError::DeviceUnavailable | TerminalError::Unavailable => Self::unavailable(),
+        }
+    }
+}
+/// Gateway shares HTTP management authentication and masked device errors.
+impl From<ProxyError> for ApiError {
+    fn from(error: ProxyError) -> Self {
+        match error {
+            ProxyError::InvalidInput => Self::invalid(),
+            ProxyError::NotFound => Self::new(
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                "Resource not found",
+                RetryDto::Never,
+            ),
+            ProxyError::CapabilityDisabled => Self::new(
+                StatusCode::CONFLICT,
+                ErrorCode::CapabilityDisabled,
+                "Device proxy capability unavailable",
+                RetryDto::Never,
+            ),
+            ProxyError::ResourceExhausted => Self::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                ErrorCode::DeviceUnavailable,
+                "Proxy request capacity reached",
+                RetryDto::Never,
+            ),
+            ProxyError::OutcomeIndeterminate => Self::new(
+                StatusCode::CONFLICT,
+                ErrorCode::OutcomeIndeterminate,
+                "Remote HTTP request outcome is indeterminate",
+                RetryDto::Never,
+            ),
+            ProxyError::DeviceUnavailable | ProxyError::Unavailable => Self::unavailable(),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let mut response = (self.0, Json(self.1)).into_response();
+        if response.status() == StatusCode::UNAUTHORIZED {
+            response.headers_mut().insert(
+                axum::http::header::WWW_AUTHENTICATE,
+                axum::http::HeaderValue::from_static("Bearer"),
+            );
+        }
+        response
+    }
+}
+/// Validated inventory query transport shape.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+pub struct ListQuery {
+    /// Requested page size, default 50.
+    #[param(minimum = 1, maximum = 100, default = 50)]
+    pub limit: Option<u16>,
+    /// Opaque cursor from a previous response.
+    pub cursor: Option<String>,
+}
+fn decode_cursor(cursor: Option<String>) -> Result<Option<DeviceUuid>, ApiError> {
+    cursor
+        .map(|cursor| {
+            if cursor.len() > 64 {
+                return Err(ApiError::invalid());
+            }
+            let bytes = URL_SAFE_NO_PAD
+                .decode(cursor)
+                .map_err(|_| ApiError::invalid())?;
+            let uuid = Uuid::from_slice(&bytes).map_err(|_| ApiError::invalid())?;
+            DeviceUuid::new(uuid).map_err(|_| ApiError::invalid())
+        })
+        .transpose()
+}
+
+/// Public terminal lifecycle vocabulary.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalDtoState {
+    /// Process is running.
+    Running,
+    /// Process exited.
+    Exited,
+    /// Process was terminated.
+    Terminated,
+}
+/// Authenticated, lossless representation of a remote terminal.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TerminalSessionDto {
+    /// Device-owned terminal session, never a substituted PID.
+    pub terminal_session_uuid: Uuid,
+    /// Decimal string to preserve full u64 precision in JavaScript.
+    #[schema(pattern = "^[0-9]+$")]
+    pub os_pid: String,
+    /// Terminal lifecycle state.
+    pub state: TerminalDtoState,
+    /// Earliest retained output byte, encoded losslessly.
+    #[schema(pattern = "^[0-9]+$")]
+    pub retained_base: String,
+    /// Exclusive end of output, encoded losslessly.
+    #[schema(pattern = "^[0-9]+$")]
+    pub output_end: String,
+    /// Present and nullable; no exit code while running.
+    #[schema(required = true)]
+    pub exit_code: Option<i32>,
+}
+impl From<TerminalSession> for TerminalSessionDto {
+    fn from(session: TerminalSession) -> Self {
+        Self {
+            terminal_session_uuid: session.terminal_session_uuid.value(),
+            os_pid: session.os_pid.to_string(),
+            state: match session.state {
+                TerminalState::Running => TerminalDtoState::Running,
+                TerminalState::Exited => TerminalDtoState::Exited,
+                TerminalState::Terminated => TerminalDtoState::Terminated,
+            },
+            retained_base: session.retained_base.to_string(),
+            output_end: session.output_end.to_string(),
+            exit_code: session.exit_code,
+        }
+    }
+}
+/// Current authorized remote terminal inventory.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TerminalSessionsDto {
+    /// All currently reported sessions, bounded by negotiated device capacity.
+    pub items: Vec<TerminalSessionDto>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/devices/{device_uuid}/terminals",
+    operation_id = "listTerminals",
+    params(("device_uuid" = Uuid, Path, description = "Granted device UUID")),
+    responses(
+        (status = 200, body = TerminalSessionsDto),
+        (status = 400, body = ErrorEnvelope),
+        (status = 401, body = ErrorEnvelope),
+        (status = 404, body = ErrorEnvelope),
+        (status = 409, body = ErrorEnvelope),
+        (status = 503, body = ErrorEnvelope)
+    ),
+    security(("serviceBearer" = []))
+)]
+async fn list_terminals(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<Json<TerminalSessionsDto>, ApiError> {
+    let caller = state.principal(&headers)?;
+    let Path(raw) = path.map_err(|_| ApiError::invalid())?;
+    let device = raw
+        .parse::<Uuid>()
+        .ok()
+        .and_then(|uuid| DeviceUuid::new(uuid).ok())
+        .ok_or_else(ApiError::invalid)?;
+    let terminal_query = state.terminals.as_ref().ok_or_else(ApiError::unavailable)?;
+    let items = terminal_query
+        .list(&caller, device)
+        .await?
+        .into_iter()
+        .map(TerminalSessionDto::from)
+        .collect();
+    Ok(Json(TerminalSessionsDto { items }))
+}
+
+#[utoipa::path(get, path = "/api/v1/devices", operation_id = "listDevices", params(ListQuery),
+    responses((status = 200, body = DeviceList), (status = 400, body = ErrorEnvelope), (status = 401, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
+    security(("serviceBearer" = [])))]
+async fn list_devices(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    query: Result<Query<ListQuery>, QueryRejection>,
+) -> Result<Json<DeviceList>, ApiError> {
+    let principal = state.principal(&headers)?;
+    let Query(query) = query.map_err(|_| ApiError::invalid())?;
+    let page = InventoryPage::new(query.limit.unwrap_or(50), decode_cursor(query.cursor)?)?;
+    let result = state.inventory.list(&principal, page).await?;
+    Ok(Json(DeviceList {
+        items: result
+            .items
+            .into_iter()
+            .map(DeviceSummary::try_from)
+            .collect::<Result<Vec<_>, _>>()?,
+        next_cursor: result
+            .next_after
+            .map(|d| URL_SAFE_NO_PAD.encode(d.value().as_bytes())),
+    }))
+}
+
+#[utoipa::path(get, path = "/api/v1/devices/{device_uuid}", operation_id = "getDevice",
+    params(("device_uuid" = Uuid, Path, description = "Stable device UUID")),
+    responses((status = 200, body = DeviceSummary), (status = 400, body = ErrorEnvelope), (status = 401, body = ErrorEnvelope), (status = 404, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
+    security(("serviceBearer" = [])))]
+async fn get_device(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<Json<DeviceSummary>, ApiError> {
+    let principal = state.principal(&headers)?;
+    let Path(device_uuid) = path.map_err(|_| ApiError::invalid())?;
+    let device_uuid = device_uuid
+        .parse::<Uuid>()
+        .ok()
+        .and_then(|id| DeviceUuid::new(id).ok())
+        .ok_or_else(ApiError::invalid)?;
+    Ok(Json(DeviceSummary::try_from(
+        state.inventory.get(&principal, device_uuid).await?,
+    )?))
+}
+
+/// A credential for the target service is supplied explicitly; the Bearer
+/// that authenticated the RDC caller can never be silently reused.
+fn valid_target_authorization(value: &str) -> bool {
+    if value.len() > 4_096 {
+        return false;
+    }
+    if let Some(encoded) = value.strip_prefix("Basic ") {
+        return !encoded.is_empty()
+            && base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .is_ok_and(|decoded| decoded.contains(&b':'));
+    }
+    if let Some(token) = value.strip_prefix("Bearer ") {
+        return !token.is_empty()
+            && token
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/=".contains(&byte));
+    }
+    false
+}
+
+fn allowed_target_header(name: &str) -> bool {
+    name.starts_with("x-")
+        && !name.starts_with("x-rdc-")
+        && !name.starts_with("x-forwarded-")
+        && !matches!(name, "x-real-ip" | "x-original-url" | "x-rewrite-url")
+}
+
+/// RDC caller authentication and target-service authentication are separate.
+/// Only explicitly nominated upstream Basic/Bearer credentials or safe custom
+/// target headers may cross the device data channel.
+fn gateway_request_headers(headers: &HeaderMap) -> Result<Vec<(String, String)>, ApiError> {
+    let rdc_authorization = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok());
+    let mut outgoing = Vec::new();
+    let mut target_authorization = false;
+    for (name, value) in headers {
+        let field = name.as_str();
+        let value = value.to_str().map_err(|_| ApiError::invalid())?;
+        if field == "x-rdc-upstream-authorization" {
+            if target_authorization
+                || !valid_target_authorization(value)
+                || rdc_authorization == Some(value)
+            {
+                return Err(ApiError::invalid());
+            }
+            target_authorization = true;
+            outgoing.push(("authorization".to_owned(), value.to_owned()));
+        } else if let Some(target) = field.strip_prefix("x-rdc-upstream-header-") {
+            if value.len() > 4_096 || !allowed_target_header(target) {
+                return Err(ApiError::invalid());
+            }
+            outgoing.push((target.to_owned(), value.to_owned()));
+        } else if matches!(
+            field,
+            "accept"
+                | "accept-language"
+                | "content-type"
+                | "mcp-session-id"
+                | "mcp-protocol-version"
+                | "mcp-method"
+                | "mcp-name"
+                | "last-event-id"
+                | "cache-control"
+                | "if-match"
+                | "if-none-match"
+                | "if-modified-since"
+                | "if-unmodified-since"
+                | "idempotency-key"
+        ) {
+            if value.len() > 4_096 {
+                return Err(ApiError::invalid());
+            }
+            outgoing.push((field.to_owned(), value.to_owned()));
+        }
+    }
+    Ok(outgoing)
+}
+
+/// Reflect an explicitly bounded allowlist of response headers; never allow
+/// a device service to set RDC cookies, redirect an MCP caller, or inject
+/// hop-by-hop HTTP framing. Device data always stays out of shared caches.
+fn gateway_response_headers(headers: Vec<(String, String)>, response: &mut Response) {
+    for (name, value) in headers {
+        if !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "content-type"
+                | "content-encoding"
+                | "mcp-session-id"
+                | "etag"
+                | "last-event-id"
+                | "retry-after"
+                | "vary"
+        ) {
+            continue;
+        }
+        if let (Ok(name), Ok(value)) = (HeaderName::try_from(name), HeaderValue::try_from(value)) {
+            response.headers_mut().insert(name, value);
+        }
+    }
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+}
+
+/// Resolve only the declared MCP or generic HTTP endpoint family.
+/// No fallback address forms are registered or accepted.
+fn gateway_target_path(
+    device_uuid: &str,
+    port: &str,
+    uri: &axum::http::Uri,
+) -> Result<String, ApiError> {
+    let prefix = format!("/devices/{device_uuid}/{port}");
+    let raw = uri.path();
+    let mapped = if raw == format!("{prefix}/mcp") {
+        "/mcp"
+    } else if raw == format!("{prefix}/http") {
+        "/"
+    } else if let Some(tail) = raw.strip_prefix(&format!("{prefix}/http/")) {
+        if tail.is_empty() || tail.starts_with('/') {
+            return Err(ApiError::invalid());
+        }
+        return gateway_with_query(&format!("/{tail}"), uri);
+    } else {
+        return Err(ApiError::invalid());
+    };
+    gateway_with_query(mapped, uri)
+}
+
+fn gateway_with_query(path: &str, uri: &axum::http::Uri) -> Result<String, ApiError> {
+    let mut result = path.to_owned();
+    if let Some(query) = uri.query() {
+        result.push('?');
+        result.push_str(query);
+    }
+    if result.len() > 4096 {
+        return Err(ApiError::invalid());
+    }
+    Ok(result)
+}
+
+/// One HTTP request into the same authorized device port used by RDC's MCP
+/// proxy use case. Endpoint routing is not a second authentication system.
+async fn gateway_http(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    path: Result<Path<HashMap<String, String>>, PathRejection>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let principal = state.principal(&headers)?;
+    let Path(mut parameters) = path.map_err(|_| ApiError::invalid())?;
+    let device_uuid = parameters
+        .remove("device_uuid")
+        .ok_or_else(ApiError::invalid)?;
+    let raw_port = parameters.remove("port").ok_or_else(ApiError::invalid)?;
+    let device = device_uuid
+        .parse::<Uuid>()
+        .ok()
+        .and_then(|uuid| DeviceUuid::new(uuid).ok())
+        .ok_or_else(ApiError::invalid)?;
+    let port = raw_port
+        .parse::<u16>()
+        .ok()
+        .filter(|port| *port > 0)
+        .ok_or_else(ApiError::invalid)?;
+    if !matches!(
+        method,
+        Method::GET
+            | Method::HEAD
+            | Method::POST
+            | Method::PUT
+            | Method::PATCH
+            | Method::DELETE
+            | Method::OPTIONS
+    ) {
+        return Err(ApiError::invalid());
+    }
+    let path = gateway_target_path(&device_uuid, &raw_port, &uri)?;
+    let proxy = state.proxy.as_ref().ok_or_else(ApiError::unavailable)?;
+    let result = proxy
+        .gateway_stream(
+            &principal,
+            device,
+            GatewayRequestInput {
+                port,
+                method: method.as_str().to_owned(),
+                path,
+                headers: gateway_request_headers(&headers)?,
+                body: body.to_vec(),
+            },
+        )
+        .await?;
+    let status = StatusCode::from_u16(result.status).map_err(|_| ApiError::unavailable())?;
+    let stream = futures_util::stream::unfold(result.body, |mut body| async move {
+        body.next().await.map(|chunk| (chunk, body))
+    })
+    .map(|chunk| {
+        chunk
+            .map(axum::body::Bytes::from)
+            .map_err(std::io::Error::other)
+    });
+    let mut response = (status, Body::from_stream(stream)).into_response();
+    gateway_response_headers(result.headers, &mut response);
+    Ok(response)
+}
+
+/// Builds actual handlers and derives `OpenAPI` from the same registrations.
+#[must_use = "use the registered router and derived schema"]
+pub fn router(state: HttpState) -> (Router, OpenApi) {
+    let (router, mut api) = OpenApiRouter::<HttpState>::new()
+        .routes(routes!(list_devices))
+        .routes(routes!(get_device))
+        .routes(routes!(list_terminals))
+        .split_for_parts();
+    api.info = utoipa::openapi::Info::new(
+        "Remote Device Commander management API",
+        env!("CARGO_PKG_VERSION"),
+    );
+    api.components
+        .get_or_insert_with(Default::default)
+        .add_security_scheme(
+            "serviceBearer",
+            SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
+        );
+    (
+        router
+            .route(
+                "/devices/{device_uuid}/{port}/mcp",
+                any(gateway_http).layer(DefaultBodyLimit::max(65_536)),
+            )
+            .route(
+                "/devices/{device_uuid}/{port}/http",
+                any(gateway_http).layer(DefaultBodyLimit::max(65_536)),
+            )
+            .route(
+                "/devices/{device_uuid}/{port}/http/{*path}",
+                any(gateway_http).layer(DefaultBodyLimit::max(65_536)),
+            )
+            .with_state(state),
+        api,
+    )
+}
+
+/// Deterministic `OpenAPI` 3.1 export requiring no running external dependencies.
+///
+/// # Errors
+/// Returns serialization errors.
+pub fn export_openapi() -> Result<String, serde_json::Error> {
+    let store = Arc::new(crate::memory::MemoryStore::default());
+    let inventory = Arc::new(Inventory::new(store.clone(), store.clone(), store));
+    let (_, api) = router(HttpState::new(inventory, None));
+    let mut json = serde_json::to_string_pretty(&api)?;
+    json.push('\n');
+    Ok(json)
+}

@@ -113,7 +113,18 @@ fn failure(code: &str, detail: impl fmt::Display) -> CheckError {
 fn role_path_matches(root: &str, package: &Package, role: &Role) -> bool {
     let root = root.replace('\\', "/");
     let manifest = package.manifest_path.replace('\\', "/");
-    let prefix = format!("{}/", root.trim_end_matches('/'));
+    // Cargo workspaces are now service-owned. Resolve each service workspace
+    // against the common repository boundary before applying the role policy.
+    let repository_root = [
+        "/services/client",
+        "/services/server",
+        "/shared/protocol/wire",
+        "/tools/architecture-check",
+    ]
+    .iter()
+    .find_map(|suffix| root.strip_suffix(suffix))
+    .unwrap_or(&root);
+    let prefix = format!("{}/", repository_root.trim_end_matches('/'));
     let Some(relative) = manifest.strip_prefix(&prefix) else {
         return false;
     };
@@ -145,7 +156,7 @@ fn service_layer_path(path: &str, service: Service, layer: Layer) -> bool {
     };
     let base = format!("services/{service_name}");
     (layer == Layer::Runtime && path == format!("{base}/Cargo.toml"))
-        || path.starts_with(&format!("{base}/{layer_name}/"))
+        || path.starts_with(&format!("{base}/src/{layer_name}/"))
 }
 
 fn classify(root: &str, package: &Package) -> Result<Role, CheckError> {

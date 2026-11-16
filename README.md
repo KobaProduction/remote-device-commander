@@ -2,20 +2,20 @@
 
 Remote terminal, file transfer and device-local HTTP proxy for AI agents across Windows, Linux, and embedded Linux devices.
 
-**Status: architecture and build foundation.** The workspace builds two bootstrap executables; remote connections, MCP tools, enrollment, terminal execution, file transfer and HTTP reverse proxy are not implemented yet. This is not a deployable remote-control service.
+**Status: partial functional runtime, not a deployable complete product.** Isolated tests verify authenticated gRPC terminal execution, mTLS control/data WSS, binary upload/download, bounded multiplexing of file and loopback HTTP streams, late transfer admission and addressable cancellation. These fixtures do **not** establish a complete real-device Windows/Linux deployment. The server now has an authorized device-loopback HTTP Gateway with per-stream credit-backed streaming responses tested through isolated HTTP and data-channel fixtures. An official `rmcp` SDK client using MCP 2026-07-28 has now completed a full **local Linux binary** route through the authenticated Gateway, a separately enrolled RDC Client, and both mTLS control/data WSS connections to a local MCP server. Reproducible SQLite/P-256 and SSE tests use generated credentials and random loopback ports; see [live E2E test](scripts/test-live-wss-e2e.py). Physical remote devices, external OAuth/OIDC, HTTPS ingress, browser integration and release/security acceptance remain open.
 
 The intended Rust device client will open an outbound connection to a self-hosted Rust server. The server will expose MCP tools to authorized consumers. It works independently; Briareus can integrate it as an external MCP service.
 
-**Frontend decision:** the operator web application will use Vue 3, strict TypeScript, Feature-Sliced Design, shadcn-vue and Pinia with selective persistence. Its typed HTTP client will be generated from the server's OpenAPI contract. See [frontend architecture](docs/frontend.md) and [HTTP API ownership](docs/http-api.md). No frontend package or HTTP API exists in this bootstrap yet.
+**Frontend:** the operator web application uses Vue 3, strict TypeScript, Feature-Sliced Design, shadcn-vue and Pinia with selective persistence. Its typed HTTP client is generated from the server's OpenAPI contract. The current UI is an initial device-inventory implementation, **not** completed authenticated browser management. See [frontend architecture](docs/frontend.md) and [HTTP API ownership](docs/http-api.md).
 
 **Implementation decision:** build our own Rust implementation, using Remote Desktop Commander as the reference for familiar MCP tools and behavior. Prefer Rust for the client, server, protocol, CLI, and adapters; reuse suitable libraries behind explicit interfaces. The [reference projects and research notes](docs/references.md) explain what to study and where the alternatives differ from our requirements.
 
 ## First release scope
 
 - Multiple interactive terminal sessions on Windows and Linux, addressed by explicit `terminal_session_uuid` (no implicit default): launch, input, output, list, terminate and reconcile after reconnect.
-- File upload/download identified by `transfer_uuid`, in bounded resumable chunks; base64 at the MCP boundary and binary bytes on the device connection.
-- Device-local HTTP/MCP reverse proxy over the existing outbound connection, **disabled by default**. Proposed `rdc-client --enable-http-proxy` opt-in flag at device startup (not implemented yet); when enabled, `proxy_session_uuid` identifies an active proxy route.
-- Two interchangeable device transports: bidirectional gRPC and WSS with Protobuf, sharing one application protocol.
+- File upload/download identified by `transfer_uuid`, in bounded resumable chunks; server-managed data pumping over lazy binary auxiliary WSS, with Base64 only as an MCP JSON compatibility fallback. See [on-demand auxiliary channel](docs/data-channel.md).
+- Device-local HTTP/MCP reverse proxy over lazy auxiliary WSS, **disabled by default**. `rdc-client --enable-http-proxy` is supported for WSS clients built with the HTTP proxy feature; when enabled, `proxy_session_uuid` identifies a device-local route. A bounded trusted-service-authenticated Gateway accepts MCP on `/devices/{device_uuid}/{port}/mcp` and ordinary HTTP on `/devices/{device_uuid}/{port}/http/{path...}`. Callers can explicitly provide independent Basic/Bearer credentials for a local target; persistent secret profiles, third-party OAuth login and full MCP host interoperability remain unfinished. SSE response streaming has bounded byte credit and stream-scoped cancellation; two simultaneous HTTP streams have been verified over a real local Data WSS, but physically remote device acceptance remains open.
+- Primary **two-WSS** device transport: one persistent control channel and one lazy multiplexed data channel, both using Protobuf and mTLS. Existing gRPC remains a deferred optional compatibility adapter, not required by the minimal client.
 - Device enrollment, approval, normal per-device access, optional shared `AccessSession` as a management context (not a new role/permission layer), and revocation; `DeviceGroup` excluded from MVP.
 - Generic external OpenID Connect/OAuth integration and an explicit trusted-service integration mode.
 - Required OpenTelemetry traces, metrics, and logs with configurable OTLP export and cross-process correlation.
@@ -25,17 +25,22 @@ Later desktop builds may add screenshots, input, and clipboard. These capabiliti
 ## Repository
 
 ```text
-services/client/    Rust device executable; separate build and dependencies
-services/server/    Rust MCP/control server executable
-docs/              Architecture, contracts, security, targets, and development
+services/client/    Independent Rust device workspace; source layers in src/
+services/server/    Independent Rust control/MCP workspace; source layers in src/
+services/frontend/  Vue operator service with Bun, Nginx and its own lockfile
+shared/protocol/    Versioned Protobuf protocol shared by server and client
+deploy/             Generic and Coolify Docker Compose orchestration only
+tools/              Cross-service build policy checker
+docs/               Product architecture, contracts, security and development
 ```
 
-Each service will separate domain, application, adapters, and runtime into crates as those implementations arrive. The current entry points contain no business logic. No empty adapter trees or speculative shared utility packages are included.
+Client and server use separate domain/application/adapters/runtime ownership. The executable entry points compose implemented adapters and use cases; check current source and tests for supported behavior rather than inferring it from this overview.
 
 ## Documentation
 
 - [Conceptual entities and colored ER diagrams (design proposal)](docs/system-model.md)
 - [HTTP reverse proxy to local services / MCP (design proposal)](docs/http-proxy.md)
+- [Lazy auxiliary WSS, file/proxy multiplexing and timeout contract](docs/data-channel.md)
 - [System architecture and ownership](docs/architecture.md)
 - [Vue frontend, FSD and state ownership](docs/frontend.md)
 - [Server HTTP API and generated TypeScript contracts](docs/http-api.md)
@@ -56,7 +61,7 @@ vendored**; read selected upstream skills fully when needed.
 
 For another machine or a fresh local agent, follow the [local agent handoff and checkout bootstrap](docs/development.md#local-agent-handoff-and-checkout-bootstrap) **before editing source**. The checked-in repository owns durable project context; Serena registration, Rust toolchains and Git hook activation must be checked for each local checkout.
 
-**Serena MCP is mandatory for all source-code development and refactoring.** Reuse the dedicated `remote_device_commander` MCP connection for the actual checkout, using native project/path selection or wrapper registration as exposed; [`.serena/project.yml`](.serena/project.yml) owns its native project configuration. Require a working Rust LSP before editing. Without Serena, code work is blocked unless the owner explicitly approves a task-specific exception. See [AGENTS.md](AGENTS.md#mandatory-serena-development-gate).
+**Serena MCP is mandatory for all source-code development and refactoring.** Reuse the dedicated `remote-device-commander` MCP connection for the actual checkout, using native project/path selection or wrapper registration as exposed; [`.serena/project.yml`](.serena/project.yml) owns its native project configuration. Require a working Rust LSP before editing. Without Serena, code work is blocked unless the owner explicitly approves a task-specific exception. See [AGENTS.md](AGENTS.md#mandatory-serena-development-gate).
 
 The strict Rust gate includes `cargo fmt`, static type checking (`cargo check`), Clippy (including **maximum cognitive complexity 15**), tests, build and executable smoke checks. There is no separate dynamic type checker needed for Rust.
 
@@ -75,17 +80,29 @@ by simply cloning the repository. GitHub Actions runs for source/tooling changes
 tests, build and bootstrap version commands; it neither launches RDC on a device
 nor performs remote operations.
 
+## Rust build disk usage
+
+Each Rust service workspace uses compact Cargo **development and test** profiles by
+default: line-table debug information for project crates, none for external
+dependencies, and no accumulating incremental compilation cache. Full debug
+symbols and incremental compilation are available as an explicit opt-in; see
+[build tooling](docs/build-tooling.md#disk-conscious-rust-compilation).
+`CARGO_BUILD_JOBS=1 ./scripts/verify.sh` is appropriate for a memory-limited
+host. The integrated `scripts/verify.sh` shares the root `target/` across workspaces; direct
+service builds normally create service-local `target/` unless `CARGO_TARGET_DIR` is set. The gate smoke-tests existing binaries rather than recompiling them with separate `cargo run -p` commands; verification does **not** automatically run `cargo clean` or delete other agents' artifacts.
+
 ## Build the foundation
 
-Install Rust through rustup. The repository pins its toolchain in `rust-toolchain.toml`.
+Install Rust through rustup. The server and client pin their toolchains independently in `services/server/rust-toolchain.toml` and `services/client/rust-toolchain.toml`.
 
 ```sh
-cargo build --workspace --locked
-cargo run -p rdc-client -- --version
-cargo run -p rdc-server -- --version
+(cd services/server && cargo build --workspace --locked)
+(cd services/client && cargo build --workspace --locked)
+(cd services/server && cargo run --locked -p rdc-server -- --version)
+(cd services/client && cargo run --locked -p rdc-client -- --version)
 ```
 
-Running either executable without `--version` reports the unimplemented runtime and exits unsuccessfully. No listener is opened and no target commands are executed.
+The current binaries include authenticated device connection, enrollment, limited terminal/MCP usage and an isolated auxiliary WSS data path for file and opt-in loopback HTTP operations. Running these binaries requires explicit configuration and valid device authorization; build/version smoke checks alone do **not** establish end-to-end deployment or the unfinished public HTTP/MCP gateway.
 
 ## License
 

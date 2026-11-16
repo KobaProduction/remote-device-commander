@@ -17,14 +17,14 @@ AI / MCP consumer ---- MCP over HTTPS ----> Rust server
 Briareus ------------ MCP over HTTPS ----> Rust server
 HTTP / MCP host ------ HTTPS proxy route ----> Rust server
                                                 ^
-                                                | outbound device connection
-                                                | gRPC or WSS + Protobuf
+                                                | outbound control WSS + mTLS
+                                                | lazy auxiliary WSS + mTLS (files/HTTP)
                                            Rust client
                                                 |
                               OS terminal, filesystem, local HTTP services
 ```
 
-The device client is a connector, not an MCP client or an AI agent. It initiates the connection using an operator-supplied server address. Devices do not require inbound publicly reachable ports. The server routes authorized operations to enrolled devices, including HTTP reverse-proxy streams **only if the client was started with its opt-in proxy switch**. The device does not expose inbound public ports. [Proxy behavior and safety](http-proxy.md) are a separate contract.
+The device client is a connector, not an MCP client or an AI agent. It initiates an authenticated **persistent control WSS** and, only on file/HTTP demand, an authenticated **auxiliary WSS** using an operator-supplied server address. The same device route and permission policy govern both. [Two-channel lifecycle](data-channel.md) owns the lazy attach, inactivity timers and mixed-stream recovery. Existing gRPC transport is optional compatibility; its new file/proxy parity is deferred. Devices do not require inbound publicly reachable ports. The server routes authorized operations to enrolled devices, including HTTP reverse-proxy streams **only if the client was started with its opt-in proxy switch**. The device does not expose inbound public ports. [Proxy behavior and safety](http-proxy.md) are a separate contract.
 
 The server is one independently deployable service initially. Enrollment, device registry, command routing, and MCP presentation are modules within it; they do not justify separate discovery, identity, or routing microservices. The selected operator UI is a Vue/TypeScript frontend in the same monorepo, using FSD and a typed server HTTP API over the same application ports. Frontend packaging does not introduce another device-control backend. UI implementation is outside the current version-only bootstrap.
 
@@ -49,28 +49,28 @@ These directories are a target ownership map, not a request to create empty crat
 
 ### Proposed first meaningful package split
 
-The following placement is a design proposal for the foundation iteration, not an existing tree. Begin with bounded contexts as modules inside four layer crates per service; split adapters further only when OS/dependency footprint demonstrates a useful boundary.
+The following paths reflect the current service-owned Cargo workspaces and the shared/documentation boundaries. Each service retains separate domain, application and adapter crates under its `src/`; split adapters further only when OS or dependency footprint justifies it.
 
 | Path / package | Contract owner |
 | --- | --- |
-| `services/server/domain` / `rdc-server-domain` | Server-owned registry/access identities and invariants |
-| `services/server/application` / `rdc-server-application` | Server use cases and typed ports |
-| `services/server/adapters` / `rdc-server-adapters` | HTTP/MCP/device/identity/persistence/telemetry translation |
-| `services/server/runtime` / `rdc-server` | Server binary, settings and composition |
-| `services/client/domain` / `rdc-client-domain` | Device/runtime and terminal/file/search/proxy lifecycle invariants |
-| `services/client/application` / `rdc-client-application` | Device use cases and typed ports |
-| `services/client/adapters` / `rdc-client-adapters` | Feature-scoped OS, transport, credential-store, loopback HTTP and telemetry adapters |
-| `services/client/runtime` / `rdc-client` | Device binary, settings, startup capabilities and composition |
+| `services/server/src/domain` / `rdc-server-domain` | Server-owned registry/access identities and invariants |
+| `services/server/src/application` / `rdc-server-application` | Server use cases and typed ports |
+| `services/server/src/adapters` / `rdc-server-adapters` | HTTP/MCP/device/identity/persistence/telemetry translation |
+| `services/server/Cargo.toml` + `src/` / `rdc-server` | Server binary, settings and composition |
+| `services/client/src/domain` / `rdc-client-domain` | Device/runtime and terminal/file/search/proxy lifecycle invariants |
+| `services/client/src/application` / `rdc-client-application` | Device use cases and typed ports |
+| `services/client/src/adapters` / `rdc-client-adapters` | Feature-scoped OS, transport, credential-store, loopback HTTP and telemetry adapters |
+| `services/client/Cargo.toml` + `src/` / `rdc-client` | Device binary, settings, startup capabilities and composition |
 | `shared/protocol` / `rdc-protocol-wire` | Generated wire-only crate from `proto/rdc/device/v1/*.proto` |
-| `contracts/http` | Server-generated OpenAPI artifact for frontend generation |
-| `contracts/mcp/reference` | Versioned evidence/profile data, never a minimal-client dependency |
-| `apps/web` | Vue/FSD frontend with independently owned UI models |
+| `shared/contracts/http` | Server-generated OpenAPI artifact for frontend generation |
+| `docs/reference/mcp` | Versioned evidence/profile data, never a minimal-client dependency |
+| `services/frontend` | Vue/FSD frontend with independently owned UI models |
 
 The existing binary/package names and version CLI remain stable through a layer move. Each new crate must contain an exercised contract/invariant or adapter; directory creation alone is not foundation acceptance. Application depends on its own domain. Adapters depend on its application/domain and selected infrastructure. Runtime composes adapters/use cases. Neither service's inner layers depend on the other's inner layers or on generated wire/OpenAPI/ORM models.
 
 Shared wire generation is transport-neutral; optional Tonic bindings must not make WSS-only/minimal clients inherit gRPC server dependencies. Pin protoc/codegen and select build-time generation or checked-in generated output with a reproducibility check before adopting either approach. Build-host dependencies are classified separately from device runtime dependencies. A future `tools/xtask` is justified only by a real exporter/checker/generator command; do not pre-create shared utils, global settings or shared domain/IAM packages.
 
-One contract/build owner controls root workspace, shared schema/codegen and CI changes. Service owners request those changes directly and agree a frozen revision before dependent edits; concurrent agents must not each rewrite the root build. The current common entry remains `scripts/verify.sh`.
+Each service owns its Cargo workspace and lockfile; one integration owner serializes shared schema/codegen and CI changes. Service owners request those changes directly and agree a frozen revision before dependent edits; concurrent agents must not each rewrite the root build. The current common entry remains `scripts/verify.sh`.
 
 ### Executable dependency rules
 
@@ -85,10 +85,10 @@ Frontend dependency direction and enforcement are owned by [the frontend contrac
 - Device identity: persisted device UUID/key material and enrollment state; metadata is descriptive.
 - Terminal: multiple explicit UUID-addressed sessions, process lifecycle, input/output cursors, cancellation, limits, and child reaping; no default terminal session.
 - Files: `transfer_uuid` for each authorized upload/download, bounded chunks, resume state, integrity checks, and atomic publication.
-- HTTP proxy: **disabled by default**; the device process may enable it explicitly with the proposed `--enable-http-proxy` startup flag. The client advertises its current `http_proxy` capability and serves bounded loopback HTTP/MCP streams over the existing connection by `proxy_session_uuid` only when enabled.
-- Connection: negotiated capabilities, heartbeat, reconnect, acknowledgement, and backpressure; process incarnation is `ClientRuntime`, not an AI agent.
+- HTTP proxy: **disabled by default**; the device process may enable it explicitly with the proposed `--enable-http-proxy` startup flag. The client advertises its current `http_proxy` capability over control WSS and serves bounded loopback HTTP/MCP streams over the **on-demand auxiliary WSS** by `proxy_session_uuid` only when enabled. An idle registered route does not pin the data connection.
+- Connection: authenticated persistent WSS control with negotiated capabilities/heartbeats/fencing, plus one outbound auxiliary data WSS admitted on actual file/proxy demand. Separate buffering/backpressure and lease-driven wake/sleep protect terminal latency; process incarnation is `ClientRuntime`, not an AI agent.
 
-OS-specific implementations belong in terminal/filesystem/identity adapters. gRPC and WSS connectors implement one transport port; neither owns execution policy or duplicates the session state machine.
+OS-specific implementations belong in terminal/filesystem/identity adapters. WSS control and data adapters share typed application use cases without duplicating session policy; the optional gRPC compatibility adapter must not introduce Tonic into a WSS-only client. Channel state is not a file, terminal or proxy aggregate.
 
 ## Server contexts
 

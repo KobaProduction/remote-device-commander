@@ -1,0 +1,599 @@
+//! Real MCP Streamable HTTP routing and authorization, without any device side effects.
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
+use http_body_util::BodyExt;
+use rdc_server_adapters::{
+    device_gateway::DeviceCommandGateway, device_transport::DataChannelAdmissions,
+    file_gateway::DataDownloadGateway, http::ServiceCredential, live_routes::LiveRoutes, mcp,
+    memory::MemoryStore, proxy_gateway::ProxyGateway,
+};
+use rdc_server_application::{
+    Inventory, control::TerminalControl, files::FileControl, proxy::ProxyControl,
+};
+use rdc_server_domain::{PrincipalRef, route::ServerEpochUuid};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const TOKEN: &str = "rdc-e2e-test-token-0000000000000000000";
+
+fn app() -> Result<Router, Box<dyn std::error::Error>> {
+    let store = Arc::new(MemoryStore::default());
+    let inventory = Arc::new(Inventory::new(store.clone(), store.clone(), store.clone()));
+    let routes = Arc::new(LiveRoutes::new(ServerEpochUuid::new(Uuid::new_v4())?));
+    let commands = Arc::new(DeviceCommandGateway::new(routes.clone()));
+    let terminal = Arc::new(TerminalControl::new(
+        inventory.clone(),
+        routes.clone(),
+        commands.clone(),
+    ));
+    let files = Arc::new(FileControl::new(
+        inventory.clone(),
+        routes.clone(),
+        Arc::new(DataDownloadGateway::new(
+            commands.clone(),
+            Arc::new(DataChannelAdmissions::default()),
+            store.clone(),
+        )),
+    ));
+    let proxy = Arc::new(ProxyControl::new(
+        inventory.clone(),
+        routes,
+        Arc::new(ProxyGateway::new(
+            commands,
+            Arc::new(DataChannelAdmissions::default()),
+            store,
+        )),
+    ));
+    let credential = Arc::new(ServiceCredential::new(
+        TOKEN.into(),
+        PrincipalRef::new("test-issuer".into(), "test-subject".into())?,
+    )?);
+    Ok(mcp::mount(
+        Router::new(),
+        inventory,
+        terminal,
+        files,
+        proxy,
+        credential,
+    ))
+}
+
+async fn invoke(
+    app: Router,
+    payload: Value,
+    bearer: bool,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let mut req = Request::builder()
+        .uri("/mcp")
+        .method("POST")
+        .header("Host", "127.0.0.1:19040")
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2025-11-25");
+    if bearer {
+        req = req.header("Authorization", format!("Bearer {TOKEN}"));
+    }
+    let response = app
+        .oneshot(req.body(Body::from(payload.to_string()))?)
+        .await?;
+    let status = response.status();
+    let content = response.into_body().collect().await?.to_bytes();
+    let body: Value = if content.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(&content).map_err(|error| {
+            format!(
+                "unexpected MCP status={status}, body={:?}, decode={error}",
+                String::from_utf8_lossy(&content)
+            )
+        })?
+    };
+    Ok((status, body))
+}
+#[tokio::test]
+async fn initialize_requires_auth_and_enables_mcp_tools() -> Result<(), Box<dyn std::error::Error>>
+{
+    let message = json!({
+        "jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{
+            "protocolVersion":"2025-11-25",
+            "capabilities":{},
+            "clientInfo":{"name":"rdc-tests","version":"1"}
+        }
+    });
+    let (status, _) = invoke(app()?, message.clone(), false).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, result) = invoke(app()?, message, true).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["result"]["capabilities"]["tools"], json!({}));
+    Ok(())
+}
+#[tokio::test]
+async fn tool_discovery_and_denial_are_real_mcp_messages() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (status, result) = invoke(
+        app()?,
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+        true,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let tools = result["result"]["tools"]
+        .as_array()
+        .ok_or("missing tools")?;
+    let names: Vec<_> = tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    for required in [
+        "list_devices",
+        "start_process",
+        "read_process_output",
+        "force_terminate",
+        "download_file",
+        "upload_file",
+        "proxy_open",
+        "proxy_request",
+        "proxy_close",
+    ] {
+        assert!(names.contains(&required), "{required} is missing");
+    }
+    let (status, denied) = invoke(
+        app()?,
+        json!({
+            "jsonrpc":"2.0","id":3,"method":"tools/call",
+            "params":{
+                "name":"start_process",
+                "arguments":{
+                    "device_uuid":"00000000-0000-0000-0000-000000000001",
+                    "command":"printf should-not-run"
+                }
+            }
+        }),
+        true,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(denied["result"]["isError"], true);
+    assert_eq!(denied["result"]["content"][0]["text"], "NOT_FOUND");
+    Ok(())
+}
+
+/// The pinned official MCP SDK can authenticate and discover RDC tools over an
+/// actual loopback HTTP listener, not merely an in-memory `Router::oneshot`.
+#[tokio::test]
+async fn official_mcp_sdk_client_connects_and_discovers_real_tools()
+-> Result<(), Box<dyn std::error::Error>> {
+    use rmcp::{
+        ClientLifecycleMode, ClientServiceExt as _,
+        model::{ClientConfig, ProtocolVersion},
+        transport::{
+            StreamableHttpClientTransport,
+            streamable_http_client::StreamableHttpClientTransportConfig,
+        },
+    };
+    use std::time::Duration;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/mcp", listener.local_addr()?);
+    let app = app()?;
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::AUTHORIZATION,
+        reqwest::header::HeaderValue::from_str(&format!("Bearer {TOKEN}"))?,
+    );
+    let http = reqwest::Client::builder()
+        .default_headers(headers)
+        .build()?;
+    let transport = StreamableHttpClientTransport::with_client(
+        http,
+        StreamableHttpClientTransportConfig::with_uri(url),
+    );
+    let client = tokio::time::timeout(
+        Duration::from_secs(8),
+        ClientConfig::default().serve_with_lifecycle(
+            transport,
+            ClientLifecycleMode::Auto {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                legacy_version: None,
+            },
+        ),
+    )
+    .await??;
+    let listed = tokio::time::timeout(Duration::from_secs(8), client.list_tools(None)).await??;
+    assert!(listed.tools.iter().any(|tool| tool.name == "proxy_open"));
+    assert!(listed.tools.iter().any(|tool| tool.name == "start_process"));
+    client.cancel().await?;
+    server.abort();
+    let _ = server.await;
+    Ok(())
+}
+
+// Exercise an official client across *both* HTTP boundaries. The upstream is
+// the actual rmcp server from app(); only the device data-WSS hop is replaced
+// by a test-only loopback HTTP forwarding adapter.
+mod sdk_gateway {
+    use super::{TOKEN, app};
+    use axum::{Router, http::StatusCode};
+    use rdc_server_adapters::{
+        http::{self, HttpState, ServiceCredential},
+        memory::MemoryStore,
+    };
+    use rdc_server_application::{
+        Capabilities, ConnectionProjection, Inventory, OperatingSystem, PortFuture,
+        RegisteredDevice,
+        proxy::{
+            ProxyBody, ProxyBodyFuture, ProxyControl, ProxyError, ProxyFuture, ProxyPort,
+            ProxyRequestInput, ProxyResponse, ProxyStreamResponse,
+        },
+        routing::ConnectionLease,
+        terminals::CurrentTerminalRoute,
+    };
+    use rdc_server_domain::{
+        AccessGrant, DeviceRegistration, DeviceUuid, KeyFingerprint, PrincipalRef,
+        route::{ConnectionUuid, DeviceBootUuid, ProxySessionUuid, ServerEpochUuid},
+    };
+    use rmcp::{
+        ClientLifecycleMode, ClientServiceExt as _,
+        model::{CallToolRequestParams, ClientConfig, ProtocolVersion},
+        transport::{
+            StreamableHttpClientTransport,
+            streamable_http_client::StreamableHttpClientTransportConfig,
+        },
+    };
+    use std::{sync::Arc, time::Duration};
+    use uuid::Uuid;
+
+    const DEVICE: &str = "00000000-0000-0000-0000-000000000001";
+    const GATEWAY_TOKEN: &str = "rdc-gateway-fixture-token-000000000000000000";
+
+    struct FixedRoute(ConnectionLease);
+    impl CurrentTerminalRoute for FixedRoute {
+        fn current(&self, _: DeviceUuid) -> PortFuture<'_, Option<ConnectionLease>> {
+            Box::pin(async move { Ok(Some(self.0)) })
+        }
+    }
+
+    struct HttpBody(reqwest::Response);
+    impl ProxyBody for HttpBody {
+        fn next(&mut self) -> ProxyBodyFuture<'_> {
+            Box::pin(async move {
+                match self.0.chunk().await {
+                    Ok(Some(chunk)) => Some(Ok(chunk.to_vec())),
+                    Ok(None) => None,
+                    Err(_) => Some(Err(ProxyError::Unavailable)),
+                }
+            })
+        }
+    }
+
+    /// The test bridge intentionally does no network discovery: the selected
+    /// device port is the one literal-loopback MCP service bound by the fixture.
+    struct LoopbackMcpPort {
+        port: u16,
+    }
+    impl ProxyPort for LoopbackMcpPort {
+        fn open<'a>(
+            &'a self,
+            _: &'a PrincipalRef,
+            _: ConnectionLease,
+            port: u16,
+            base_path: &'a str,
+        ) -> ProxyFuture<'a, ProxySessionUuid> {
+            Box::pin(async move {
+                if port != self.port || base_path != "/" {
+                    return Err(ProxyError::InvalidInput);
+                }
+                ProxySessionUuid::new(Uuid::from_u128(20)).map_err(|_| ProxyError::Unavailable)
+            })
+        }
+        fn request<'a>(
+            &'a self,
+            _: &'a PrincipalRef,
+            _: ConnectionLease,
+            _: ProxyRequestInput,
+        ) -> ProxyFuture<'a, ProxyResponse> {
+            Box::pin(async { Err(ProxyError::Unavailable) })
+        }
+        fn request_stream<'a>(
+            &'a self,
+            _: &'a PrincipalRef,
+            _: ConnectionLease,
+            request: ProxyRequestInput,
+        ) -> ProxyFuture<'a, ProxyStreamResponse> {
+            Box::pin(async move {
+                let method = reqwest::Method::from_bytes(request.method.as_bytes())
+                    .map_err(|_| ProxyError::InvalidInput)?;
+                let url = format!("http://127.0.0.1:{}{}", self.port, request.path);
+                let mut send = reqwest::Client::new().request(method, url);
+                for (name, value) in request.headers {
+                    send = send.header(&name, &value);
+                }
+                let response = send
+                    .body(request.body)
+                    .send()
+                    .await
+                    .map_err(|_| ProxyError::Unavailable)?;
+                let status = response.status().as_u16();
+                let headers = response
+                    .headers()
+                    .iter()
+                    .filter_map(|(name, value)| {
+                        Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
+                    })
+                    .collect();
+                Ok(ProxyStreamResponse {
+                    status,
+                    headers,
+                    body: Box::new(HttpBody(response)),
+                })
+            })
+        }
+        fn close<'a>(
+            &'a self,
+            _: &'a PrincipalRef,
+            _: ConnectionLease,
+            _: ProxySessionUuid,
+        ) -> ProxyFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn gateway_app(port: u16) -> Result<Router, Box<dyn std::error::Error>> {
+        let device = DeviceUuid::new(Uuid::from_u128(1))?;
+        let principal = PrincipalRef::new("test-issuer".into(), "test-subject".into())?;
+        let key = KeyFingerprint::new([1; 32]);
+        let mut registration = DeviceRegistration::pending(device, "sdk-test-device".into(), key)?;
+        registration.approve(key)?;
+        let store = Arc::new(MemoryStore::default());
+        store
+            .insert(
+                RegisteredDevice {
+                    registration,
+                    os: OperatingSystem::Linux,
+                    architecture: "x86_64".into(),
+                },
+                AccessGrant::new(principal.clone(), device),
+                ConnectionProjection {
+                    online: true,
+                    last_seen_unix_ms: Some(1),
+                    generation: Some(1),
+                    capabilities: Capabilities {
+                        terminal: false,
+                        files: false,
+                        http_proxy: true,
+                    },
+                },
+            )
+            .map_err(|error| format!("{error:?}"))?;
+        let inventory = Arc::new(Inventory::new(store.clone(), store.clone(), store));
+        let lease = ConnectionLease {
+            device_uuid: device,
+            boot_uuid: DeviceBootUuid::new(Uuid::from_u128(2))?,
+            connection_uuid: ConnectionUuid::new(Uuid::from_u128(3))?,
+            server_epoch_uuid: ServerEpochUuid::new(Uuid::from_u128(4))?,
+            generation: 1,
+        };
+        let proxy = Arc::new(ProxyControl::new(
+            inventory.clone(),
+            Arc::new(FixedRoute(lease)),
+            Arc::new(LoopbackMcpPort { port }),
+        ));
+        let state = HttpState::new(
+            inventory,
+            Some(ServiceCredential::new(GATEWAY_TOKEN.into(), principal)?),
+        )
+        .with_proxy(proxy);
+        Ok(http::router(state).0)
+    }
+
+    fn sdk_http(include_upstream: bool) -> Result<reqwest::Client, Box<dyn std::error::Error>> {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::AUTHORIZATION,
+            reqwest::header::HeaderValue::from_static(
+                "Bearer rdc-gateway-fixture-token-000000000000000000",
+            ),
+        );
+        if include_upstream {
+            headers.insert(
+                "x-rdc-upstream-authorization",
+                reqwest::header::HeaderValue::from_str(&format!("Bearer {TOKEN}"))?,
+            );
+        }
+        Ok(reqwest::Client::builder()
+            .default_headers(headers)
+            .build()?)
+    }
+
+    #[tokio::test]
+    async fn official_client_discovers_real_upstream_mcp_through_authorized_gateway()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = upstream.local_addr()?.port();
+        let upstream_app = app()?;
+        let target_task = tokio::spawn(async move { axum::serve(upstream, upstream_app).await });
+        let gateway = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!(
+            "http://{}/devices/{DEVICE}/{port}/mcp",
+            gateway.local_addr()?
+        );
+        let gateway_app = gateway_app(port)?;
+        let gateway_task = tokio::spawn(async move { axum::serve(gateway, gateway_app).await });
+
+        let denied = sdk_http(false)?
+            .post(&url)
+            .json(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+            .send()
+            .await?;
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        // An upstream service token alone never authenticates an RDC caller.
+        let missing_rdc = reqwest::Client::new()
+            .post(&url)
+            .header("x-rdc-upstream-authorization", format!("Bearer {TOKEN}"))
+            .json(&serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+            .send()
+            .await?;
+        assert_eq!(missing_rdc.status(), StatusCode::UNAUTHORIZED);
+
+        let transport = StreamableHttpClientTransport::with_client(
+            sdk_http(true)?,
+            StreamableHttpClientTransportConfig::with_uri(url),
+        );
+        let client = tokio::time::timeout(
+            Duration::from_secs(10),
+            ClientConfig::default().serve_with_lifecycle(
+                transport,
+                ClientLifecycleMode::Auto {
+                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                    legacy_version: None,
+                },
+            ),
+        )
+        .await??;
+        let listed =
+            tokio::time::timeout(Duration::from_secs(10), client.list_tools(None)).await??;
+        assert!(listed.tools.iter().any(|tool| tool.name == "proxy_open"));
+        assert!(listed.tools.iter().any(|tool| tool.name == "start_process"));
+        // Real SDK tools/call also traverses Gateway. The remote MCP server
+        // does not grant any device, so the command must not run.
+        let args = serde_json::json!({
+            "device_uuid": DEVICE,
+            "command": "printf this-command-must-not-run",
+        });
+        let called = tokio::time::timeout(
+            Duration::from_secs(10),
+            client.call_tool(
+                CallToolRequestParams::new("start_process")
+                    .with_arguments(args.as_object().ok_or("invalid tool arguments")?.clone()),
+            ),
+        )
+        .await??;
+        assert_eq!(called.is_error, Some(true));
+        assert!(format!("{called:?}").contains("NOT_FOUND"));
+        client.cancel().await?;
+        gateway_task.abort();
+        target_task.abort();
+        let _ = gateway_task.await;
+        let _ = target_task.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ordinary_http_target_can_require_independent_basic_and_api_key()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use axum::{
+            http::{HeaderMap, header::AUTHORIZATION},
+            routing::get,
+        };
+        async fn check_target(headers: HeaderMap) -> (StatusCode, &'static str) {
+            let basic = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok());
+            let api_key = headers.get("x-api-key").and_then(|v| v.to_str().ok());
+            if basic == Some("Basic dXNlcjpwYXNz") && api_key == Some("target-key") {
+                (StatusCode::OK, "local-http-authorized")
+            } else {
+                (StatusCode::UNAUTHORIZED, "downstream-not-authorized")
+            }
+        }
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = upstream.local_addr()?.port();
+        let service = Router::new().route("/check", get(check_target));
+        let upstream_task = tokio::spawn(async move { axum::serve(upstream, service).await });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!(
+            "http://{}/devices/{DEVICE}/{port}/http/check",
+            listener.local_addr()?
+        );
+        let gateway = gateway_app(port)?;
+        let gateway_task = tokio::spawn(async move { axum::serve(listener, gateway).await });
+
+        let request = || {
+            reqwest::Client::new()
+                .get(&url)
+                .header("x-rdc-upstream-authorization", "Basic dXNlcjpwYXNz")
+                .header("x-rdc-upstream-header-x-api-key", "target-key")
+        };
+        let missing_rdc = request().send().await?;
+        assert_eq!(missing_rdc.status(), StatusCode::UNAUTHORIZED);
+        let permitted = request().bearer_auth(GATEWAY_TOKEN).send().await?;
+        assert_eq!(permitted.status(), StatusCode::OK);
+        assert_eq!(permitted.text().await?, "local-http-authorized");
+        let missing_basic = reqwest::Client::new()
+            .get(&url)
+            .bearer_auth(GATEWAY_TOKEN)
+            .header("x-rdc-upstream-header-x-api-key", "target-key")
+            .send()
+            .await?;
+        assert_eq!(missing_basic.status(), StatusCode::UNAUTHORIZED);
+
+        gateway_task.abort();
+        upstream_task.abort();
+        let _ = gateway_task.await;
+        let _ = upstream_task.await;
+        Ok(())
+    }
+
+    /// Opt-in full network acceptance: real separately spawned RDC server,
+    /// registered RDC device client, auxiliary mTLS WSS and local MCP service.
+    /// Secrets and the address come from the ephemeral test harness, not Git.
+    #[tokio::test]
+    #[ignore = "requires an explicitly started RDC client, server and local MCP target over mTLS WSS"]
+    async fn official_sdk_reaches_real_client_through_both_wss_channels()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let endpoint = std::env::var("RDC_E2E_GATEWAY_URL")?;
+        let rdc_token = std::env::var("RDC_E2E_GATEWAY_TOKEN")?;
+        let local_token = std::env::var("RDC_E2E_TARGET_TOKEN")?;
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::AUTHORIZATION,
+            reqwest::header::HeaderValue::from_str(&format!("Bearer {rdc_token}"))?,
+        );
+        headers.insert(
+            "x-rdc-upstream-authorization",
+            reqwest::header::HeaderValue::from_str(&format!("Bearer {local_token}"))?,
+        );
+        let transport = StreamableHttpClientTransport::with_client(
+            reqwest::Client::builder()
+                .default_headers(headers)
+                .build()?,
+            StreamableHttpClientTransportConfig::with_uri(endpoint),
+        );
+        let client = tokio::time::timeout(
+            Duration::from_secs(15),
+            ClientConfig::default().serve_with_lifecycle(
+                transport,
+                ClientLifecycleMode::Auto {
+                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                    legacy_version: None,
+                },
+            ),
+        )
+        .await??;
+        let tools =
+            tokio::time::timeout(Duration::from_secs(15), client.list_tools(None)).await??;
+        assert!(tools.tools.iter().any(|tool| tool.name == "start_process"));
+        assert!(tools.tools.iter().any(|tool| tool.name == "proxy_open"));
+        let args = serde_json::json!({
+            "device_uuid": DEVICE,
+            "command": "printf must-not-run",
+        });
+        let denied = tokio::time::timeout(
+            Duration::from_secs(15),
+            client.call_tool(
+                CallToolRequestParams::new("start_process")
+                    .with_arguments(args.as_object().ok_or("bad test args")?.clone()),
+            ),
+        )
+        .await??;
+        assert_eq!(denied.is_error, Some(true));
+        assert!(format!("{denied:?}").contains("NOT_FOUND"));
+        client.cancel().await?;
+        Ok(())
+    }
+}

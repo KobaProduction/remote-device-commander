@@ -1,9 +1,29 @@
-# Server checkpoints
+# RDC Server
 
-The S0 server provides real inventory HTTP handlers and deterministic OpenAPI export. Its ephemeral local runtime has no devices until a registry adapter is composed; it never reports simulated remote I/O as success.
+Independent Rust Cargo workspace for the control/MCP/HTTP server.
 
-Run `cargo run -p rdc-server -- export-openapi --output contracts/http/openapi.json` to reproduce the schema without external services. Run `cargo run -p rdc-server -- serve --ephemeral` for loopback-only management HTTP. Requests fail with 401 by default. Explicit `--trusted-service` requires server-only `RDC_SERVICE_TOKEN` (at least 32 non-whitespace bytes), `RDC_SERVICE_ISSUER` and `RDC_SERVICE_SUBJECT`. This mode does not trust forwarded identities and does not grant device access by itself. Browser OIDC/BFF and persistent storage are subsequent server checkpoints.
+## Layout
 
-Stable operations: `listDevices` and `getDevice`. Lists are grant-filtered; missing and inaccessible detail reads share 404. Nullable fields are always present; u64 generations use decimal strings. OpenAPI is derived from the actual registered handlers.
+- `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`: server-owned dependency and compiler contract.
+- `src/main.rs`, `src/runtime.rs`, `src/administration.rs`: executable and composition root.
+- `src/domain/`: business identities and policies, independent Cargo library.
+- `src/application/`: use cases and ports, independent Cargo library.
+- `src/adapters/`: transport, persistence, MCP, HTTP and telemetry, independent Cargo library.
+- `Dockerfile`: production server image from the repository-root build context.
+- `../../shared/protocol/`: separately owned versioned wire contract.
 
-C1 implementation design was independently accepted by the client executor against `contracts/security/v1/policy.json` SHA256 `7c04bbbe78c6f0d39b27ab716e8802671ec7ce23b420f56751aa83263bc60173`, existing security contract and independent guidance. This accepts implementation of the specified mechanisms and bounds; real TLS/issuer/browser/lifecycle evidence remains required.
+## Build and checks
+
+Run from this folder (Rust 1.95.0):
+
+```sh
+cargo fmt --all -- --check
+cargo check --workspace --all-targets --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --all-targets --locked
+cargo build --workspace --locked
+```
+
+The repository-level `../../scripts/verify.sh` integrates all independent service checks and uses one `CARGO_TARGET_DIR` to minimize build-cache duplication. Direct service builds use the service-local `target/` unless the variable is provided. Avoid automatic `cargo clean`.
+
+The server presently supports technical service Bearer authentication and device mTLS. Browser OIDC/BFF is not yet implemented. Before a live rollout review `../../docs/security.md` and `../../deploy/README.md`. SQLite belongs to server persistence, not a separate application service.

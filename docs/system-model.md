@@ -4,13 +4,14 @@
 
 ## System boundary
 
-A device runs one RDC client process and initiates an outbound authenticated connection to the RDC server. Authenticated MCP consumers/AI agents use the server to manage explicit terminal sessions, file transfers, and — **only when enabled on the device at startup** — device-local HTTP proxy sessions. One access context can be used by multiple authorized agents without introducing a new authorization subsystem.
+A device runs one RDC client process and initiates an outbound authenticated **control WSS**, plus an optional **on-demand auxiliary WSS** for file and HTTP/MCP data when actual demand exists, to the RDC server. Authenticated MCP consumers/AI agents use the server to manage explicit terminal sessions, file transfers, and — **only when enabled on the device at startup** — device-local HTTP proxy sessions. One access context can be used by multiple authorized agents without introducing a new authorization subsystem.
 
 ```mermaid
 flowchart LR
     AI["AI agents / MCP clients"] --> S["RDC server"]
     IDP["External OIDC provider"] --> S
-    S <-->|"outbound gRPC or WSS + Protobuf"| C["RDC device client"]
+    C -->|"outbound control WSS + mTLS"| S
+    C -->|"lazy auxiliary WSS + mTLS"| S
     C --> T["Terminal sessions"]
     C --> F["File transfers"]
     C -.->|"opt-in only"| P["Local HTTP / MCP service"]
@@ -30,7 +31,7 @@ flowchart LR
 | `AccessGrant` | Existing permission for a principal to use a **device**. No device groups or proxy-specific grants in MVP. | Server |
 | `Device` / `DeviceIdentity` | Stable enrolled device identity and device-bound credential. | Server registry / client protected identity |
 | `ClientRuntime` | One running instance of the **RDC program on the device**; `boot_uuid` changes after restart. Not an AI agent or user. | Client |
-| `Connection` | Outbound connection, negotiation, heartbeat and reconnect. Separate from any terminal session. | Client + server runtime |
+| `Connection` | Authenticated outbound control WSS with current route fence and heartbeat; one optional auxiliary WSS bound to that same generation for file/proxy streams, opened only on demand. Separate from terminal, transfer, proxy and MCP sessions. | Client + server runtime |
 | `AccessSession` | Optional shared **management context** for one device, allowing several agents already authorized for that device to reference the same resources. No separate membership/role/grant system. | Server |
 | `TerminalSession` | One interactive terminal/process with explicit `terminal_session_uuid`; several may coexist. No default terminal selection. | Client process state; server projection |
 | `FileTransfer` | One upload/download with explicit `transfer_uuid`, which is **not a file ID**. | Client I/O state; server projection |
@@ -110,7 +111,7 @@ The **device client** is the authority for whether HTTP proxying is available:
 
 Enabling this flag deliberately gives already-authorized RDC callers the ability to contact **HTTP services bound to device loopback**. That includes potentially sensitive local admin APIs. To keep MVP small while preventing an unrestricted LAN/Internet proxy, requests cannot select arbitrary network targets: only `127.0.0.1` and `::1` with explicitly selected ports are in the MVP target scope. Expanding beyond loopback is a separate product decision.
 
-[HTTP reverse proxy contract](http-proxy.md) describes its minimal methods, stream behavior and local target constraints.
+[HTTP reverse proxy contract](http-proxy.md) describes its minimal methods, stream behavior and local target constraints. [Auxiliary channel](data-channel.md) defines multiplexing, resource leases, automatic wake/sleep and failure semantics.
 
 ## Main interactions
 
@@ -129,9 +130,9 @@ An HTTP MCP server on the device can be reached through the authenticated RDC ga
 
 ## Reliability and acceptance boundaries
 
-- Device identity survives reconnect; `ClientRuntime` boot ID and `Connection` generation distinguish process restarts from reconnects. Lost connectivity does **not** equal termination of an OS process.
+- Device identity survives reconnect; `ClientRuntime` boot ID and the **control** connection generation distinguish process restarts from reconnects. The auxiliary connection is subordinate to the current control lease; late data frames cannot survive control replacement. Lost connectivity does **not** equal termination of an OS process.
 - `Operation` stays optional as a **technical execution record** where deduplication and an uncertain result are material. A normal HTTP request need not create a durable Operation aggregate. Never retry an uncertain shell action or mutating HTTP POST automatically.
 - A disabled proxy must never appear enabled in the server's device capabilities, create a proxy session, connect to a local HTTP service or remain active after a restart without the flag. Enablement is determined by current client runtime, not by persisted server settings.
-- Test terminal/file behavior with proxy on and off. For the proxy-enabled case, verify loopback HTTP and local MCP requests, bounded streaming/SSE, cancellation and both gRPC/WSS device transports.
+- Test terminal/file behavior with proxy on and off. For the proxy-enabled case, verify loopback HTTP and local MCP requests, bounded streaming/SSE, cancellation and independent control/data WSS lifecycles. gRPC compatibility is a separate deferred adapter concern.
 - Keep the security model limited to **existing** device authentication and server-side caller access. A caller authorized to use this device can use all features that its running client enabled. A caller not authorized for the device cannot use any of them.
-- There is no implementation of these interactions yet. The bootstrap binaries only respond to `--version`. Continue architecture review through [Issue #2](https://github.com/KobaProduction/remote-device-commander/issues/2) before writing adapters or domain code.
+- The command/terminal path has a partial live runtime and isolated MCP-to-Linux-client execution evidence. File/proxy runtime, lazy two-WSS lifecycle, broad auth/browser integration and full-MVP acceptance remain unimplemented/unverified. This design page is not proof of deployment or of those missing behaviors.

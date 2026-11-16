@@ -1,0 +1,52 @@
+{
+  "name": "@rdc/frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "test:e2e": "playwright test",
+    "check:api": "bun scripts/check-api.mjs",
+    "generate:api": "bun scripts/check-api.mjs --print",
+    "check:format": "biome ci --error-on-warnings .",
+    "check:fsd": "steiger --fail-on-warnings --config steiger.config.mjs src",
+    "test:quality": "bun test --timeout 30000 quality-tests",
+    "typecheck:quality": "tsc --noEmit --project quality-tests/tsconfig.json"
+  },
+  "dependencies": {
+    "vue": "3.5.45",
+    "vue-router": "5.5.0",
+    "pinia": "4.1.0",
+    "pinia-plugin-persistedstate": "4.7.1",
+    "reka-ui": "2.11.0",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "tailwind-merge": "3.7.0",
+    "openapi-fetch": "0.17.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.6",
+    "steiger": "0.10.0",
+    "@feature-sliced/steiger-plugin": "0.8.2",
+    "typescript": "5.9.3",
+    "vue-tsc": "3.1.5",
+    "@types/bun": "1.4.2",
+    "@types/node": "24.10.1",
+    "vite": "8.3.8",
+    "@vitejs/plugin-vue": "6.0.10",
+    "vitest": "5.1.0",
+    "@vue/test-utils": "2.5.1",
+    "happy-dom": "21.0.4",
+    "tailwindcss": "4.3.5",
+    "@tailwindcss/vite": "4.3.5",
+    "@playwright/test": "1.65.0",
+    "openapi-typescript": "7.13.0"
+  }
+}

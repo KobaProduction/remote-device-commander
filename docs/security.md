@@ -1,6 +1,6 @@
 # Identity and access
 
-Design requirements; the bootstrap currently provides no authentication or remote access.
+Security requirements and current boundary: the Rust server implements explicit trusted-service Bearer authentication for its HTTP/MCP interfaces, approved-device mTLS and per-device access grants. Generic external OAuth/OIDC for human and third-party MCP callers, browser BFF sessions and live ingress/revocation acceptance remain separate uncompleted work. Never treat the current service credential as an OAuth-issued access token.
 
 The [conceptual model](system-model.md) proposes explicit identities for external principals, device enrollment/credentials, agent incarnations and scoped grants. It does not replace this document's trust boundaries or authorize a new authentication scheme. MCP protocol authorization must be checked against the currently applicable [MCP authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) when implementing.
 
@@ -43,8 +43,8 @@ identity remains verified at the RDC server. A session UUID does not grant
 access by itself.
 
 **HTTP proxy is disabled by default.** The *device operator* explicitly
-enables it when launching the RDC client (proposed future CLI flag
-`--enable-http-proxy`). The authenticated client then advertises
+enables it when launching the RDC client with `--enable-http-proxy`
+(WSS transport and compiled HTTP proxy support required). The authenticated client then advertises
 `http_proxy: true` on its live connection. If the flag is absent, the
 server treats this capability as unavailable and rejects proxy requests.
 The client also refuses to perform proxy I/O when its local startup flag is
@@ -56,6 +56,22 @@ persisted proxy setting overrides the client.
 role hierarchies for MVP.** Existing caller authentication and device-level
 access remain mandatory on the server for HTTP proxy calls; a published
 URL or proxy ID is never authentication.
+
+**Gateway identity and local-service credentials are distinct.** RDC authenticates
+the external user/agent via its existing server identity boundary and checks
+the same per-device grant before touching local services. The implemented
+service-Bearer interface can accept a separate per-request upstream Basic or
+Bearer credential, but must not automatically forward its own Bearer token.
+A browser BFF and external OAuth/OIDC via a configured provider (for example,
+ZITADEL) must use that same caller authorization boundary once implemented.
+Downstream OAuth must use a separately validated resource/audience, user
+delegation or service identity and explicit consent where applicable. Never
+use an upstream refresh token, raw password, ID token or provider management
+credential as an RDC authorization shortcut. Named secret references, token
+rotation, OAuth discovery/challenges and human-browser access are future
+acceptance items, not operationally available auth modes today.
+
+Both independent WSS connections use maintained mTLS with the **same enrolled device credential**. The lazy auxiliary connection is never a new identity or authority: its handshake must bind to the current authenticated control route fence and a short-lived, one-use server demand nonce. Wrong/revoked device certificates, expired nonces, replaced control generations and cross-device attachments fail closed; control loss/revocation invalidates the auxiliary immediately. Only the client initiates the socket. A remote command to wake or drain the auxiliary connection **must not** enable HTTP proxy when the local startup switch is off. See [auxiliary channel identity and lifetime](data-channel.md#identity-admission-and-binding).
 
 For safety, the minimal enabled proxy targets literal loopback
 (`127.0.0.1`/`::1`) and an explicitly selected port, not arbitrary LAN
@@ -113,4 +129,4 @@ Audit enrollment, approval/revocation, caller/device/operation identity, permiss
 
 ## Versioned C1 implementation candidate
 
-`contracts/security/v1/policy.json` records the concrete C1 candidate derived from the accepted design and independent security guidance: device-bound verified CSR approval and clientAuth-only mTLS certificates; bounded same-origin OIDC BFF sessions and CSRF/Origin enforcement; server-owned routing fences, live revocation, retention and uncertain-outcome behavior. It remains subject to independent C1 design acceptance before real authenticated adapters. A reviewed design does not prove deployed CA/IdP/ingress or runtime acceptance; the artifact names the required negative evidence. Pure wire/domain/build work remains independent of those runtime gates.
+`docs/security/v1/policy.json` records the concrete C1 candidate derived from the accepted design and independent security guidance: device-bound verified CSR approval and clientAuth-only mTLS certificates; bounded same-origin OIDC BFF sessions and CSRF/Origin enforcement; server-owned routing fences, live revocation, retention and uncertain-outcome behavior. It remains subject to independent C1 design acceptance before real authenticated adapters. A reviewed design does not prove deployed CA/IdP/ingress or runtime acceptance; the artifact names the required negative evidence. Pure wire/domain/build work remains independent of those runtime gates.

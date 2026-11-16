@@ -1,0 +1,80 @@
+# One RDC pilot, two long-running containers. Generic Compose entrypoint.
+# IMPORTANT: server HTTP MUST remain loopback-bound; web shares server's
+# Docker network namespace to reach 127.0.0.1:9030.
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: services/server/Dockerfile
+    image: remote-device-commander/server:pilot
+    command: ["serve", "--bind", "127.0.0.1:9030", "--trusted-service"]
+    restart: unless-stopped
+    stop_signal: SIGINT
+    stop_grace_period: 20s
+    environment:
+      RDC_DATABASE_URL: "sqlite:///var/lib/rdc/registry.db?mode=rwc"
+      RDC_SERVICE_TOKEN: ${RDC_SERVICE_TOKEN:?}
+      RDC_SERVICE_ISSUER: ${RDC_SERVICE_ISSUER:?}
+      RDC_SERVICE_SUBJECT: ${RDC_SERVICE_SUBJECT:?}
+      RDC_TLS_CERT_FILE: /run/rdc/tls/server.pem
+      RDC_TLS_KEY_FILE: /run/rdc/tls/server.key
+      RDC_DEVICE_CA_FILE: /run/rdc/tls/device-ca.pem
+      RDC_DEVICE_GRPC_BIND: "0.0.0.0:9031"
+      RDC_DEVICE_WSS_BIND: "0.0.0.0:9032"
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:?}
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+    volumes:
+      - rdc-state:/var/lib/rdc
+      - type: bind
+        source: ${RDC_TLS_DIRECTORY:?}
+        target: /run/rdc/tls
+        read_only: true
+    # Nginx listens on port 8080 in this same namespace.
+    # The 18080 preview and 9032 mTLS port are loopback-only by default.
+    ports:
+      - "127.0.0.1:18080:8080"
+      - "${RDC_WSS_PUBLISH_IP:-127.0.0.1}:9032:9032"
+    expose:
+      - "8080"
+      - "9031"
+    healthcheck:
+      # Only proves HTTP listener + anonymous denial; not browser/OIDC readiness.
+      test: ["CMD-SHELL", "code=$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9030/api/v1/devices); [ \"$$code\" = 401 ]"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  web:
+    build:
+      context: ..
+      dockerfile: services/frontend/Dockerfile
+    image: remote-device-commander/web:pilot
+    restart: unless-stopped
+    # Essential: server rejects a non-loopback management HTTP bind.
+    # No web service ports/networks: all listeners are on 'server' namespace.
+    network_mode: "service:server"
+    depends_on:
+      server:
+        condition: service_healthy
+        restart: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  rdc-state:
