@@ -26,4 +26,4 @@ cargo build --workspace --locked
 
 The repository-level `../../scripts/verify.sh` integrates all independent service checks and uses one `CARGO_TARGET_DIR` to minimize build-cache duplication. Direct service builds use the service-local `target/` unless the variable is provided. Avoid automatic `cargo clean`.
 
-The server presently supports technical service Bearer authentication and device mTLS. Browser OIDC/BFF is not yet implemented. Before a live rollout review `../../docs/security.md` and `../../deploy/README.md`. SQLite belongs to server persistence, not a separate application service.
+The server supports technical service Bearer authentication and signed P-256 device-key proof over Coolify-terminated WSS, with current key approval/revocation in SQLite. Separate client/server mTLS certificates are **not required by WSS**; legacy gRPC remains opt-in and isolated. Browser OIDC/BFF is not yet implemented. Before a live rollout review `../../docs/security.md` and `../../deploy/README.md`. SQLite belongs to server persistence, not a separate application service.

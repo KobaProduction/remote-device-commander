@@ -115,8 +115,8 @@ struct Settings {
     server: String,
     transport: TransportKind,
     device: DeviceUuid,
-    ca: PathBuf,
-    certificate: PathBuf,
+    ca: Option<PathBuf>,
+    certificate: Option<PathBuf>,
     key: PathBuf,
     root: PathBuf,
     once: bool,
@@ -182,8 +182,8 @@ impl Settings {
             server,
             transport,
             device: wire_terminal::parse_device_uuid(get("--device-uuid")?)?,
-            ca: get("--ca-cert")?.into(),
-            certificate: get("--client-cert")?.into(),
+            ca: values.get("--ca-cert").map(PathBuf::from),
+            certificate: values.get("--client-cert").map(PathBuf::from),
             key: get("--client-key")?.into(),
             root,
             once,
@@ -525,9 +525,25 @@ async fn connected(
 
 pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
     let settings = Settings::parse(arguments)?;
-    let credentials = Arc::new(
-        TlsCredentials::from_files(&settings.ca, &settings.certificate, &settings.key).await?,
-    );
+    let credentials = Arc::new(match settings.transport {
+        TransportKind::Wss => {
+            if settings.certificate.is_some() {
+                return Err(Error::InvalidArgument);
+            }
+            TlsCredentials::from_wss_files(settings.ca.as_deref(), &settings.key).await?
+        }
+        TransportKind::Grpc => {
+            TlsCredentials::from_files(
+                settings.ca.as_deref().ok_or(Error::InvalidArgument)?,
+                settings
+                    .certificate
+                    .as_deref()
+                    .ok_or(Error::InvalidArgument)?,
+                &settings.key,
+            )
+            .await?
+        }
+    });
     let boot = wire_terminal::new_boot_uuid()?;
     let device = Arc::new(Mutex::new(None));
     let files = Arc::new(Mutex::new(Files::open(&settings.root)?));

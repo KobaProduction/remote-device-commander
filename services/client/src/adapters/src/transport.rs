@@ -1,9 +1,18 @@
 //! Outbound-only TLS1.3 gRPC/WSS. Both transports carry the shared Protobuf envelope.
 use prost::Message as _;
 use rdc_client_domain::Error;
+#[cfg(feature = "wss")]
+use rdc_protocol_wire::auth::{AuthPurpose, CHALLENGE_BYTES, p256_spki, proof_message};
+#[cfg(feature = "wss")]
+use rdc_protocol_wire::v1::{DeviceAuthChallenge, DeviceAuthProof};
 use rdc_protocol_wire::{DecodeLimits, decode_envelope, v1::Envelope, validate_envelope};
 #[cfg(feature = "wss")]
 use rdc_protocol_wire::{decode_data_envelope, v1, validate_data_envelope};
+#[cfg(feature = "wss")]
+use ring::{
+    rand::SystemRandom,
+    signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _},
+};
 #[cfg(feature = "grpc")]
 use rustls::pki_types::ServerName;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -92,6 +101,139 @@ impl TlsCredentials {
         config.alpn_protocols = vec![alpn.to_vec()];
         Ok(Arc::new(config))
     }
+
+    /// Load an approved private P-256 key; Coolify supplies ordinary WSS TLS.
+    /// An optional CA bundle supports isolated test proxies.
+    ///
+    /// # Errors
+    /// Rejects missing/malformed keys and non-P-256 signing material.
+    #[cfg(feature = "wss")]
+    pub async fn from_wss_files(ca: Option<&Path>, key: &Path) -> Result<Self, Error> {
+        let ca = match ca {
+            Some(path) => Some(pem_file(path).await?),
+            None => None,
+        };
+        let key = Zeroizing::new(pem_file(key).await?);
+        Self::from_wss_pem(ca.as_deref(), &key)
+    }
+
+    /// Parse application-level device key without requiring an X.509 leaf cert.
+    ///
+    /// # Errors
+    /// Fails closed on malformed or unsupported keys/trust anchors.
+    #[cfg(feature = "wss")]
+    pub fn from_wss_pem(ca: Option<&[u8]>, key: &[u8]) -> Result<Self, Error> {
+        if ca.is_some_and(|bytes| bytes.is_empty() || bytes.len() > 65536)
+            || key.is_empty()
+            || key.len() > 65536
+        {
+            return Err(Error::Unauthenticated);
+        }
+        let roots = match ca {
+            Some(bytes) => rustls_pemfile::certs(&mut Cursor::new(bytes))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| Error::Unauthenticated)?,
+            None => Vec::new(),
+        };
+        if ca.is_some() && roots.is_empty() {
+            return Err(Error::Unauthenticated);
+        }
+        let key = rustls_pemfile::private_key(&mut Cursor::new(key))
+            .map_err(|_| Error::Unauthenticated)?
+            .ok_or(Error::Unauthenticated)?;
+        let rng = SystemRandom::new();
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, key.secret_der(), &rng)
+            .map_err(|_| Error::Unauthenticated)?;
+        Ok(Self {
+            roots,
+            chain: Vec::new(),
+            key,
+        })
+    }
+
+    #[cfg(feature = "wss")]
+    fn wss_connector(&self) -> Result<Option<tokio_tungstenite::Connector>, Error> {
+        use tokio_tungstenite::Connector;
+        if self.roots.is_empty() {
+            return Ok(None); // tokio-tungstenite's verified public WebPKI roots
+        }
+        let mut roots = RootCertStore::empty();
+        for root in &self.roots {
+            roots
+                .add(root.clone())
+                .map_err(|_| Error::Unauthenticated)?;
+        }
+        let config =
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .map_err(|_| Error::Unauthenticated)?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+        Ok(Some(Connector::Rustls(Arc::new(config))))
+    }
+
+    #[cfg(feature = "wss")]
+    fn auth_proof(
+        &self,
+        nonce: &[u8],
+        device_uuid: &v1::Uuid,
+        purpose: AuthPurpose,
+    ) -> Result<DeviceAuthProof, Error> {
+        let rng = SystemRandom::new();
+        let pair = EcdsaKeyPair::from_pkcs8(
+            &ECDSA_P256_SHA256_FIXED_SIGNING,
+            self.key.secret_der(),
+            &rng,
+        )
+        .map_err(|_| Error::Unauthenticated)?;
+        let message = proof_message(nonce, &device_uuid.value, purpose)
+            .map_err(|_| Error::Unauthenticated)?;
+        let signature = pair
+            .sign(&rng, &message)
+            .map_err(|_| Error::Unauthenticated)?;
+        let spki = p256_spki(pair.public_key().as_ref()).map_err(|_| Error::Unauthenticated)?;
+        Ok(DeviceAuthProof {
+            device_uuid: Some(device_uuid.clone()),
+            public_key_spki: spki.to_vec(),
+            signature: signature.as_ref().to_vec(),
+        })
+    }
+}
+
+#[cfg(feature = "wss")]
+async fn prove_wss(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    credentials: &TlsCredentials,
+    device_uuid: &v1::Uuid,
+    purpose: AuthPurpose,
+) -> Result<(), Error> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let frame = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .map_err(|_| Error::DeadlineExceeded)?
+        .ok_or(Error::Unauthenticated)?
+        .map_err(|_| Error::Unauthenticated)?;
+    let Message::Binary(bytes) = frame else {
+        return Err(Error::Unauthenticated);
+    };
+    if bytes.len() > 128 {
+        return Err(Error::Unauthenticated);
+    }
+    let challenge = DeviceAuthChallenge::decode(bytes).map_err(|_| Error::Unauthenticated)?;
+    if challenge.nonce.len() != CHALLENGE_BYTES || challenge.nonce.iter().all(|byte| *byte == 0) {
+        return Err(Error::Unauthenticated);
+    }
+    let proof = credentials.auth_proof(&challenge.nonce, device_uuid, purpose)?;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        socket.send(Message::Binary(proof.encode_to_vec().into())),
+    )
+    .await
+    .map_err(|_| Error::DeadlineExceeded)?
+    .map_err(|_| Error::DeviceUnavailable)
 }
 
 async fn pem_file(path: &Path) -> Result<Vec<u8>, Error> {
@@ -909,10 +1051,7 @@ pub async fn connect_data(
     demand: &v1::DataChannelDemand,
 ) -> Result<DataConnection, Error> {
     use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::{
-        Connector,
-        tungstenite::{Message, protocol::WebSocketConfig},
-    };
+    use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
     let endpoint = auxiliary_endpoint(control_endpoint)?;
     let hello = data_hello(route, demand)?;
     let now_ms = std::time::SystemTime::now()
@@ -927,19 +1066,21 @@ pub async fn connect_data(
         .max_frame_size(Some(MAX_FRAME))
         .write_buffer_size(0)
         .max_write_buffer_size(2 * MAX_FRAME);
-    let connector = Connector::Rustls(credentials.config(b"http/1.1")?);
+    let connector = credentials.wss_connector()?;
     let (mut socket, _) = tokio::time::timeout_at(
         deadline,
-        tokio_tungstenite::connect_async_tls_with_config(
-            endpoint,
-            Some(config),
-            true,
-            Some(connector),
-        ),
+        tokio_tungstenite::connect_async_tls_with_config(endpoint, Some(config), true, connector),
     )
     .await
     .map_err(|_| Error::DeadlineExceeded)?
     .map_err(|_| Error::Unauthenticated)?;
+    let device_uuid = route.device_uuid.as_ref().ok_or(Error::InvalidArgument)?;
+    tokio::time::timeout_at(
+        deadline,
+        prove_wss(&mut socket, credentials, device_uuid, AuthPurpose::Data),
+    )
+    .await
+    .map_err(|_| Error::DeadlineExceeded)??;
     tokio::time::timeout_at(
         deadline,
         socket.send(Message::Binary(hello.encode_to_vec().into())),
@@ -1570,28 +1711,27 @@ async fn connect_wss(
     hello: Envelope,
 ) -> Result<Connection, Error> {
     use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::{
-        Connector,
-        tungstenite::{Message, protocol::WebSocketConfig},
-    };
+    use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_FRAME))
         .max_frame_size(Some(MAX_FRAME))
         .write_buffer_size(0)
         .max_write_buffer_size(2 * MAX_FRAME);
-    let connector = Connector::Rustls(credentials.config(b"http/1.1")?);
+    let connector = credentials.wss_connector()?;
     let (mut socket, _) = tokio::time::timeout(
         Duration::from_secs(5),
-        tokio_tungstenite::connect_async_tls_with_config(
-            address,
-            Some(config),
-            true,
-            Some(connector),
-        ),
+        tokio_tungstenite::connect_async_tls_with_config(address, Some(config), true, connector),
     )
     .await
     .map_err(|_| Error::DeadlineExceeded)?
     .map_err(|_| Error::Unauthenticated)?;
+    let device_uuid = match hello.payload.as_ref() {
+        Some(v1::envelope::Payload::ClientHello(value)) => {
+            value.device_uuid.as_ref().ok_or(Error::InvalidArgument)?
+        }
+        _ => return Err(Error::InvalidArgument),
+    };
+    prove_wss(&mut socket, credentials, device_uuid, AuthPurpose::Control).await?;
     socket
         .send(Message::Binary(hello.encode_to_vec().into()))
         .await

@@ -1,13 +1,13 @@
 //! Axum-only binary WebSocket transport over the shared authenticated TLS listener.
 use super::{
     TransportError, TransportState,
+    auth::{AuthBudget, authenticate},
     session::Session,
-    tls::{PeerIdentity, TlsListener},
 };
 use axum::{
     Router,
     extract::{
-        ConnectInfo, State, WebSocketUpgrade,
+        State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode},
@@ -15,23 +15,27 @@ use axum::{
     routing::get,
 };
 use prost::Message as _;
+use rdc_protocol_wire::auth::AuthPurpose;
 use rdc_protocol_wire::{DecodeLimits, decode_data_envelope, decode_envelope, v1};
-use rustls::ServerConfig;
+use rdc_server_application::routing::VerifiedDevice;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::{net::TcpListener, sync::mpsc};
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, mpsc},
+};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 struct AppState {
     transport: Arc<TransportState>,
     shutdown: CancellationToken,
+    auth_budget: AuthBudget,
 }
 
 async fn upgrade(
-    ConnectInfo(peer): ConnectInfo<PeerIdentity>,
     State(state): State<AppState>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
@@ -44,7 +48,7 @@ async fn upgrade(
         .max_frame_size(1_048_576)
         .write_buffer_size(0)
         .max_write_buffer_size(1_049_600)
-        .on_upgrade(move |socket| handle(socket, peer, state))
+        .on_upgrade(move |socket| handle(socket, state))
 }
 
 async fn send_outgoing(
@@ -76,7 +80,7 @@ async fn receive_incoming(session: &mut Session, message: Message) -> Result<(),
 
 async fn attach_session(
     socket: &mut WebSocket,
-    peer: PeerIdentity,
+    peer: VerifiedDevice,
     transport: Arc<TransportState>,
 ) -> Option<(Session, mpsc::Receiver<rdc_protocol_wire::v1::Envelope>)> {
     let hello = tokio::time::timeout(Duration::from_secs(5), socket.recv()).await;
@@ -87,7 +91,7 @@ async fn attach_session(
         return None;
     };
     let (outgoing, receiver) = mpsc::channel(16);
-    let session = Session::attach(peer.0, hello, transport, outgoing)
+    let session = Session::attach(peer, hello, transport, outgoing)
         .await
         .ok()?;
     Some((session, receiver))
@@ -119,7 +123,17 @@ async fn drive_session(
     }
 }
 
-async fn handle(mut socket: WebSocket, peer: PeerIdentity, state: AppState) {
+async fn handle(mut socket: WebSocket, state: AppState) {
+    let Ok(peer) = authenticate(
+        &mut socket,
+        &state.transport,
+        &state.auth_budget,
+        AuthPurpose::Control,
+    )
+    .await
+    else {
+        return;
+    };
     let Some((mut session, receiver)) = attach_session(&mut socket, peer, state.transport).await
     else {
         return;
@@ -133,32 +147,25 @@ async fn handle(mut socket: WebSocket, peer: PeerIdentity, state: AppState) {
     session.detached().await;
 }
 
-/// A separate mTLS WSS endpoint for the *subordinate* data plane.
-/// A TLS client certificate alone never authorizes the auxiliary connection.
 async fn upgrade_data(
-    ConnectInfo(peer): ConnectInfo<PeerIdentity>,
     State(state): State<AppState>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    if headers.contains_key(axum::http::header::ORIGIN)
-        || !state
-            .transport
-            .data
-            .has_pending(peer.0.device_uuid, Instant::now())
-    {
+    // Device identity is proved in the first binary frames, not by proxy headers.
+    if headers.contains_key(axum::http::header::ORIGIN) {
         return StatusCode::FORBIDDEN.into_response();
     }
     ws.max_message_size(1_048_576)
         .max_frame_size(1_048_576)
         .write_buffer_size(0)
         .max_write_buffer_size(1_049_600)
-        .on_upgrade(move |socket| handle_data(socket, peer, state))
+        .on_upgrade(move |socket| handle_data(socket, state))
 }
 
 async fn data_session(
     socket: &mut WebSocket,
-    peer: PeerIdentity,
+    peer: VerifiedDevice,
     state: &AppState,
 ) -> Option<(rdc_server_application::routing::ConnectionLease, v1::Uuid)> {
     let read =
@@ -170,20 +177,20 @@ async fn data_session(
     let candidate = state
         .transport
         .data
-        .candidate_route(peer.0, &frame, Instant::now())
+        .candidate_route(peer, &frame, Instant::now())
         .ok()?;
     if !state.transport.routes.is_current(candidate).ok()?
-        || state.transport.lifecycle.revalidate(peer.0).await.is_err()
+        || state.transport.lifecycle.revalidate(peer).await.is_err()
     {
         return None;
     }
     let lease = state
         .transport
         .data
-        .attach(peer.0, &frame, Instant::now())
+        .attach(peer, &frame, Instant::now())
         .ok()?;
     if !state.transport.routes.is_current(lease).ok()?
-        || state.transport.lifecycle.revalidate(peer.0).await.is_err()
+        || state.transport.lifecycle.revalidate(peer).await.is_err()
     {
         if let Some(channel) = frame.data_channel_uuid.as_ref() {
             state.transport.data.detach(lease, channel);
@@ -346,7 +353,7 @@ fn cancelled_file_frame(
 
 async fn receive_data_frame(
     socket: &mut WebSocket,
-    peer: PeerIdentity,
+    peer: VerifiedDevice,
     state: &AppState,
     lease: rdc_server_application::routing::ConnectionLease,
     channel: &v1::Uuid,
@@ -368,7 +375,7 @@ async fn receive_data_frame(
     state
         .transport
         .lifecycle
-        .revalidate(peer.0)
+        .revalidate(peer)
         .await
         .map_err(|_| TransportError::Unauthenticated)?;
     if frame
@@ -490,19 +497,19 @@ async fn reap_data_streams(
 }
 
 async fn revalidate_data_connection(
-    peer: PeerIdentity,
+    peer: VerifiedDevice,
     state: &AppState,
     lease: rdc_server_application::routing::ConnectionLease,
     channel: &v1::Uuid,
 ) -> bool {
     state.transport.data.attached(lease, channel).is_ok()
         && state.transport.routes.is_current(lease).ok() == Some(true)
-        && state.transport.lifecycle.revalidate(peer.0).await.is_ok()
+        && state.transport.lifecycle.revalidate(peer).await.is_ok()
 }
 
 async fn drive_data(
     socket: &mut WebSocket,
-    peer: PeerIdentity,
+    peer: VerifiedDevice,
     state: &AppState,
     lease: rdc_server_application::routing::ConnectionLease,
     channel: &v1::Uuid,
@@ -540,7 +547,24 @@ async fn drive_data(
     }
 }
 
-async fn handle_data(mut socket: WebSocket, peer: PeerIdentity, state: AppState) {
+async fn handle_data(mut socket: WebSocket, state: AppState) {
+    let Ok(peer) = authenticate(
+        &mut socket,
+        &state.transport,
+        &state.auth_budget,
+        AuthPurpose::Data,
+    )
+    .await
+    else {
+        return;
+    };
+    if !state
+        .transport
+        .data
+        .has_pending(peer.device_uuid, Instant::now())
+    {
+        return;
+    }
     let Some((lease, channel)) = data_session(&mut socket, peer, &state).await else {
         return;
     };
@@ -553,31 +577,27 @@ async fn handle_data(mut socket: WebSocket, peer: PeerIdentity, state: AppState)
     .await;
 }
 
-/// Serve one Protobuf envelope per bounded binary WebSocket message.
+/// Serve two binary WebSocket channels behind Coolify TLS termination.
 ///
 /// # Errors
-/// Returns listener failure; identity comes solely from the verified TLS peer.
+/// An untrusted request is denied until its device key proves possession.
 pub async fn serve_wss(
     listener: TcpListener,
-    tls: Arc<ServerConfig>,
     state: Arc<TransportState>,
     shutdown: CancellationToken,
 ) -> Result<(), TransportError> {
-    let listener = TlsListener::new(listener, tls);
     let app = Router::new()
         .route("/device/v1/connect", get(upgrade))
         .route("/device/v1/data", get(upgrade_data))
         .with_state(AppState {
             transport: state,
             shutdown: shutdown.clone(),
+            auth_budget: Arc::new(Semaphore::new(64)),
         });
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<PeerIdentity>(),
-    )
-    .with_graceful_shutdown(shutdown.cancelled_owned())
-    .await
-    .map_err(|_| TransportError::Unavailable)
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown.cancelled_owned())
+        .await
+        .map_err(|_| TransportError::Unavailable)
 }
 
 #[cfg(test)]
@@ -585,10 +605,7 @@ mod data_wss_tests {
     use super::*;
     use crate::{live_routes::LiveRoutes, memory::MemoryStore};
     use futures_util::{SinkExt, StreamExt};
-    use rcgen::{
-        BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose,
-        IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType,
-    };
+    use rcgen::{KeyPair, PublicKeyData};
     use rdc_server_application::{
         ConnectionProjection, OperatingSystem, RegisteredDevice, routing::ConnectionLifecycle,
         terminals::CurrentTerminalRoute,
@@ -597,10 +614,12 @@ mod data_wss_tests {
         AccessGrant, DeviceRegistration, DeviceUuid, KeyFingerprint, PrincipalRef,
         route::ServerEpochUuid,
     };
-    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    use ring::{
+        rand::SystemRandom,
+        signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair},
+    };
     use sha2::{Digest, Sha256};
-    use tokio_tungstenite::{Connector, tungstenite::Message as ClientMessage};
-    use x509_parser::prelude::{FromDer, X509Certificate};
+    use tokio_tungstenite::tungstenite::Message as ClientMessage;
 
     struct NoopHandler;
     impl super::super::FrameHandler for NoopHandler {
@@ -626,98 +645,70 @@ mod data_wss_tests {
         }
     }
 
-    fn identity_certificate(
-        issuer: &Issuer<'_, &KeyPair>,
-        device_uuid: uuid::Uuid,
-    ) -> Result<(rcgen::Certificate, KeyPair), Box<dyn std::error::Error>> {
-        let key = KeyPair::generate()?;
-        let mut params = CertificateParams::new(Vec::<String>::new())?;
-        params.subject_alt_names = vec![SanType::URI(
-            format!("urn:rdc:device:{device_uuid}").try_into()?,
-        )];
-        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-        Ok((params.signed_by(&key, issuer)?, key))
-    }
-
     async fn dial(
         port: u16,
         path: &str,
-        config: Arc<rustls::ClientConfig>,
+        key: &KeyPair,
+        device_uuid: uuid::Uuid,
     ) -> Result<
         tokio_tungstenite::WebSocketStream<
             tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
         >,
         Box<dyn std::error::Error>,
     > {
-        let endpoint = format!("wss://localhost:{port}{path}");
-        let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(
-            endpoint,
-            None,
-            true,
-            Some(Connector::Rustls(config)),
+        use rdc_protocol_wire::auth::{AuthPurpose, proof_message};
+        let endpoint = format!("ws://127.0.0.1:{port}{path}");
+        let (mut socket, _) = tokio_tungstenite::connect_async(endpoint).await?;
+        let challenge = tokio::time::timeout(Duration::from_secs(3), socket.next())
+            .await?
+            .ok_or("missing proof challenge")??;
+        let ClientMessage::Binary(bytes) = challenge else {
+            return Err("expected binary proof challenge".into());
+        };
+        let challenge = v1::DeviceAuthChallenge::decode(bytes)?;
+        let purpose = if path.ends_with("/data") {
+            AuthPurpose::Data
+        } else {
+            AuthPurpose::Control
+        };
+        let message = proof_message(&challenge.nonce, device_uuid.as_bytes(), purpose)
+            .map_err(|_| "invalid challenge")?;
+        let random = SystemRandom::new();
+        let pair = EcdsaKeyPair::from_pkcs8(
+            &ECDSA_P256_SHA256_FIXED_SIGNING,
+            &key.serialize_der(),
+            &random,
         )
-        .await?;
+        .map_err(|_| "invalid signing key")?;
+        let signature = pair
+            .sign(&random, &message)
+            .map_err(|_| "signature failure")?;
+        let proof = v1::DeviceAuthProof {
+            device_uuid: Some(super::super::session::wire_uuid(device_uuid)),
+            public_key_spki: key.subject_public_key_info(),
+            signature: signature.as_ref().to_vec(),
+        };
+        socket
+            .send(ClientMessage::Binary(proof.encode_to_vec().into()))
+            .await?;
         Ok(socket)
     }
 
-    // One integrated acceptance fixture deliberately spans CA creation,
+    // One integrated acceptance fixture spans signed proof of possession,
     // both real WebSockets, negative authentication and binary data exchange.
     #[expect(
         clippy::too_many_lines,
-        reason = "This test verifies a complete mTLS control/data lifecycle in one owned fixture"
+        reason = "This test verifies a complete proof-authenticated control/data lifecycle"
     )]
     #[tokio::test]
-    async fn m_tls_data_upgrade_requires_live_control_nonce_and_rejects_replay()
+    async fn device_key_data_upgrade_requires_live_control_nonce_and_rejects_replay()
     -> Result<(), Box<dyn std::error::Error>> {
         let device_id = uuid::Uuid::new_v4();
-        let ca_key = KeyPair::generate()?;
-        let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
-        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-        let mut name = DistinguishedName::new();
-        name.push(DnType::CommonName, "RDC isolated transport test CA");
-        ca_params.distinguished_name = name;
-        let ca = ca_params.self_signed(&ca_key)?;
-        let issuer = Issuer::from_params(&ca_params, &ca_key);
-        let server_key = KeyPair::generate()?;
-        let mut server_params = CertificateParams::new(vec!["localhost".into()])?;
-        server_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-        let server = server_params.signed_by(&server_key, &issuer)?;
-        let (device, device_key) = identity_certificate(&issuer, device_id)?;
-        let (unregistered, unregistered_key) = identity_certificate(&issuer, uuid::Uuid::new_v4())?;
-        let (_, parsed) = X509Certificate::from_der(device.der().as_ref())
-            .map_err(|_| "certificate parse rejected")?;
-        let fingerprint = KeyFingerprint::new(Sha256::digest(parsed.public_key().raw).into());
-
-        let tls = super::super::tls_config_from_pem(
-            ca.pem().as_bytes(),
-            server.pem().as_bytes(),
-            server_key.serialize_pem().as_bytes(),
-            b"http/1.1",
-        )?;
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(ca.der().clone())?;
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let client = rustls::ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_root_certificates(roots)
-            .with_client_auth_cert(
-                vec![device.der().clone()],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(device_key.serialize_der())),
-            )?;
-        let client_config = Arc::new(client);
-        let mut other_roots = rustls::RootCertStore::empty();
-        other_roots.add(ca.der().clone())?;
-        let other_provider = Arc::new(rustls::crypto::ring::default_provider());
-        let other_config = rustls::ClientConfig::builder_with_provider(other_provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_root_certificates(other_roots)
-            .with_client_auth_cert(
-                vec![unregistered.der().clone()],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(unregistered_key.serialize_der())),
-            )?;
-        let other_config = Arc::new(other_config);
-
+        let other_id = uuid::Uuid::new_v4();
+        let device_key = KeyPair::generate()?;
+        let unregistered_key = KeyPair::generate()?;
+        let fingerprint =
+            KeyFingerprint::new(Sha256::digest(device_key.subject_public_key_info()).into());
         let registry = Arc::new(MemoryStore::default());
         let device_uuid = DeviceUuid::new(device_id)?;
         let mut registration =
@@ -764,9 +755,93 @@ mod data_wss_tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let shutdown = CancellationToken::new();
-        let server = tokio::spawn(serve_wss(listener, tls, state.clone(), shutdown.clone()));
+        let server = tokio::spawn(serve_wss(listener, state.clone(), shutdown.clone()));
 
-        let mut control = dial(port, "/device/v1/connect", client_config.clone()).await?;
+        // A registered SPKI cannot authenticate without the private key.
+        // Replaying a proof frame against a fresh challenge must also fail.
+        let endpoint = format!("ws://127.0.0.1:{port}/device/v1/connect");
+        let (mut forged, _) = tokio_tungstenite::connect_async(&endpoint).await?;
+        let first = tokio::time::timeout(Duration::from_secs(3), forged.next())
+            .await?
+            .ok_or("missing initial challenge")??;
+        let ClientMessage::Binary(bytes) = first else {
+            return Err("missing binary challenge".into());
+        };
+        let first_nonce = v1::DeviceAuthChallenge::decode(bytes)?.nonce;
+        let proof = v1::DeviceAuthProof {
+            device_uuid: Some(super::super::session::wire_uuid(device_id)),
+            public_key_spki: device_key.subject_public_key_info(),
+            signature: vec![0u8; 64],
+        };
+        forged
+            .send(ClientMessage::Binary(proof.encode_to_vec().into()))
+            .await?;
+        let result = tokio::time::timeout(Duration::from_secs(3), forged.next()).await?;
+        assert!(!matches!(result, Some(Ok(ClientMessage::Binary(_)))));
+        let (mut old_auth_socket, _) = tokio_tungstenite::connect_async(&endpoint).await?;
+        let next = tokio::time::timeout(Duration::from_secs(3), old_auth_socket.next())
+            .await?
+            .ok_or("missing second challenge")??;
+        let ClientMessage::Binary(bytes) = next else {
+            return Err("missing binary second challenge".into());
+        };
+        let second_nonce = v1::DeviceAuthChallenge::decode(bytes)?.nonce;
+        assert_ne!(first_nonce, second_nonce);
+        let random = SystemRandom::new();
+        let pair = EcdsaKeyPair::from_pkcs8(
+            &ECDSA_P256_SHA256_FIXED_SIGNING,
+            &device_key.serialize_der(),
+            &random,
+        )
+        .map_err(|_| "invalid replay test key")?;
+        let signed = rdc_protocol_wire::auth::proof_message(
+            &first_nonce,
+            device_id.as_bytes(),
+            AuthPurpose::Control,
+        )
+        .map_err(|_| "invalid replay test challenge")?;
+        let mut old_proof = proof;
+        old_proof.signature = pair
+            .sign(&random, &signed)
+            .map_err(|_| "replay test signing failed")?
+            .as_ref()
+            .to_vec();
+        old_auth_socket
+            .send(ClientMessage::Binary(old_proof.encode_to_vec().into()))
+            .await?;
+        let result = tokio::time::timeout(Duration::from_secs(3), old_auth_socket.next()).await?;
+        assert!(!matches!(result, Some(Ok(ClientMessage::Binary(_)))));
+
+        // A valid device signature for the data purpose is not a control credential.
+        let (mut cross_purpose, _) = tokio_tungstenite::connect_async(&endpoint).await?;
+        let challenge = tokio::time::timeout(Duration::from_secs(3), cross_purpose.next())
+            .await?
+            .ok_or("missing cross-purpose challenge")??;
+        let ClientMessage::Binary(bytes) = challenge else {
+            return Err("expected cross-purpose binary challenge".into());
+        };
+        let nonce = v1::DeviceAuthChallenge::decode(bytes)?.nonce;
+        let data_only =
+            rdc_protocol_wire::auth::proof_message(&nonce, device_id.as_bytes(), AuthPurpose::Data)
+                .map_err(|_| "invalid cross-purpose message")?;
+        let invalid_purpose = v1::DeviceAuthProof {
+            device_uuid: Some(super::super::session::wire_uuid(device_id)),
+            public_key_spki: device_key.subject_public_key_info(),
+            signature: pair
+                .sign(&random, &data_only)
+                .map_err(|_| "cross-purpose signing failed")?
+                .as_ref()
+                .to_vec(),
+        };
+        cross_purpose
+            .send(ClientMessage::Binary(
+                invalid_purpose.encode_to_vec().into(),
+            ))
+            .await?;
+        let denied = tokio::time::timeout(Duration::from_secs(3), cross_purpose.next()).await?;
+        assert!(!matches!(denied, Some(Ok(ClientMessage::Binary(_)))));
+
+        let mut control = dial(port, "/device/v1/connect", &device_key, device_id).await?;
         let hello = v1::Envelope {
             version: Some(v1::ProtocolVersion { major: 1, minor: 0 }),
             message_uuid: Some(super::super::session::wire_uuid(uuid::Uuid::new_v4())),
@@ -814,7 +889,7 @@ mod data_wss_tests {
             state
                 .data
                 .request_file(lease, silent_transfer, Instant::now())?;
-        let mut silent_data = dial(port, "/device/v1/data", client_config.clone()).await?;
+        let mut silent_data = dial(port, "/device/v1/data", &device_key, device_id).await?;
         let idle_end = tokio::time::timeout(Duration::from_secs(4), silent_data.next()).await?;
         assert!(!matches!(idle_end, Some(Ok(ClientMessage::Binary(_)))));
         state.data.cancel_file(lease, silent_transfer);
@@ -836,9 +911,13 @@ mod data_wss_tests {
         };
 
         // A different device cannot even upgrade the auxiliary WebSocket.
-        assert!(dial(port, "/device/v1/data", other_config).await.is_err());
+        let mut other = dial(port, "/device/v1/data", &unregistered_key, other_id).await?;
+        assert!(!matches!(
+            tokio::time::timeout(Duration::from_secs(3), other.next()).await?,
+            Some(Ok(ClientMessage::Binary(_)))
+        ));
 
-        let mut denied = dial(port, "/device/v1/data", client_config.clone()).await?;
+        let mut denied = dial(port, "/device/v1/data", &device_key, device_id).await?;
         let mut invalid_nonce = demand.nonce.clone();
         invalid_nonce[0] ^= 1;
         denied
@@ -852,7 +931,7 @@ mod data_wss_tests {
             Some(Ok(ClientMessage::Binary(_)))
         ));
 
-        let mut data = dial(port, "/device/v1/data", client_config.clone()).await?;
+        let mut data = dial(port, "/device/v1/data", &device_key, device_id).await?;
         data.send(ClientMessage::Binary(
             make_hello(demand.nonce.clone()).encode_to_vec().into(),
         ))
@@ -1064,7 +1143,11 @@ mod data_wss_tests {
         assert!(routes.is_current(lease).map_err(|e| format!("{e:?}"))?);
 
         // Consuming the nonce removes upgrade eligibility for this device.
-        assert!(dial(port, "/device/v1/data", client_config).await.is_err());
+        let mut late = dial(port, "/device/v1/data", &device_key, device_id).await?;
+        assert!(!matches!(
+            tokio::time::timeout(Duration::from_secs(3), late.next()).await?,
+            Some(Ok(ClientMessage::Binary(_)))
+        ));
 
         control.close(None).await?;
         tokio::time::timeout(Duration::from_secs(3), async {

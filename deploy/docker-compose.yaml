@@ -14,29 +14,19 @@ services:
     environment:
       RDC_DATABASE_URL: "sqlite:///var/lib/rdc/registry.db?mode=rwc"
       RDC_SERVICE_TOKEN: ${RDC_SERVICE_TOKEN:?}
-      RDC_TLS_CERT_FILE: /run/rdc/tls/server.pem
-      RDC_TLS_KEY_FILE: /run/rdc/tls/server.key
-      RDC_DEVICE_CA_FILE: /run/rdc/tls/device-ca.pem
-      RDC_DEVICE_GRPC_BIND: "0.0.0.0:9031"
-      RDC_DEVICE_WSS_BIND: "0.0.0.0:9032"
+      # Raw upstream WSS stays private to Nginx in the shared namespace.
+      RDC_DEVICE_WSS_BIND: "127.0.0.1:9032"
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:?}
       OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
     volumes:
       - rdc-state:/var/lib/rdc
-      - type: bind
-        source: ${RDC_TLS_DIRECTORY:?}
-        target: /run/rdc/tls
-        read_only: true
     # Nginx listens on port 8080 in this same namespace.
-    # Preview 18080 and mTLS device port 9032 are loopback-only.
-    # Remote device ingress requires separately reviewed TLS passthrough or
-    # a future application-level device authentication protocol.
+    # Only the private Nginx preview is host-published.
+    # Coolify handles HTTPS/WSS :443 -> Nginx 8080 -> server WSS 9032.
     ports:
       - "127.0.0.1:18080:8080"
-      - "127.0.0.1:9032:9032"
     expose:
       - "8080"
-      - "9031"
     healthcheck:
       # Only proves HTTP listener + anonymous denial; not browser/OIDC readiness.
       test: ["CMD-SHELL", "code=$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9030/api/v1/devices); [ \"$$code\" = 401 ]"]

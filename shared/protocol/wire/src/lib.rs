@@ -2,6 +2,7 @@
 
 use prost::Message;
 
+pub mod auth;
 mod validation;
 
 /// Generated adapter-facing wire types from the authoritative Protobuf source.

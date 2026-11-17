@@ -10,8 +10,8 @@ A device runs one RDC client process and initiates an outbound authenticated **c
 flowchart LR
     AI["AI agents / MCP clients"] --> S["RDC server"]
     IDP["External OIDC provider"] --> S
-    C -->|"outbound control WSS + mTLS"| S
-    C -->|"lazy auxiliary WSS + mTLS"| S
+    C -->|"outbound WSS + signed P-256 device proof"| S
+    C -->|"lazy WSS + signed P-256 device proof"| S
     C --> T["Terminal sessions"]
     C --> F["File transfers"]
     C -.->|"opt-in only"| P["Local HTTP / MCP service"]

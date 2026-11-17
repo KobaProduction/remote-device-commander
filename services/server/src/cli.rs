@@ -42,18 +42,12 @@ enum Command {
         #[arg(long, default_value = "unknown")]
         architecture: String,
     },
-    /// Approve the exact pending CSR/key and issue its client-only certificate.
+    /// Approve the enrolled P-256 public key without issuing a TLS certificate.
     Approve {
         #[arg(long)]
         device_uuid: String,
         #[arg(long)]
         csr: PathBuf,
-        #[arg(long)]
-        ca_cert: PathBuf,
-        #[arg(long)]
-        ca_key: PathBuf,
-        #[arg(long)]
-        output: PathBuf,
     },
     /// Grant or revoke ordinary per-device access for an issuer-scoped subject.
     GrantAccess {
@@ -98,13 +92,9 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             os,
             architecture,
         } => crate::administration::enroll(&device_uuid, label, &os, architecture, &csr).await,
-        Command::Approve {
-            device_uuid,
-            csr,
-            ca_cert,
-            ca_key,
-            output,
-        } => crate::administration::approve(&device_uuid, &csr, &ca_cert, &ca_key, &output).await,
+        Command::Approve { device_uuid, csr } => {
+            crate::administration::approve(&device_uuid, &csr).await
+        }
         Command::GrantAccess {
             device_uuid,
             issuer,

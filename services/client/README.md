@@ -25,6 +25,6 @@ cargo build --workspace --locked
 cargo check --locked -p rdc-client --no-default-features --features wss
 ```
 
-Full integrated checks live in `../../scripts/verify.sh`; it shares a single root compilation cache, while a direct service build may use `services/client/target/`. Native installation still requires explicit approved mTLS identity; the device HTTP/MCP proxy is disabled unless started with `--enable-http-proxy`.
+Full integrated checks live in `../../scripts/verify.sh`; it shares a single root compilation cache, while a direct service build may use `services/client/target/`. Native WSS installation requires an approved P-256 private key (`--client-key`) and a valid Coolify HTTPS origin. No device certificate is required; `--ca-cert` is an optional isolated/private edge TLS trust override. The device HTTP/MCP proxy remains disabled unless started with `--enable-http-proxy`.
 
 The Rust client makes outbound connections to RDC Server; it does not need an inbound listener. Check `../../docs/platforms.md` and `../../docs/data-channel.md` before shipping a platform build.

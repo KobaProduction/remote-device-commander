@@ -85,55 +85,57 @@ async fn spawn_device_listeners(
     shutdown: &CancellationToken,
     tasks: &mut tokio::task::JoinSet<Result<(), String>>,
 ) -> Result<(), Error> {
+    if ephemeral {
+        return Ok(());
+    }
+    let state =
+        TransportState::with_data(lifecycle, routes, gateway, TransportPolicy::default(), data);
+    // Only the internal Nginx reverse proxy may reach raw WSS. Coolify
+    // terminates HTTPS at the edge; device key possession is checked by WSS.
+    let wss = tokio::net::TcpListener::bind(device_bind("RDC_DEVICE_WSS_BIND", "127.0.0.1:9032")?)
+        .await?;
+    if !wss.local_addr()?.ip().is_loopback() {
+        return Err("device WSS must remain loopback-bound behind Coolify".into());
+    }
+    eprintln!(
+        "rdc-server device proof-of-possession WSS on {}",
+        wss.local_addr()?
+    );
+    let wss_shutdown = shutdown.clone();
+    let wss_state = Arc::clone(&state);
+    tasks.spawn(async move {
+        serve_wss(wss, wss_state, wss_shutdown)
+            .await
+            .map_err(|error| format!("{error:?}"))
+    });
+
+    // Legacy gRPC is opt-in and maintains its independent mTLS requirement.
+    // It is not part of the Coolify WSS deployment and never supplies WSS identity.
     let tls_values = [
         std::env::var("RDC_TLS_CERT_FILE").ok(),
         std::env::var("RDC_TLS_KEY_FILE").ok(),
         std::env::var("RDC_DEVICE_CA_FILE").ok(),
     ];
-    if tls_values.iter().any(Option::is_some) {
-        if ephemeral {
-            return Err("authenticated device listeners require persistent registry".into());
-        }
-        let [Some(cert), Some(key), Some(ca)] = tls_values else {
-            return Err(
-                "all of RDC_TLS_CERT_FILE, RDC_TLS_KEY_FILE and RDC_DEVICE_CA_FILE are required"
-                    .into(),
-            );
-        };
-        let cert = std::fs::read(cert)?;
-        let key = std::fs::read(key)?;
-        let ca = std::fs::read(ca)?;
-        let grpc_tls = tls_config_from_pem(&ca, &cert, &key, b"h2")
-            .map_err(|e| format!("device TLS configuration rejected: {e:?}"))?;
-        let wss_tls = tls_config_from_pem(&ca, &cert, &key, b"http/1.1")
-            .map_err(|e| format!("device TLS configuration rejected: {e:?}"))?;
-        let state =
-            TransportState::with_data(lifecycle, routes, gateway, TransportPolicy::default(), data);
-        let grpc =
-            tokio::net::TcpListener::bind(device_bind("RDC_DEVICE_GRPC_BIND", "127.0.0.1:9031")?)
-                .await?;
-        let wss =
-            tokio::net::TcpListener::bind(device_bind("RDC_DEVICE_WSS_BIND", "127.0.0.1:9032")?)
-                .await?;
-        eprintln!(
-            "rdc-server mTLS device listeners on {} and {}",
-            grpc.local_addr()?,
-            wss.local_addr()?
-        );
-        let grpc_state = state.clone();
-        let grpc_shutdown = shutdown.clone();
-        tasks.spawn(async move {
-            serve_grpc(grpc, grpc_tls, grpc_state, grpc_shutdown)
-                .await
-                .map_err(|e| format!("{e:?}"))
-        });
-        let wss_shutdown = shutdown.clone();
-        tasks.spawn(async move {
-            serve_wss(wss, wss_tls, state, wss_shutdown)
-                .await
-                .map_err(|e| format!("{e:?}"))
-        });
+    if tls_values.iter().all(Option::is_none) {
+        return Ok(());
     }
+    let [Some(cert), Some(key), Some(ca)] = tls_values else {
+        return Err("legacy gRPC requires all TLS certificate, key and device CA inputs".into());
+    };
+    let cert = std::fs::read(cert)?;
+    let key = std::fs::read(key)?;
+    let ca = std::fs::read(ca)?;
+    let grpc_tls = tls_config_from_pem(&ca, &cert, &key, b"h2")
+        .map_err(|error| format!("legacy gRPC TLS configuration rejected: {error:?}"))?;
+    let grpc =
+        tokio::net::TcpListener::bind(device_bind("RDC_DEVICE_GRPC_BIND", "127.0.0.1:9031")?)
+            .await?;
+    let grpc_shutdown = shutdown.clone();
+    tasks.spawn(async move {
+        serve_grpc(grpc, grpc_tls, state, grpc_shutdown)
+            .await
+            .map_err(|error| format!("{error:?}"))
+    });
     Ok(())
 }
 

@@ -17,8 +17,8 @@ AI / MCP consumer ---- MCP over HTTPS ----> Rust server
 Briareus ------------ MCP over HTTPS ----> Rust server
 HTTP / MCP host ------ HTTPS proxy route ----> Rust server
                                                 ^
-                                                | outbound control WSS + mTLS
-                                                | lazy auxiliary WSS + mTLS (files/HTTP)
+                                                | outbound WSS + device P-256 signed proof
+                                                | lazy WSS + signed proof (files/HTTP)
                                            Rust client
                                                 |
                               OS terminal, filesystem, local HTTP services

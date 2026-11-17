@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Ephemeral black-box RDC integration: actual binaries, SQLite, real TLS/WSS, MCP, HTTP/SSE."""
-import json, os, secrets, signal, socket, subprocess, sys, tempfile, threading, time, urllib.request, urllib.error
+"""Local Coolify-TLS relay + signed device WSS proof, SQLite, HTTP/MCP/SSE."""
+import json, os, secrets, signal, socket, socketserver, ssl, select, subprocess, sys, tempfile, threading, time, urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -19,7 +19,7 @@ SSE_RELEASE=threading.Event()
 PORTS=[]
 def port():
     s=socket.socket();s.bind(('127.0.0.1',0));p=s.getsockname()[1];s.close();PORTS.append(p);return p
-MGMT,WSS,GRPC,MCP,SSE=[port() for _ in range(5)]
+MGMT,WSS,TLS_PROXY,MCP,SSE=[port() for _ in range(5)]
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
@@ -35,6 +35,28 @@ class Handler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):pass
         else:
             self.send_response(404);self.send_header('Content-Length','0');self.end_headers()
+
+class TlsEdge(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    allow_reuse_address=True
+    daemon_threads=True
+
+class Relay(socketserver.BaseRequestHandler):
+    """No authentication at the TLS edge: RDC itself must prove device keys."""
+    def handle(self):
+        try:
+            with self.server.tls_context.wrap_socket(self.request,server_side=True) as incoming:
+                with socket.create_connection(('127.0.0.1',WSS),timeout=5) as backend:
+                    while True:
+                        # SSL has its own decrypted buffer; drain it before select.
+                        ready=([incoming] if incoming.pending() else
+                               select.select([incoming,backend],[],[],45)[0])
+                        if not ready:return
+                        for source in ready:
+                            payload=source.recv(65536)
+                            if not payload:return
+                            (backend if source is incoming else incoming).sendall(payload)
+        except (OSError,ssl.SSLError):
+            pass
 
 def cmd(label,args,env=None):
     cp=subprocess.run(args,env=env,cwd=ROOT,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=65)
@@ -76,7 +98,7 @@ def wait_started(url,token,deadline=30):
     raise RuntimeError(f'timeout waiting for HTTP listener: {url}')
 
 try:
-    print('START real RFC-compatible local mTLS/WSS + SQLite fixture; no Docker, no Serena',flush=True)
+    print('START local HTTPS edge relay + signed P-256 WSS proof + SQLite; no Docker',flush=True)
     for basename in ['ca','server','device']:
         cmd(basename+'-p256',['openssl','genpkey','-algorithm','EC','-pkeyopt','ec_paramgen_curve:P-256','-out',str(P/(basename+'.key'))])
     cmd('root CA',['openssl','req','-x509','-new','-sha256','-days','15','-key',str(P/'ca.key'),'-out',str(P/'ca.pem'),'-subj','/CN=RDC E2E Test CA','-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign,digitalSignature'])
@@ -91,26 +113,33 @@ try:
     env['RDC_DATABASE_URL']=f'sqlite://{P}/registry.db?mode=rwc'
     env['RDC_OPERATOR_SUBJECT']='e2e-operator'
     cmd('SQLite signed CSR enrollment',[str(SERVER),'enroll','--device-uuid',DEV,'--csr',str(P/'device.csr'),'--label','e2e-loopback-device','--os','linux','--architecture','x86_64'],env)
-    cmd('approve device and issue clientAuth-only certificate',[str(SERVER),'approve','--device-uuid',DEV,'--csr',str(P/'device.csr'),'--ca-cert',str(P/'ca.pem'),'--ca-key',str(P/'ca.key'),'--output',str(P/'device.pem')],env)
+    cmd('approve device public key without client certificate',[str(SERVER),'approve','--device-uuid',DEV,'--csr',str(P/'device.csr')],env)
     cmd('grant principal access to device',[str(SERVER),'grant-access','--device-uuid',DEV,'--issuer','rdc-internal','--subject','service'],env)
-    service=env.copy(); service.update({'RDC_SERVICE_TOKEN':GATEWAY_TOKEN,'RDC_DEVICE_WSS_BIND':f'127.0.0.1:{WSS}','RDC_DEVICE_GRPC_BIND':f'127.0.0.1:{GRPC}','RDC_TLS_CERT_FILE':str(P/'server.pem'),'RDC_TLS_KEY_FILE':str(P/'server.key'),'RDC_DEVICE_CA_FILE':str(P/'ca.pem')})
+    service=env.copy(); service.update({'RDC_SERVICE_TOKEN':GATEWAY_TOKEN,'RDC_DEVICE_WSS_BIND':f'127.0.0.1:{WSS}'})
     spawned('rdc-server',[str(SERVER),'serve','--bind',f'127.0.0.1:{MGMT}','--trusted-service'],service)
     upstream=env.copy();upstream.update({'RDC_SERVICE_TOKEN':UPSTREAM_TOKEN})
     spawned('mcp-server',[str(SERVER),'serve','--bind',f'127.0.0.1:{MCP}','--trusted-service','--ephemeral'],upstream)
     http=HTTP(('127.0.0.1',SSE),Handler)
     threading.Thread(target=http.serve_forever,daemon=True).start()
+    tls_context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls_context.minimum_version=ssl.TLSVersion.TLSv1_3
+    tls_context.load_cert_chain(str(P/'server.pem'),str(P/'server.key'))
+    proxy=TlsEdge(('127.0.0.1',TLS_PROXY),Relay)
+    proxy.tls_context=tls_context
+    threading.Thread(target=proxy.serve_forever,daemon=True).start()
+    print('PASS local TLS-terminating edge forwards raw WSS to RDC',flush=True)
     wait_started(f'http://127.0.0.1:{MGMT}/api/v1/devices',GATEWAY_TOKEN)
     wait_started(f'http://127.0.0.1:{MCP}/api/v1/devices',UPSTREAM_TOKEN)
     print('PASS both actual RDC server HTTP listeners + local HTTP/SSE fixture',flush=True)
     (P/'files').mkdir()
-    cli=spawned('rdc-client',[str(CLIENT),'--server',f'wss://localhost:{WSS}/device/v1/connect','--transport','wss','--device-uuid',DEV,'--ca-cert',str(P/'ca.pem'),'--client-cert',str(P/'device.pem'),'--client-key',str(P/'device.key'),'--file-root',str(P/'files'),'--enable-http-proxy'],env)
+    cli=spawned('rdc-client',[str(CLIENT),'--server',f'wss://localhost:{TLS_PROXY}/device/v1/connect','--transport','wss','--device-uuid',DEV,'--ca-cert',str(P/'ca.pem'),'--client-key',str(P/'device.key'),'--file-root',str(P/'files'),'--enable-http-proxy'],env)
     deadline=time.monotonic()+27
     while time.monotonic()<deadline:
         _,body,_=fetch(f'http://127.0.0.1:{MGMT}/api/v1/devices',token=GATEWAY_TOKEN)
         try:
             v=json.loads(body)
             if any(item.get('device_uuid')==DEV and item.get('connectivity')=='online' and item.get('capabilities',{}).get('http_proxy') is True for item in v.get('items',[])):
-                print('PASS actual enrolled RDC client online over mTLS control WSS',flush=True);break
+                print('PASS actual enrolled RDC client online via signed-key control WSS',flush=True);break
         except ValueError:pass
         if cli.poll() is not None:raise RuntimeError('RDC client exited during connection')
         time.sleep(0.3)
@@ -131,7 +160,7 @@ try:
     sdk_bins=[q for q in (ROOT/'target/debug/deps').glob('mcp_smoke-*') if q.is_file() and os.access(q,os.X_OK)]
     assert sdk_bins, 'official rmcp SDK fixture executable not compiled'
     sdk_bin=max(sdk_bins,key=lambda q:q.stat().st_mtime)
-    cmd('official rmcp 2026-07-28 SDK initializes and tools/list and denied tools/call across BOTH real mTLS WSS links',
+    cmd('official rmcp 2026-07-28 SDK tools/list and denied tools/call over signed-key control/data WSS through a TLS edge',
         [str(sdk_bin),'--ignored','--exact','sdk_gateway::official_sdk_reaches_real_client_through_both_wss_channels','--nocapture'],sdk_env)
     unauthorized,_,_=fetch(murl,GATEWAY_TOKEN,'POST',mcpbody,timeout=15)
     assert unauthorized==401,unauthorized
@@ -164,9 +193,9 @@ try:
     os.killpg(cli.pid,signal.SIGTERM)
     cli.wait(timeout=6)
     off=spawned('rdc-client-proxy-disabled',[
-        str(CLIENT),'--server',f'wss://localhost:{WSS}/device/v1/connect',
+        str(CLIENT),'--server',f'wss://localhost:{TLS_PROXY}/device/v1/connect',
         '--transport','wss','--device-uuid',DEV,
-        '--ca-cert',str(P/'ca.pem'),'--client-cert',str(P/'device.pem'),
+        '--ca-cert',str(P/'ca.pem'),
         '--client-key',str(P/'device.key'),'--file-root',str(P/'files'),
     ],env)
     deadline=time.monotonic()+22
@@ -183,6 +212,25 @@ try:
     code,body,_=fetch(f'{base}/{SSE}/http/health',GATEWAY_TOKEN,timeout=8)
     assert code==409,(code,body[:100])
     print('PASS proxy disabled after client restart without opt-in; server rejects HTTP Gateway with 409',flush=True)
+    cmd('revoke registered device public key',[str(SERVER),'revoke-device','--device-uuid',DEV],env)
+    deadline=time.monotonic()+15
+    while time.monotonic()<deadline:
+        _,body,_=fetch(f'http://127.0.0.1:{MGMT}/api/v1/devices',token=GATEWAY_TOKEN)
+        view=json.loads(body)
+        matching=[item for item in view.get('items',[]) if item.get('device_uuid')==DEV]
+        if matching and matching[0].get('connectivity')=='offline':
+            break
+        time.sleep(0.35)
+    else:
+        raise RuntimeError('revoked device retained its live route')
+    # The client keeps reconnecting with a real P-256 signature, but a
+    # previously approved now-revoked key must not restore connectivity.
+    time.sleep(1.5)
+    _,body,_=fetch(f'http://127.0.0.1:{MGMT}/api/v1/devices',token=GATEWAY_TOKEN)
+    view=json.loads(body)
+    matching=[item for item in view.get('items',[]) if item.get('device_uuid')==DEV]
+    assert matching and matching[0].get('connectivity')=='offline',matching
+    print('PASS device revocation closes live WSS route and rejects signed reconnect',flush=True)
     print('ALL LIVE E2E CHECKS PASSED',flush=True)
 except BaseException as error:
     print('LIVE E2E FAILURE:',repr(error),flush=True)
@@ -190,6 +238,7 @@ except BaseException as error:
         print('LOG '+name+':\n'+(P/(name+'.log')).read_text(errors='replace')[-2800:],flush=True)
     sys.exit(1)
 finally:
+    if 'proxy' in locals():proxy.shutdown();proxy.server_close()
     if 'http' in locals():http.shutdown();http.server_close()
     for name,proc,log in reversed(procs):
         if proc.poll() is None:
@@ -198,4 +247,4 @@ finally:
             except subprocess.TimeoutExpired:os.killpg(proc.pid,signal.SIGKILL);proc.wait(timeout=3)
         log.close()
     TEMPDIR.cleanup()
-    print('CLEANUP: both RDC servers, RDC client, local listener, generated secrets and SQLite fixture removed',flush=True)
+    print('CLEANUP: RDC servers, client, TLS edge relay, temporary secrets and SQLite fixture removed',flush=True)

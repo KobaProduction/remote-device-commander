@@ -1,15 +1,13 @@
 //! Local operator administration, distinct from external provider provisioning.
 use rdc_server_adapters::{
-    enrollment::{inspect_csr, issue_device_certificate},
-    live_routes::LiveRoutes,
-    persistence::SeaRegistry,
+    enrollment::inspect_csr, live_routes::LiveRoutes, persistence::SeaRegistry,
 };
 use rdc_server_application::{
     OperatingSystem,
     registry::{Administrator, Enrollment, RegistryCommands},
 };
 use rdc_server_domain::{DeviceUuid, PrincipalRef, route::ServerEpochUuid};
-use std::{io::Write, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 type Error = Box<dyn std::error::Error>;
 
 pub fn database_url() -> Result<String, Error> {
@@ -69,35 +67,16 @@ pub async fn enroll(
     println!("pending enrollment {device_uuid}");
     Ok(())
 }
-pub async fn approve(
-    device_uuid: &str,
-    csr: &Path,
-    ca_cert: &Path,
-    ca_key: &Path,
-    output: &Path,
-) -> Result<(), Error> {
+pub async fn approve(device_uuid: &str, csr: &Path) -> Result<(), Error> {
     let input = std::fs::read(csr)?;
     let verified = inspect_csr(&input)?;
     let device_uuid = device(device_uuid)?;
-    let certificate = issue_device_certificate(
-        &input,
-        device_uuid,
-        &std::fs::read_to_string(ca_cert)?,
-        &std::fs::read_to_string(ca_key)?,
-    )?;
-    let mut file = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(output)?;
     let (_, commands) = commands().await?;
     commands
         .approve(&actor()?, device_uuid, verified.csr_sha256, verified.key)
         .await
-        .map_err(|e| format!("approval rejected: {e:?}"))?;
-    file.write_all(certificate.as_bytes())
-        .map_err(|_| "approval committed but certificate output failed")?;
-    file.sync_all()?;
-    println!("approved enrollment {}", device_uuid.value());
+        .map_err(|error| format!("approval rejected: {error:?}"))?;
+    println!("approved device public key {}", device_uuid.value());
     Ok(())
 }
 pub async fn grant(

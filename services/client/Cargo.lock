@@ -952,6 +952,7 @@ dependencies = [
  "rdc-client-application",
  "rdc-client-domain",
  "rdc-protocol-wire",
+ "ring",
  "rustls",
  "rustls-pemfile",
  "sha2",

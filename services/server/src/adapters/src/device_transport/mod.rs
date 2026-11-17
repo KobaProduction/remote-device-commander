@@ -1,4 +1,6 @@
-//! TLS-authenticated device transports sharing one Protobuf and lifecycle.
+//! Device transports share validated Protobuf and one registry-backed lifecycle.
+//! Coolify WSS authenticates a signed application challenge; optional legacy gRPC uses mTLS.
+mod auth;
 mod data;
 #[cfg(test)]
 mod fixture;
@@ -115,8 +117,8 @@ impl TransportState {
         )
     }
 
-    /// Share an existing authorization-bound data admission registry with
-    /// the file/proxy gateway and the mTLS data listener.
+    /// Share authorization-bound data admission with file/proxy gateways
+    /// and the signed-challenge auxiliary WSS listener.
     #[must_use]
     pub fn with_data(
         lifecycle: Arc<ConnectionLifecycle>,

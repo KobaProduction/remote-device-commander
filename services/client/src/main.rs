@@ -12,7 +12,7 @@ async fn main() -> ExitCode {
     }
     if args.as_slice() == ["--help"] {
         println!(
-            "rdc-client --version | --self-check\nrdc-client --server URL --transport grpc|wss --device-uuid UUID --ca-cert PATH --client-cert PATH --client-key PATH --file-root PATH [--once]\nOnly approved mTLS identity can connect; HTTP proxy is off by default."
+            "rdc-client --version | --self-check\nrdc-client --server wss://host/device/v1/connect --transport wss --device-uuid UUID --client-key PKCS8_PATH --file-root PATH [--ca-cert TEST_CA] [--once]\nWSS uses Coolify HTTPS and a registered P-256 device key. --client-cert is only for legacy gRPC; HTTP proxy is off by default."
         );
         return ExitCode::SUCCESS;
     }

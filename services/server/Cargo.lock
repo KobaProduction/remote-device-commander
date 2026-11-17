@@ -2772,6 +2772,7 @@ dependencies = [
  "rdc-server-application",
  "rdc-server-domain",
  "reqwest",
+ "ring",
  "rmcp",
  "rustls",
  "rustls-pemfile",

@@ -2,8 +2,8 @@ syntax = "proto3";
 
 package rdc.device.v1;
 
-// Both transports carry this exact envelope. TLS-authenticated identity is
-// authoritative; a claimed UUID or capability never authenticates its sender.
+// Both transports carry one envelope. Coolify WSS uses a registered P-256
+// public key to prove device identity in a fresh, purpose-bound challenge.
 service DeviceChannel {
   rpc Connect(stream Envelope) returns (stream Envelope);
 }
@@ -12,6 +12,15 @@ service DeviceChannel {
 message Uuid { bytes value = 1; }
 
 message ProtocolVersion { uint32 major = 1; uint32 minor = 2; }
+
+// Sent before control/data envelopes over TLS-terminated WSS.
+message DeviceAuthChallenge { bytes nonce = 1; }
+// Signature of a domain-separated nonce binds the UUID to the enrolled key.
+message DeviceAuthProof {
+  Uuid device_uuid = 1;
+  bytes public_key_spki = 2;
+  bytes signature = 3;
+}
 
 // The server assigns epoch and generation only after authenticating the device.
 message RouteFence {
@@ -351,7 +360,7 @@ message ProxyEvent {
 
 
 // Auxiliary WSS is a separate outbound TLS socket bound to the live control
-// route. These tags are additive; transport/mTLS admission is NOT granted by
+// route. These tags are additive; signed device admission is NOT granted by
 // Protobuf decoding or by possession of a channel/session UUID.
 enum DataChannelPhase {
   DATA_CHANNEL_PHASE_UNSPECIFIED = 0;
@@ -411,7 +420,7 @@ message TransferAck {
 }
 
 // One binary WSS frame per bounded Protobuf DataEnvelope. The first inbound
-// frame MUST be Hello; no data is accepted until a mTLS+nonce+fence-verified
+// frame MUST be Hello; no data is accepted until a signed-proof+nonce+fence-verified
 // Welcome. Transfer/proxy data, credit and stream endings are checked against
 // the owning admission record before any side effect.
 message DataEnvelope {
