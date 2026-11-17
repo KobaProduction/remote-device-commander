@@ -85,14 +85,17 @@ try:
     cmd('server TLS certificate',['openssl','x509','-req','-in',str(P/'server.csr'),'-CA',str(P/'ca.pem'),'-CAkey',str(P/'ca.key'),'-CAcreateserial','-out',str(P/'server.pem'),'-days','15','-sha256','-extfile',str(P/'server.ext')])
     cmd('device CSR',['openssl','req','-new','-sha256','-key',str(P/'device.key'),'-out',str(P/'device.csr'),'-subj','/CN=RDC e2e device'])
     env=os.environ.copy()
+    # Never inherit the removed issuer/subject settings from the operator shell.
+    env.pop('RDC_SERVICE_ISSUER', None)
+    env.pop('RDC_SERVICE_SUBJECT', None)
     env['RDC_DATABASE_URL']=f'sqlite://{P}/registry.db?mode=rwc'
     env['RDC_OPERATOR_SUBJECT']='e2e-operator'
     cmd('SQLite signed CSR enrollment',[str(SERVER),'enroll','--device-uuid',DEV,'--csr',str(P/'device.csr'),'--label','e2e-loopback-device','--os','linux','--architecture','x86_64'],env)
     cmd('approve device and issue clientAuth-only certificate',[str(SERVER),'approve','--device-uuid',DEV,'--csr',str(P/'device.csr'),'--ca-cert',str(P/'ca.pem'),'--ca-key',str(P/'ca.key'),'--output',str(P/'device.pem')],env)
-    cmd('grant principal access to device',[str(SERVER),'grant-access','--device-uuid',DEV,'--issuer','e2e-issuer','--subject','e2e-subject'],env)
-    service=env.copy(); service.update({'RDC_SERVICE_TOKEN':GATEWAY_TOKEN,'RDC_SERVICE_ISSUER':'e2e-issuer','RDC_SERVICE_SUBJECT':'e2e-subject','RDC_DEVICE_WSS_BIND':f'127.0.0.1:{WSS}','RDC_DEVICE_GRPC_BIND':f'127.0.0.1:{GRPC}','RDC_TLS_CERT_FILE':str(P/'server.pem'),'RDC_TLS_KEY_FILE':str(P/'server.key'),'RDC_DEVICE_CA_FILE':str(P/'ca.pem')})
+    cmd('grant principal access to device',[str(SERVER),'grant-access','--device-uuid',DEV,'--issuer','rdc-internal','--subject','service'],env)
+    service=env.copy(); service.update({'RDC_SERVICE_TOKEN':GATEWAY_TOKEN,'RDC_DEVICE_WSS_BIND':f'127.0.0.1:{WSS}','RDC_DEVICE_GRPC_BIND':f'127.0.0.1:{GRPC}','RDC_TLS_CERT_FILE':str(P/'server.pem'),'RDC_TLS_KEY_FILE':str(P/'server.key'),'RDC_DEVICE_CA_FILE':str(P/'ca.pem')})
     spawned('rdc-server',[str(SERVER),'serve','--bind',f'127.0.0.1:{MGMT}','--trusted-service'],service)
-    upstream=env.copy();upstream.update({'RDC_SERVICE_TOKEN':UPSTREAM_TOKEN,'RDC_SERVICE_ISSUER':'e2e-upstream','RDC_SERVICE_SUBJECT':'e2e-upstream-subject'})
+    upstream=env.copy();upstream.update({'RDC_SERVICE_TOKEN':UPSTREAM_TOKEN})
     spawned('mcp-server',[str(SERVER),'serve','--bind',f'127.0.0.1:{MCP}','--trusted-service','--ephemeral'],upstream)
     http=HTTP(('127.0.0.1',SSE),Handler)
     threading.Thread(target=http.serve_forever,daemon=True).start()

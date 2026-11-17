@@ -14,8 +14,6 @@ services:
     environment:
       RDC_DATABASE_URL: "sqlite:///var/lib/rdc/registry.db?mode=rwc"
       RDC_SERVICE_TOKEN: ${RDC_SERVICE_TOKEN:?}
-      RDC_SERVICE_ISSUER: ${RDC_SERVICE_ISSUER:?}
-      RDC_SERVICE_SUBJECT: ${RDC_SERVICE_SUBJECT:?}
       RDC_TLS_CERT_FILE: /run/rdc/tls/server.pem
       RDC_TLS_KEY_FILE: /run/rdc/tls/server.key
       RDC_DEVICE_CA_FILE: /run/rdc/tls/device-ca.pem
@@ -30,10 +28,12 @@ services:
         target: /run/rdc/tls
         read_only: true
     # Nginx listens on port 8080 in this same namespace.
-    # The 18080 preview and 9032 mTLS port are loopback-only by default.
+    # Preview 18080 and mTLS device port 9032 are loopback-only.
+    # Remote device ingress requires separately reviewed TLS passthrough or
+    # a future application-level device authentication protocol.
     ports:
       - "127.0.0.1:18080:8080"
-      - "${RDC_WSS_PUBLISH_IP:-127.0.0.1}:9032:9032"
+      - "127.0.0.1:9032:9032"
     expose:
       - "8080"
       - "9031"

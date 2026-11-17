@@ -2,13 +2,15 @@
 
 One **existing** repository and workspace: `KobaProduction/remote-device-commander`.
 This folder contains deployment definitions; it is **not** another project.
-Source is not a production release and **no live Coolify resource has been changed**.
+This is a private pilot, not a production release. The existing Coolify resource
+is Git-backed; a previous deployment was blocked by missing required values
+before RDC image build. Do not create another resource.
 
 ## What runs
 
 | Container | Purpose | Reachability |
 | --- | --- | --- |
-| `server` | Rust RDC Server, SQLite registry, device mTLS WSS/gRPC and OTLP exporters | Management HTTP **127.0.0.1:9030** inside its network namespace; WSS **9032** directly from approved device networks |
+| `server` | Rust RDC Server, SQLite registry, device mTLS WSS/gRPC and OTLP exporters | Management HTTP **127.0.0.1:9030** inside the container network namespace; device mTLS WSS **127.0.0.1:9032** on the Docker host only |
 | `web` | Vue production assets served by **Nginx**, same-origin HTTP reverse proxy | Nginx listens on port **8080 inside the server network namespace**; no independent Docker network or host port |
 | optional `rdc-client` | Build from `services/client/Dockerfile` to test an **isolated Linux container** as a device | Not part of default Compose. Native device clients run on Windows/Linux machines |
 
@@ -26,8 +28,14 @@ Nginx terminate or replace the **device mTLS WSS** on TCP `9032`.
 
 ## Critical current limitations
 
-- The server already validates a technical Bearer credential and per-device
-  grants, and authenticates device WSS with mTLS.
+- The server already validates a private technical Bearer credential and per-device
+  grants. Like Briareus V1, only the service token is operator-supplied:
+  `RDC_SERVICE_TOKEN`. Its principal is the fixed internal
+  `issuer=rdc-internal, subject=service`, **not** an OIDC user or provider.
+  Device WSS currently requires mTLS with a verified certificate **per device**.
+  Coolify TLS protects browser HTTPS, but ordinary HTTP reverse-proxy TLS
+  termination cannot replace RDC's client-certificate verification.
+  Do not remove mTLS without a tested replacement device identity protocol.
 - **Human browser OIDC/BFF sessions are not implemented.** The Vue app is
   currently a device-inventory foundation. Its management requests return
   **401 without a supported browser session**. Publishing a domain or adding
@@ -65,15 +73,16 @@ private key material, and local runtime data to avoid multi-gigabyte copies.
 | Key in Coolify/Compose | Required | Destination/meaning |
 | --- | --- | --- |
 | `RDC_SERVICE_TOKEN` | Yes, **secret** | Only the `server` container; technical Bearer identity, **never** the browser or Nginx |
-| `RDC_SERVICE_ISSUER` | Yes | Issuer string of the selected technical identity, same as device grants |
-| `RDC_SERVICE_SUBJECT` | Yes | Subject string of the same technical identity |
 | `RDC_TLS_DIRECTORY` | Yes | Absolute directory **on destination Docker host**, containing `server.pem`, `server.key`, `device-ca.pem` |
 | `OTEL_ENDPOINT` | Yes | Collector URL reachable **from the server container**, typically OTLP/HTTP on port 4318; mapped to `OTEL_EXPORTER_OTLP_ENDPOINT` |
-| `RDC_WSS_PUBLISH_IP` | Optional, default `127.0.0.1` | Bind address on Docker **host** for TCP 9032; use a firewall-restricted VPN/interface IP for off-host devices |
 
 `RDC_DATABASE_URL=sqlite:///var/lib/rdc/registry.db?mode=rwc` and
 `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` are stable deployment values
-inside Compose, not redundant operator inputs.
+inside Compose, not redundant operator inputs. For a technical gateway caller,
+create device access grants for `--issuer rdc-internal --subject service`;
+**do not** grant that internal principal broader permissions than needed.
+`OIDC_ISSUER_URL` is a separate future external OIDC verification input,
+not an alias for the removed `RDC_SERVICE_ISSUER`.
 
 Configure secret value and scope in the approved Coolify/secret provider.
 For a private pilot, avoid new/duplicate shared identities. Do not put
@@ -83,8 +92,11 @@ Required may still be marked Required after being filled.
 
 ### TLS and storage prerequisite
 
-On the selected destination host provision an operator-controlled directory
-with these **exact filenames**:
+The current Compose expects a read-only certificate directory bound into the
+server container. It may be provisioned as protected container-managed files
+or storage when the Compose/Coolify mount contract is migrated and verified;
+**the private keys must not be embedded in a published Docker image**.
+For the current host-directory mount, provide these **exact filenames**:
 
 - `server.pem`: trusted serverAuth certificate with SAN matching the actual
   hostname used by the RDC Client WSS URL.
@@ -107,17 +119,14 @@ the actual shutdown code can drain WSS and flush bounded OTLP providers.
 
 ## Coolify — exact setup steps
 
-1. First **publish the integrated and validated RDC source** to the
-   intended Git ref. The development checkout currently contains uncommitted
-   Rust/TS/protocol changes plus these new deployment files; Coolify cannot
-   build an uncommitted checkout through Git. Do not publish the deployment
-   definition against an incompatible earlier commit.
-2. In the intended Coolify instance/environment, create **one** Git-backed
-   **Docker Compose Application** from private repository
-   `KobaProduction/remote-device-commander`. A suitable candidate is
-   **koba → tambov** if that is the chosen operator target; do not
-   accidentally create the resource on `intens`, another server, or a
-   separate RDC project.
+1. Deploy only a **published and validated RDC source revision** from
+   `KobaProduction/remote-device-commander` on branch `main`.
+   The service workspaces are published; check the intended commit before
+   every deployment. Do not build uncommitted workspace changes.
+2. Reuse the **existing** Coolify Git-backed Docker Compose application
+   `Remote Device Commander` under `Koba Infrastructure / production` on
+   the Tambov server. Do **not** create another RDC resource or select
+   another destination.
 3. Select the reviewed Git branch (normally `main`). Set
    **Base Directory** to `/deploy` and
    **Compose Location** to `/docker-compose.coolify.yaml`.
@@ -130,18 +139,21 @@ the actual shutdown code can drain WSS and flush bounded OTLP providers.
    `server:8080` managed route. **Reject a parser result that injects
    `web.networks` alongside `network_mode`, loses `extends` files,
    maps a public domain directly to 9030, or makes a second public web API.**
-5. In resource Environment Variables set the five required operator inputs
+5. In resource Environment Variables set the three required operator inputs
    above, using an approved protected credential reference for
    `RDC_SERVICE_TOKEN`. `OTEL_ENDPOINT` must be a reachable collector;
    if the collector is in another Coolify resource/network, verify actual
    network connectivity/approved predefined-network membership or use a
    trusted reachable HTTPS OTLP endpoint. Do not assume a network display
    label creates connectivity.
-6. Use `RDC_WSS_PUBLISH_IP=127.0.0.1` during local-only verification. For
-   a **real remote client**, change it to an explicitly approved Docker-host
-   interface IP with a firewall allowing **only approved device networks**
-   to TCP 9032. This TCP route is **separate** from Coolify HTTP domain
-   routing and must preserve device mTLS end to end.
+6. Device mTLS WSS remains bound to host loopback `127.0.0.1:9032`.
+   There is no configurable host publish IP. Real remote-device ingress
+   is not available with this pilot configuration. Before enabling it,
+   implement and validate a specific route preserving client-certificate
+   identity (for example TCP TLS passthrough), or replace mTLS with an
+   independently reviewed application-level device proof-of-possession
+   protocol over Coolify HTTPS/WSS. Do not publish plain WSS or a generic
+   HTTP proxy path as if either provided mutual TLS.
 7. Ensure the generated Coolify URL for `SERVICE_URL_SERVER_8080` is
    private/restricted for the current pilot, or **do not activate the
    public route**. Browser OIDC/BFF is missing. Do not confuse a
@@ -184,7 +196,8 @@ docker compose -f docker-compose.yaml ps
 ```
 
 Defaults expose only `127.0.0.1:18080` for **private UI preview** and
-`127.0.0.1:9032` for mTLS device connection. Both Docker mappings are
+`127.0.0.1:9032` for local/SSH-tunneled mTLS device testing. Remote device
+clients cannot connect directly until a separately approved ingress exists. Both Docker mappings are
 owned by the **server** service because Nginx shares its network namespace.
 If using an SSH tunnel, point the browser at the local forwarded 18080.
 The preview UI is **not authenticated/functional** until BFF is added.
@@ -226,13 +239,16 @@ The preview UI is **not authenticated/functional** until BFF is added.
 - **Implemented in service-owned folders:** Nginx/Dockerfile in frontend,
   Rust Dockerfile in server; **in deploy/** one generic Compose and one Coolify extends entrypoint,
   private preview port, direct mTLS WSS port, SQLite volume and OTLP input.
-- **Still to verify:** real Docker build/config and container run on an
-  approved host; actual Coolify parser/network_mode handling and private
-  ingress restrictions; TLS volume permissions; real collector delivery;
-  remote Windows/Linux client; external OAuth/OIDC BFF and complete panel.
-- **Not done:** no Coolify resources created/restarted, no Git
-  commit/push, no host TLS secrets provisioned, no public production route
-  activated.
+- **Still to verify:** real Docker image build and container startup on
+  the approved server; actual Coolify parser/network_mode handling and private
+  ingress restrictions; TLS volume permissions; remote device ingress;
+  real collector delivery; physical Windows/Linux device acceptance;
+  external OAuth/OIDC BFF and complete panel.
+- **Current deployment status:** the source has been committed to `main`,
+  and an existing Coolify resource has attempted an automatic deployment.
+  It failed before RDC image building because required secret, TLS directory
+  and OTLP endpoint values were missing. No RDC runtime containers, live TLS
+  secrets or public production route have been accepted.
 
 The authoritative project plan/acceptance remains
 `https://github.com/KobaProduction/remote-device-commander/issues/10`.

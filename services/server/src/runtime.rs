@@ -247,12 +247,8 @@ fn credential(enabled: bool) -> Result<Option<ServiceCredential>, Error> {
         return Ok(None);
     }
     let token = std::env::var("RDC_SERVICE_TOKEN").map_err(|_| "RDC_SERVICE_TOKEN is required")?;
-    let issuer =
-        std::env::var("RDC_SERVICE_ISSUER").map_err(|_| "RDC_SERVICE_ISSUER is required")?;
-    let subject =
-        std::env::var("RDC_SERVICE_SUBJECT").map_err(|_| "RDC_SERVICE_SUBJECT is required")?;
-    Ok(Some(ServiceCredential::new(
-        token,
-        PrincipalRef::new(issuer, subject)?,
-    )?))
+    // The technical Bearer credential is not an OIDC identity. Keep its
+    // fixed internal principal separate from external issuer-scoped users.
+    let principal = PrincipalRef::new("rdc-internal".into(), "service".into())?;
+    Ok(Some(ServiceCredential::new(token, principal)?))
 }
