@@ -4,7 +4,6 @@ use std::process::ExitCode;
 
 mod administration;
 mod cli;
-mod identity_setup;
 mod runtime;
 
 #[tokio::main]

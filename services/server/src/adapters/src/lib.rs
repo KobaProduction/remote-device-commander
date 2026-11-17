@@ -6,7 +6,6 @@ pub mod device_transport;
 pub mod enrollment;
 pub mod file_gateway;
 pub mod http;
-pub mod identity_registration;
 pub mod live_routes;
 pub mod mcp;
 pub mod memory;

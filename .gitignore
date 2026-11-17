@@ -11,5 +11,5 @@ playwright-report/
 *.pem
 *.key
 
-# Default local SQLite and public OIDC configuration artifacts.
+# Default local SQLite data; never commit device registry state.
 /rdc-data/

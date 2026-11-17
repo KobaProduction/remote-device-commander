@@ -8,6 +8,11 @@ services:
     environment:
       # Re-declare inherited required inputs for Coolify ENV discovery.
       RDC_ENCRYPTION_KEY: ${RDC_ENCRYPTION_KEY:?}
+      # Expose the ordinary OIDC settings through the existing Coolify UI,
+      # like Briareus Control Panel API; no provider admin token is needed.
+      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
+      OIDC_PANEL_CLIENT_ID: ${OIDC_PANEL_CLIENT_ID:-}
+      SERVICE_URL_SERVER: ${SERVICE_URL_SERVER:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:?}
       OTEL_ENDPOINT: ${OTEL_ENDPOINT:?}
       OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf

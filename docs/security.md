@@ -26,14 +26,15 @@ Follow the applicable MCP authorization specification for discovery and protecte
 
 Authentication and identity administration have separate contracts. Generic OIDC login and access-token verification do not depend on administrative provider access. User provisioning, when enabled by the operator, goes through application-owned directory/provisioning ports with SCIM 2.0 as the primary standard adapter. ZITADEL implements this interface. Provider-specific adapters cover verified unsupported operations such as project-role administration, rather than replacing standard SCIM operations. [Selected clients and limitations](stack.md#external-identity-and-user-administration) describe capability discovery and extensions. A provider SDK is confined to its adapter; its identifiers, models, roles, and credential helpers must not become the application's domain.
 
-RDC's operator-only `register-identity` command can ensure an exact Web/PKCE
-application in a selected *existing* ZITADEL project. It reads a restricted
-administrator token file only for that one-off action, verifies the existing
-application and callback, and writes only public issuer/client/origin metadata
-beside the configured SQLite database. The ordinary RDC process does not
-receive a ZITADEL management credential or require browser-held OIDC settings.
-This procedure does not create projects, provider roles, user accounts or
-per-device grants. Registration on the real provider is still pending.
+RDC reuses the ordinary Briareus V1 deployment pattern for public OIDC
+issuer/client configuration: Coolify supplies `OIDC_ISSUER_URL` and
+`OIDC_PANEL_CLIENT_ID` to the server, while `SERVICE_URL_SERVER` supplies the
+managed, validated public origin used to derive its own callback. No
+provider-specific administrative credential is needed by the Rust BFF for
+browser sign-in. User and project-role provisioning is a separately authorized
+administrative concern: Briareus' existing `OIDC_PROVISIONING_TOKEN` must not
+be reused by RDC without explicit authorization. Neither browser login nor
+RDC startup creates projects, users, roles or device grants.
 
 The external provider owns login credentials, MFA, and account lifecycle. Store only external subject references, necessary cached profile metadata, and application-specific per-device/access bindings locally; key subjects by issuer and subject together. Do not build a duplicate password/user directory in SQLite. Provider grants may inform explicit device-scoped access policy; local bindings describe Remote Device Commander resources rather than copying the provider's identity system.
 

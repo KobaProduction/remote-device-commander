@@ -14,6 +14,12 @@ services:
     environment:
       RDC_DATABASE_URL: "sqlite:///var/lib/rdc/registry.db?mode=rwc"
       RDC_ENCRYPTION_KEY: ${RDC_ENCRYPTION_KEY:?}
+      # Same public OIDC API-owner variables as Briareus V1. These are
+      # non-secret and may be empty while autonomous local mode is deployed.
+      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
+      OIDC_PANEL_CLIENT_ID: ${OIDC_PANEL_CLIENT_ID:-}
+      # Managed Coolify route, never guessed from an untrusted Host header.
+      SERVICE_URL_SERVER: ${SERVICE_URL_SERVER:-}
       # Raw upstream WSS stays private to Nginx in the shared namespace.
       RDC_DEVICE_WSS_BIND: "127.0.0.1:9032"
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:?}

@@ -2,7 +2,6 @@
 //! Provider credentials and authorization codes never enter Vue state.
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -15,23 +14,11 @@ use openidconnect::{
     reqwest,
 };
 use rdc_server_domain::PrincipalRef;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-/// Public OIDC metadata persisted by one explicit operator registration action.
-/// No provider management token or browser credential is stored in this file.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PublicIdentityFile {
-    version: u8,
-    issuer: String,
-    client_id: String,
-    origin: String,
-}
-
-/// Public runtime inputs. An omitted configuration disables browser sign-in,
-/// whereas partially configured identity fails the server startup.
+/// Public OIDC configuration supplied by Coolify, following the Briareus V1 API owner.
+/// The external provider is never hard-coded and the browser needs no OIDC settings.
 pub struct OidcConfig {
     issuer: String,
     client_id: String,
@@ -73,76 +60,38 @@ impl OidcConfig {
         })
     }
 
-    /// Loads versioned public identity settings from an operator-controlled file.
+    /// Validates public provider metadata from Coolify's service environment.
+    /// Both OIDC settings are optional for the autonomous Bearer-only startup;
+    /// a partially configured provider must fail closed rather than accept login.
     ///
     /// # Errors
-    /// Invalid, unreadable or unrecognized configurations fail closed.
-    pub fn from_file(path: &Path) -> Result<Self, &'static str> {
-        let metadata =
-            std::fs::symlink_metadata(path).map_err(|_| "OIDC configuration file is unreadable")?;
-        if !metadata.file_type().is_file() {
-            return Err("OIDC configuration file must be a regular file");
-        }
-        if metadata.len() > 4_096 {
-            return Err("OIDC configuration file is too large");
-        }
-        let bytes = std::fs::read(path).map_err(|_| "OIDC configuration file is unreadable")?;
-        if bytes.len() > 4_096 {
-            return Err("OIDC configuration file is too large");
-        }
-        let file: PublicIdentityFile =
-            serde_json::from_slice(&bytes).map_err(|_| "OIDC configuration file is invalid")?;
-        if file.version != 1 {
-            return Err("unsupported OIDC configuration version");
-        }
-        Self::new(file.issuer, file.client_id, file.origin)
-    }
-
-    /// Encodes validated public, non-secret identity settings for operator provisioning.
-    ///
-    /// # Errors
-    /// Returns a serialization error if the public metadata cannot be encoded.
-    pub fn to_file_bytes(&self) -> Result<Vec<u8>, serde_json::Error> {
-        let file = PublicIdentityFile {
-            version: 1,
-            issuer: self.issuer.clone(),
-            client_id: self.client_id.clone(),
-            origin: self.origin.clone(),
-        };
-        serde_json::to_vec_pretty(&file)
-    }
-
-    /// Derives the default colocated identity path from the existing `SQLite` URL.
-    #[must_use]
-    pub fn path_for_sqlite_database(database_url: &str) -> Option<PathBuf> {
-        let path = database_url.strip_prefix("sqlite://")?.split('?').next()?;
-        if path.is_empty() || path == ":memory:" {
-            return None;
-        }
-        Some(Path::new(path).parent()?.join("identity.json"))
-    }
-
-    /// Resolves the public settings file without introducing a new operator secret.
-    ///
-    /// # Errors
-    /// Invalid explicit file configuration must not be silently ignored.
-    pub fn configured_path() -> Result<(Option<PathBuf>, bool), &'static str> {
-        match std::env::var("RDC_IDENTITY_CONFIG_FILE") {
-            Ok(value) if value.is_empty() => Err("RDC_IDENTITY_CONFIG_FILE must not be empty"),
-            Ok(value) => Ok((Some(PathBuf::from(value)), true)),
-            Err(std::env::VarError::NotUnicode(_)) => Err("invalid identity configuration path"),
-            Err(std::env::VarError::NotPresent) => {
-                let url = std::env::var("RDC_DATABASE_URL")
-                    .unwrap_or_else(|_| "sqlite://rdc-data/registry.db?mode=rwc".into());
-                Ok((Self::path_for_sqlite_database(&url), false))
-            }
+    /// Missing, invalid, or insecure provider details are rejected.
+    pub fn from_public_settings(
+        issuer: Option<String>,
+        client_id: Option<String>,
+        managed_origin: Option<String>,
+    ) -> Result<Option<Self>, &'static str> {
+        let issuer = issuer.filter(|value| !value.is_empty());
+        let client_id = client_id.filter(|value| !value.is_empty());
+        match (issuer, client_id) {
+            (None, None) => Ok(None),
+            (Some(issuer), Some(client_id)) => Self::new(
+                issuer,
+                client_id,
+                managed_origin
+                    .filter(|value| !value.is_empty())
+                    .ok_or("Coolify SERVICE_URL_SERVER is required for browser OIDC")?,
+            )
+            .map(Some),
+            _ => Err("OIDC_ISSUER_URL and OIDC_PANEL_CLIENT_ID must be configured together"),
         }
     }
 
-    /// Reads only non-secret identity metadata, never provider admin credentials.
+    /// Reads public identity settings provided by Coolify, not from a custom file.
+    /// The provider does not need its administrative token during browser login.
     ///
     /// # Errors
-    /// Partial configuration is forbidden.
+    /// Non-Unicode, partial and insecure settings fail server initialization.
     pub fn from_environment() -> Result<Option<Self>, &'static str> {
         fn optional_setting(name: &str) -> Result<Option<String>, &'static str> {
             match std::env::var(name) {
@@ -151,31 +100,11 @@ impl OidcConfig {
                 Err(std::env::VarError::NotUnicode(_)) => Err("OIDC configuration must be UTF-8"),
             }
         }
-        let issuer = optional_setting("OIDC_ISSUER_URL")?;
-        let client_id = optional_setting("OIDC_CLIENT_ID")?;
-        let origin = optional_setting("RDC_PUBLIC_ORIGIN")?;
-        if issuer.is_none() && client_id.is_none() && origin.is_none() {
-            let (path, explicit) = Self::configured_path()?;
-            return match path {
-                Some(path) => match std::fs::symlink_metadata(&path) {
-                    Ok(_) => Self::from_file(&path).map(Some),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound && !explicit => {
-                        Ok(None)
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        Err("configured OIDC identity file is missing")
-                    }
-                    Err(_) => Err("OIDC identity file cannot be inspected"),
-                },
-                None => Ok(None),
-            };
-        }
-        Self::new(
-            issuer.ok_or("OIDC_ISSUER_URL is required")?,
-            client_id.ok_or("OIDC_CLIENT_ID is required")?,
-            origin.ok_or("RDC_PUBLIC_ORIGIN is required")?,
+        Self::from_public_settings(
+            optional_setting("OIDC_ISSUER_URL")?,
+            optional_setting("OIDC_PANEL_CLIENT_ID")?,
+            optional_setting("SERVICE_URL_SERVER")?,
         )
-        .map(Some)
     }
 
     /// Exact externally validated origin used for CSRF and redirects.
@@ -427,38 +356,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn public_identity_file_is_versioned_and_rejects_unexpected_fields()
+    fn coolify_oidc_settings_are_optional_together_and_use_managed_origin()
     -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("identity.json");
-        let valid = OidcConfig::new(
-            "https://auth.example".into(),
-            "issued-client".into(),
-            "https://rdc.example".into(),
-        )?;
-        std::fs::write(&path, valid.to_file_bytes()?)?;
-        let restored = OidcConfig::from_file(&path)?;
-        assert_eq!(restored.issuer(), "https://auth.example");
-        assert_eq!(restored.client_id(), "issued-client");
-        assert_eq!(restored.origin(), "https://rdc.example");
-        std::fs::write(&path, br#"{"version":2,"issuer":"https://auth.example","client_id":"issued-client","origin":"https://rdc.example"}"#)?;
-        assert!(OidcConfig::from_file(&path).is_err());
-        std::fs::write(&path, br#"{"version":1,"issuer":"https://auth.example","client_id":"issued-client","origin":"https://rdc.example","admin_token":"leak"}"#)?;
-        assert!(OidcConfig::from_file(&path).is_err());
+        let issuer = Some("https://issuer.example".to_owned());
+        let client = Some("public-oidc-client".to_owned());
+        let origin = Some("https://rdc.example".to_owned());
+        assert!(OidcConfig::from_public_settings(None, None, None)?.is_none());
+        assert!(
+            OidcConfig::from_public_settings(Some(String::new()), Some(String::new()), None)?
+                .is_none()
+        );
+        let configured =
+            OidcConfig::from_public_settings(issuer.clone(), client.clone(), origin.clone())?
+                .ok_or("complete provider settings should yield a configured client")?;
+        assert_eq!(configured.issuer(), "https://issuer.example");
+        assert_eq!(configured.client_id(), "public-oidc-client");
+        assert_eq!(configured.origin(), "https://rdc.example");
+        assert!(OidcConfig::from_public_settings(issuer.clone(), None, origin.clone()).is_err());
+        assert!(OidcConfig::from_public_settings(None, client.clone(), origin.clone()).is_err());
+        assert!(OidcConfig::from_public_settings(issuer.clone(), client.clone(), None).is_err());
+        assert!(
+            OidcConfig::from_public_settings(
+                issuer,
+                client,
+                Some("http://untrusted.example".into())
+            )
+            .is_err()
+        );
         Ok(())
-    }
-
-    #[test]
-    fn identity_file_defaults_beside_existing_sqlite_file() {
-        assert_eq!(
-            OidcConfig::path_for_sqlite_database("sqlite:///var/lib/rdc/registry.db?mode=rwc"),
-            Some(PathBuf::from("/var/lib/rdc/identity.json")),
-        );
-        assert_eq!(
-            OidcConfig::path_for_sqlite_database("sqlite://rdc-data/registry.db?mode=rwc"),
-            Some(PathBuf::from("rdc-data/identity.json")),
-        );
-        assert!(OidcConfig::path_for_sqlite_database("postgresql://server/database").is_none());
     }
 
     #[test]
