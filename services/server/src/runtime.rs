@@ -139,7 +139,7 @@ async fn spawn_device_listeners(
     Ok(())
 }
 
-pub async fn serve(bind: SocketAddr, ephemeral: bool, trusted_service: bool) -> Result<(), Error> {
+pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
     if !bind.ip().is_loopback() {
         return Err(
             "management HTTP requires loopback until configured HTTPS BFF is enabled".into(),
@@ -149,7 +149,7 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool, trusted_service: bool) -> 
         .await?
         .map_err(|e| e.to_string())?;
     telemetry.install().map_err(|e| e.to_string())?;
-    let credential = credential(trusted_service)?;
+    let credential = credential()?;
     let (registry, access): (Arc<dyn DeviceRegistry>, Arc<dyn AccessGrantRepository>) = if ephemeral
     {
         let store = Arc::new(MemoryStore::default());
@@ -244,13 +244,11 @@ fn device_bind(name: &str, default: &str) -> Result<SocketAddr, Error> {
         .unwrap_or_else(|_| default.into())
         .parse()?)
 }
-fn credential(enabled: bool) -> Result<Option<ServiceCredential>, Error> {
-    if !enabled {
-        return Ok(None);
-    }
-    let token = std::env::var("RDC_SERVICE_TOKEN").map_err(|_| "RDC_SERVICE_TOKEN is required")?;
-    // The technical Bearer credential is not an OIDC identity. Keep its
-    // fixed internal principal separate from external issuer-scoped users.
-    let principal = PrincipalRef::new("rdc-internal".into(), "service".into())?;
+fn credential() -> Result<Option<ServiceCredential>, Error> {
+    let token = rdc_server_adapters::persistence::local_api_token()
+        .map_err(|_| "RDC_ENCRYPTION_KEY must be 64 hex characters (32 random bytes)")?;
+    // This local API token is an independently derived subkey, not the
+    // encryption root or an OIDC credential; never expose the root in HTTP.
+    let principal = PrincipalRef::new("rdc-local".into(), "api".into())?;
     Ok(Some(ServiceCredential::new(token, principal)?))
 }

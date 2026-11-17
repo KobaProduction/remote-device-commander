@@ -6,13 +6,13 @@ pub mod device {
     pub struct Model {
         #[sea_orm(primary_key, auto_increment = false)]
         pub device_uuid: String,
-        pub label: String,
+        pub label_ciphertext: Vec<u8>,
+        pub architecture_ciphertext: Vec<u8>,
         pub key_sha256: Vec<u8>,
         pub csr_sha256: Vec<u8>,
         pub status: i32,
         pub revision: i64,
         pub os: i32,
-        pub architecture: String,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}

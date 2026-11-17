@@ -5,6 +5,7 @@ use rdc_server_application::{
     registry::{Administrator, Enrollment, RegistryCommands, RegistryError, RouteRevoker},
 };
 use rdc_server_domain::{DeviceUuid, EnrollmentStatus, KeyFingerprint, PrincipalRef};
+use sea_orm::{ConnectionTrait, Database, DbBackend, Statement};
 use std::sync::Arc;
 struct Routes;
 impl RouteRevoker for Routes {
@@ -66,6 +67,90 @@ async fn assert_reopened_state_and_revoke(
     Ok(())
 }
 
+async fn assert_single_migration_and_sealed_columns(
+    url: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let database = Database::connect(url).await?;
+    let columns = database
+        .query_all_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "PRAGMA table_info(device_registration)",
+        ))
+        .await?
+        .into_iter()
+        .map(|row| row.try_get::<String>("", "name"))
+        .collect::<Result<Vec<_>, _>>()?;
+    for (name, expected) in [
+        ("label_ciphertext", true),
+        ("architecture_ciphertext", true),
+        ("label", false),
+        ("architecture", false),
+    ] {
+        assert_eq!(columns.iter().any(|column| column == name), expected);
+    }
+    let migration = database
+        .query_one_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "SELECT COUNT(*) AS total FROM seaql_migrations",
+        ))
+        .await?
+        .ok_or("missing initial migration")?;
+    assert_eq!(migration.try_get::<i64>("", "total")?, 1);
+    database.close().await?;
+    Ok(())
+}
+
+fn assert_no_plaintext_in_db(
+    directory: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = std::fs::read(directory.join("registry.db"))?;
+    for text in [b"real enrollment".as_slice(), b"aarch64".as_slice()] {
+        assert!(!bytes.windows(text.len()).any(|window| window == text));
+    }
+    Ok(())
+}
+
+async fn assert_incorrect_key_denied(
+    url: &str,
+    device_uuid: DeviceUuid,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let wrong_key = SeaRegistry::connect_with_key(url, &"f".repeat(64))
+        .await
+        .map_err(mapped)?;
+    assert!(wrong_key.get(device_uuid).await.is_err());
+    wrong_key.close().await.map_err(mapped)?;
+    Ok(())
+}
+
+async fn verify_initial_encrypted_schema(
+    store: Arc<SeaRegistry>,
+    url: &str,
+    directory: &std::path::Path,
+    device_uuid: DeviceUuid,
+) -> Result<Arc<SeaRegistry>, Box<dyn std::error::Error>> {
+    Arc::try_unwrap(store)
+        .map_err(|_| "unexpected store reference")?
+        .close()
+        .await
+        .map_err(mapped)?;
+    assert_single_migration_and_sealed_columns(url).await?;
+    assert_no_plaintext_in_db(directory)?;
+    assert_incorrect_key_denied(url, device_uuid).await?;
+    let reopened = Arc::new(
+        SeaRegistry::connect_with_key(url, &"a".repeat(64))
+            .await
+            .map_err(mapped)?,
+    );
+    let device = reopened
+        .get(device_uuid)
+        .await
+        .map_err(mapped)?
+        .ok_or("reopened encrypted device missing")?;
+    assert_eq!(device.registration.label(), "real enrollment");
+    assert_eq!(device.architecture, "aarch64");
+    Ok(reopened)
+}
+
 #[tokio::test]
 async fn sqlite_reopen_preserves_proved_approval_and_current_issuer_scoped_grants()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -74,7 +159,11 @@ async fn sqlite_reopen_preserves_proved_approval_and_current_issuer_scoped_grant
         "sqlite://{}?mode=rwc",
         directory.path().join("registry.db").display()
     );
-    let store = Arc::new(SeaRegistry::connect(&url).await.map_err(mapped)?);
+    let store = Arc::new(
+        SeaRegistry::connect_with_key(&url, &"a".repeat(64))
+            .await
+            .map_err(mapped)?,
+    );
     let device_uuid = DeviceUuid::new("00000000-0000-0000-0000-000000000001".parse()?)?;
     let principal = PrincipalRef::new("issuer-a".into(), "alice".into())?;
     let administrator =
@@ -132,6 +221,13 @@ async fn sqlite_reopen_preserves_proved_approval_and_current_issuer_scoped_grant
             .await
             .map_err(mapped)?
     );
+    let saved = store
+        .get(device_uuid)
+        .await
+        .map_err(mapped)?
+        .ok_or("missing device")?;
+    assert_eq!(saved.registration.label(), "real enrollment");
+    assert_eq!(saved.architecture, "aarch64");
     let stranger = PrincipalRef::new("issuer-b".into(), "alice".into())?;
     assert!(
         !store
@@ -140,12 +236,7 @@ async fn sqlite_reopen_preserves_proved_approval_and_current_issuer_scoped_grant
             .map_err(mapped)?
     );
     drop(commands);
-    Arc::try_unwrap(store)
-        .map_err(|_| "unexpected store reference")?
-        .close()
-        .await
-        .map_err(mapped)?;
-    let store = Arc::new(SeaRegistry::connect(&url).await.map_err(mapped)?);
+    let store = verify_initial_encrypted_schema(store, &url, directory.path(), device_uuid).await?;
     assert_reopened_state_and_revoke(store, device_uuid, &principal, &administrator).await?;
     let _unused_projection = MemoryStore::default();
     Ok(())

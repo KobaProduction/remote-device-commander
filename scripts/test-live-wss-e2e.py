@@ -12,8 +12,8 @@ TEMPDIR=tempfile.TemporaryDirectory(prefix='rdc-real-wss-e2e-')
 P=Path(TEMPDIR.name)
 procs=[]
 DEV='5d4d04a2-90be-4c5c-ab80-517e4d3bcdfa'
-GATEWAY_TOKEN=secrets.token_urlsafe(42)
-UPSTREAM_TOKEN=secrets.token_urlsafe(42)
+GATEWAY_TOKEN=None
+UPSTREAM_TOKEN=None
 HTTP=ThreadingHTTPServer
 SSE_RELEASE=threading.Event()
 PORTS=[]
@@ -110,15 +110,19 @@ try:
     # Never inherit the removed issuer/subject settings from the operator shell.
     env.pop('RDC_SERVICE_ISSUER', None)
     env.pop('RDC_SERVICE_SUBJECT', None)
+    env['RDC_ENCRYPTION_KEY']=secrets.token_hex(32)
+    GATEWAY_TOKEN=cmd('derive isolated local API subkey',[str(SERVER),'local-api-token'],env).strip()
+    assert len(GATEWAY_TOKEN)==43
     env['RDC_DATABASE_URL']=f'sqlite://{P}/registry.db?mode=rwc'
     env['RDC_OPERATOR_SUBJECT']='e2e-operator'
     cmd('SQLite signed CSR enrollment',[str(SERVER),'enroll','--device-uuid',DEV,'--csr',str(P/'device.csr'),'--label','e2e-loopback-device','--os','linux','--architecture','x86_64'],env)
     cmd('approve device public key without client certificate',[str(SERVER),'approve','--device-uuid',DEV,'--csr',str(P/'device.csr')],env)
-    cmd('grant principal access to device',[str(SERVER),'grant-access','--device-uuid',DEV,'--issuer','rdc-internal','--subject','service'],env)
-    service=env.copy(); service.update({'RDC_SERVICE_TOKEN':GATEWAY_TOKEN,'RDC_DEVICE_WSS_BIND':f'127.0.0.1:{WSS}'})
-    spawned('rdc-server',[str(SERVER),'serve','--bind',f'127.0.0.1:{MGMT}','--trusted-service'],service)
-    upstream=env.copy();upstream.update({'RDC_SERVICE_TOKEN':UPSTREAM_TOKEN})
-    spawned('mcp-server',[str(SERVER),'serve','--bind',f'127.0.0.1:{MCP}','--trusted-service','--ephemeral'],upstream)
+    cmd('grant principal access to device',[str(SERVER),'grant-access','--device-uuid',DEV,'--issuer','rdc-local','--subject','api'],env)
+    service=env.copy(); service.update({'RDC_DEVICE_WSS_BIND':f'127.0.0.1:{WSS}'})
+    spawned('rdc-server',[str(SERVER),'serve','--bind',f'127.0.0.1:{MGMT}'],service)
+    upstream=env.copy();upstream['RDC_ENCRYPTION_KEY']=secrets.token_hex(32)
+    UPSTREAM_TOKEN=cmd('derive independent upstream local API subkey',[str(SERVER),'local-api-token'],upstream).strip()
+    spawned('mcp-server',[str(SERVER),'serve','--bind',f'127.0.0.1:{MCP}','--ephemeral'],upstream)
     http=HTTP(('127.0.0.1',SSE),Handler)
     threading.Thread(target=http.serve_forever,daemon=True).start()
     tls_context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

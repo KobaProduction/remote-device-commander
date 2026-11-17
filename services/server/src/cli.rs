@@ -17,6 +17,9 @@ enum Command {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+    /// Print a locally derived API credential (operator terminal only).
+    /// Never use the encryption root itself as an HTTP token.
+    LocalApiToken,
     /// Serve management and configured authenticated device listeners.
     Serve {
         /// Management bind address.
@@ -25,9 +28,6 @@ enum Command {
         /// Explicit non-persistent inventory checkpoint.
         #[arg(long)]
         ephemeral: bool,
-        /// Authenticate a server-configured technical identity.
-        #[arg(long)]
-        trusted_service: bool,
     },
     /// Record a verified signed CSR as pending.
     Enroll {
@@ -80,11 +80,13 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(())
         }
-        Command::Serve {
-            bind,
-            ephemeral,
-            trusted_service,
-        } => crate::runtime::serve(bind, ephemeral, trusted_service).await,
+        Command::LocalApiToken => {
+            let token = rdc_server_adapters::persistence::local_api_token()
+                .map_err(|_| "RDC_ENCRYPTION_KEY must be 64 hex characters")?;
+            println!("{token}");
+            Ok(())
+        }
+        Command::Serve { bind, ephemeral } => crate::runtime::serve(bind, ephemeral).await,
         Command::Enroll {
             device_uuid,
             csr,

@@ -61,8 +61,8 @@ impl MigrationTrait for M0001 {
                             .primary_key(),
                     )
                     .col(
-                        ColumnDef::new(Alias::new("label"))
-                            .string_len(128)
+                        ColumnDef::new(Alias::new("label_ciphertext"))
+                            .binary()
                             .not_null(),
                     )
                     .col(ColumnDef::new(Alias::new("key_sha256")).binary().not_null())
@@ -75,8 +75,8 @@ impl MigrationTrait for M0001 {
                     )
                     .col(ColumnDef::new(Alias::new("os")).integer().not_null())
                     .col(
-                        ColumnDef::new(Alias::new("architecture"))
-                            .string_len(128)
+                        ColumnDef::new(Alias::new("architecture_ciphertext"))
+                            .binary()
                             .not_null(),
                     )
                     .to_owned(),

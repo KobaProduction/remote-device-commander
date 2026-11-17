@@ -1,7 +1,7 @@
 # Remote Device Commander — agent entry map
 
 This repository is an independent Rust client/server product for remote terminal
-and file operations through MCP. It has a **partial authenticated terminal/MCP runtime** with an isolated mTLS control/data WSS path for binary files and device-loopback HTTP, but is **not yet a deployable complete remote-control service**. An authenticated HTTP Gateway with credit-backed SSE has passed a local full-binary MCP SDK → Gateway → mTLS control/data WSS → RDC Client → local MCP server test. Shared OIDC/OAuth, remote physical devices, public HTTPS ingress and release/security acceptance remain open. The [README](README.md) maps the current scope; source and tests own implemented behavior.
+and file operations through MCP. It has a **partial authenticated terminal/MCP runtime** with a P-256 signed-key control/data WSS path behind a synthetic TLS-terminating edge for binary files and device-loopback HTTP, but is **not yet a deployable complete remote-control service**. The autonomous MVP uses one `RDC_ENCRYPTION_KEY` for purpose-separated metadata encryption and locally derived API authorization; no Briareus service token is needed. An authenticated HTTP Gateway with credit-backed SSE has passed a local full-binary MCP SDK → Gateway → signed-key WSS → RDC Client → local MCP server test. Shared OIDC/OAuth, remote physical devices, public HTTPS ingress and release/security acceptance remain open. The [README](README.md) maps the current scope; source and tests own implemented behavior.
 
 ## Startup
 

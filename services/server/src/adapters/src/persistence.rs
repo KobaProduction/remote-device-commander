@@ -1,6 +1,8 @@
 //! `SeaORM` registry/access adapter with `SQLite` default and optional `PostgreSQL`.
+mod crypto;
 mod entities;
 mod migrations;
+use crypto::FieldCipher;
 use entities::{audit, device, grant};
 use rdc_server_application::{
     AccessGrantRepository, DeviceRegistry, OperatingSystem, PortFuture, RegisteredDevice,
@@ -17,9 +19,20 @@ use sea_orm::{
 use sea_orm_migration::MigratorTrait;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// Derive the autonomous local API token from the single protected root.
+/// The root encryption key itself must never be exposed as a bearer token.
+///
+/// # Errors
+/// Rejects missing or invalid configured encryption keys.
+pub fn local_api_token() -> Result<String, UseCaseError> {
+    let root = std::env::var("RDC_ENCRYPTION_KEY").map_err(|_| UseCaseError::Unavailable)?;
+    crypto::local_api_token(&root)
+}
+
 /// Persistent registry adapter. The database URL is never logged.
 pub struct SeaRegistry {
     db: DatabaseConnection,
+    cipher: FieldCipher,
 }
 impl SeaRegistry {
     /// Opens a bounded pool and applies explicit versioned migrations before use.
@@ -27,6 +40,17 @@ impl SeaRegistry {
     /// # Errors
     /// Returns unavailable for connection/configuration/migration failures.
     pub async fn connect(url: &str) -> Result<Self, UseCaseError> {
+        let root = std::env::var("RDC_ENCRYPTION_KEY").map_err(|_| UseCaseError::Unavailable)?;
+        Self::connect_with_key(url, &root).await
+    }
+
+    /// Connect with one explicit 256-bit root key, useful for isolated tests.
+    /// The root is never used as a service authentication credential.
+    ///
+    /// # Errors
+    /// Rejects unconfigured or wrong keys and storage/migration failures.
+    pub async fn connect_with_key(url: &str, root: &str) -> Result<Self, UseCaseError> {
+        let cipher = FieldCipher::from_hex(root)?;
         let mut options = ConnectOptions::new(url);
         options
             .max_connections(4)
@@ -58,7 +82,7 @@ impl SeaRegistry {
         migrations::Migrator::up(&db, None)
             .await
             .map_err(|_| UseCaseError::Unavailable)?;
-        Ok(Self { db })
+        Ok(Self { db, cipher })
     }
     /// Closes the database pool orderly.
     ///
@@ -86,7 +110,7 @@ impl DeviceRegistry for SeaRegistry {
                 .one(&self.db)
                 .await
                 .map_err(|_| UseCaseError::Unavailable)?
-                .map(decode)
+                .map(|model| decode(model, &self.cipher))
                 .transpose()
         })
     }
@@ -142,7 +166,7 @@ impl RegistryStore for SeaRegistry {
         csr_sha256: [u8; 32],
     ) -> PortFuture<'a, bool> {
         Box::pin(async move {
-            let mut model = encode(record)?;
+            let mut model = encode(record, &self.cipher)?;
             model.csr_sha256 = Set(csr_sha256.to_vec());
             let result = device::Entity::insert(model)
                 .on_conflict(
@@ -289,7 +313,13 @@ fn parse_device(value: &str) -> Result<DeviceUuid, UseCaseError> {
         .and_then(|v| DeviceUuid::new(v).ok())
         .ok_or(UseCaseError::Unavailable)
 }
-fn decode(model: device::Model) -> Result<RegisteredDevice, UseCaseError> {
+fn decode(model: device::Model, cipher: &FieldCipher) -> Result<RegisteredDevice, UseCaseError> {
+    let label = cipher.open(&model.device_uuid, "label", &model.label_ciphertext)?;
+    let architecture = cipher.open(
+        &model.device_uuid,
+        "architecture",
+        &model.architecture_ciphertext,
+    )?;
     let key = KeyFingerprint::new(
         model
             .key_sha256
@@ -297,7 +327,7 @@ fn decode(model: device::Model) -> Result<RegisteredDevice, UseCaseError> {
             .map_err(|_| UseCaseError::Unavailable)?,
     );
     let mut registration =
-        DeviceRegistration::pending(parse_device(&model.device_uuid)?, model.label, key)
+        DeviceRegistration::pending(parse_device(&model.device_uuid)?, label, key)
             .map_err(|_| UseCaseError::Unavailable)?;
     match model.status {
         0 => {}
@@ -327,7 +357,7 @@ fn decode(model: device::Model) -> Result<RegisteredDevice, UseCaseError> {
             2 => OperatingSystem::Linux,
             _ => OperatingSystem::Unknown,
         },
-        architecture: model.architecture,
+        architecture,
     })
 }
 fn status_code(status: EnrollmentStatus) -> i32 {
@@ -338,10 +368,15 @@ fn status_code(status: EnrollmentStatus) -> i32 {
         EnrollmentStatus::Revoked => 3,
     }
 }
-fn encode(record: &RegisteredDevice) -> Result<device::ActiveModel, UseCaseError> {
+fn encode(
+    record: &RegisteredDevice,
+    cipher: &FieldCipher,
+) -> Result<device::ActiveModel, UseCaseError> {
+    let id = record.registration.device_uuid().value().to_string();
     Ok(device::ActiveModel {
         device_uuid: Set(record.registration.device_uuid().value().to_string()),
-        label: Set(record.registration.label().into()),
+        label_ciphertext: Set(cipher.seal(&id, "label", record.registration.label())?),
+        architecture_ciphertext: Set(cipher.seal(&id, "architecture", &record.architecture)?),
         key_sha256: Set(record.registration.key().bytes().to_vec()),
         csr_sha256: Set(Vec::new()),
         status: Set(status_code(record.registration.status())),
@@ -353,7 +388,6 @@ fn encode(record: &RegisteredDevice) -> Result<device::ActiveModel, UseCaseError
             OperatingSystem::Linux => 2,
             OperatingSystem::Unknown => 0,
         }),
-        architecture: Set(record.architecture.clone()),
     })
 }
 async fn write_audit<C: ConnectionTrait>(

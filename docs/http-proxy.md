@@ -1,6 +1,6 @@
 # Device HTTP reverse proxy — opt-in MVP
 
-**Status:** the opt-in launch switch and bounded device-loopback HTTP adapter are implemented and exercised in isolated WSS fixtures. A **bounded HTTP Gateway is implemented for existing trusted-service Bearer identities**, with current per-device access checks; Live HTTP/SSE response streaming now uses data-WSS byte credit and scoped cancellation in isolated fixtures; OAuth/OIDC, complete MCP host interoperability and real-device release acceptance remain unimplemented or unverified. [Entity model](system-model.md) defines identity; [device protocol](protocol.md) owns Protobuf and route fencing; [on-demand auxiliary channel](data-channel.md) owns two-WSS wake/sleep, timeout and sharing lifecycle. This page owns proxy opt-in, HTTP behavior and loopback safety requirements.
+**Status:** the opt-in launch switch and bounded device-loopback HTTP adapter are implemented and exercised in isolated WSS fixtures. A **bounded HTTP Gateway is implemented for the autonomous locally derived API Bearer identity**, with current per-device access checks; Live HTTP/SSE response streaming now uses data-WSS byte credit and scoped cancellation in isolated fixtures; OAuth/OIDC, complete MCP host interoperability and real-device release acceptance remain unimplemented or unverified. [Entity model](system-model.md) defines identity; [device protocol](protocol.md) owns Protobuf and route fencing; [on-demand auxiliary channel](data-channel.md) owns two-WSS wake/sleep, timeout and sharing lifecycle. This page owns proxy opt-in, HTTP behavior and loopback safety requirements.
 
 ## Activation is controlled by the device client
 
@@ -91,7 +91,7 @@ permission entity is introduced.
 
 ## Two independent authentication boundaries
 
-1. **External caller → RDC Server**: verify RDC's configured trusted-service
+1. **External caller → RDC Server**: verify RDC's autonomous local API
    Bearer credential (currently implemented) or, after the common verifier is
    delivered, an OAuth/OIDC identity from the existing provider such as
    **ZITADEL**. Check current per-device access and client HTTP opt-in on
@@ -104,7 +104,7 @@ permission entity is introduced.
    ID token as a valid target-service credential merely because an
    identity provider issued it.
 
-The current trusted-service Gateway permits per-request Basic or Bearer
+The current autonomous local API Gateway permits per-request Basic or Bearer
 credentials in `X-RDC-Upstream-Authorization`; only then does it
 produce the local `Authorization` header. It supports explicitly nominated
 custom `X-*` target headers via
@@ -147,7 +147,7 @@ Bearer tokens. Another network fixture checks independent Basic and API-key
 authorization for an ordinary HTTP target. These fixtures use a test-only
 fixed-loopback adapter in place of the mTLS Data WSS segment; that segment
 has separate binary multiplexing and streaming-credit acceptance tests.
-A separate opt-in [live Linux acceptance test](../scripts/test-live-wss-e2e.py) now exercises the official SDK through the **real RDC Client and both mTLS control/data WSS sockets** to a local MCP server. It also tests concurrent SSE and HTTP on one Data WSS, reuses that connection, and verifies HTTP is denied after restarting the client without opt-in. This is an actual executable single-host test with generated SQLite/PKI state; remote hardware, public HTTPS/OAuth and release acceptance are still outstanding.
+A separate opt-in [live Linux acceptance test](../scripts/test-live-wss-e2e.py) now exercises the official SDK through the **real RDC Client and both signed-key control/data WSS sockets behind a test HTTPS edge** to a local MCP server. It also tests concurrent SSE and HTTP on one Data WSS, reuses that connection, and verifies HTTP is denied after restarting the client without opt-in. This is an actual executable single-host test with generated encrypted SQLite state, device keys and test-edge TLS; remote hardware, public HTTPS/OAuth and release acceptance are still outstanding.
 
 The Gateway targets the current
 [2026-07-28 MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)

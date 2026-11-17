@@ -1,6 +1,6 @@
 # Identity and access
 
-Security requirements and current boundary: the Rust server implements explicit trusted-service Bearer authentication for its HTTP/MCP interfaces, approved P-256 device-key proofs over Coolify-terminated HTTPS/WSS and per-device access grants. Generic external OAuth/OIDC for human and third-party MCP callers, browser BFF sessions and live ingress/revocation acceptance remain separate uncompleted work. Never treat the current service credential as an OAuth-issued access token.
+Security requirements and current boundary: the Rust server implements autonomous, locally derived Bearer authentication for HTTP/MCP (independent from its metadata-encryption subkey), approved P-256 device-key proofs over Coolify-terminated HTTPS/WSS and per-device access grants. Generic external OAuth/OIDC for human and third-party MCP callers, browser BFF sessions and live ingress/revocation acceptance remain separate uncompleted work. Never treat the current service credential as an OAuth-issued access token.
 
 The [conceptual model](system-model.md) proposes explicit identities for external principals, device enrollment/credentials, agent incarnations and scoped grants. It does not replace this document's trust boundaries or authorize a new authentication scheme. MCP protocol authorization must be checked against the currently applicable [MCP authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) when implementing.
 
@@ -9,7 +9,7 @@ The [conceptual model](system-model.md) proposes explicit identities for externa
 | Identity | Purpose |
 | --- | --- |
 | Human/operator | Approve devices, assign access, invoke authorized tools |
-| Integrating service | Briareus or another trusted MCP consumer acting within explicitly granted scope |
+| Autonomous local API | Privileged local operator using a derived Bearer token and explicit device grants; external service integration is deferred |
 | Device | Maintain its own authenticated outbound connection and receive authorized commands |
 
 A machine fingerprint, hostname, serial number, or source IP is metadata, never proof of device identity. A user token must not become a permanent device credential. Do not reuse one global secret across all devices.
@@ -30,9 +30,40 @@ The external provider owns login credentials, MFA, and account lifecycle. Store 
 
 Administrative service credentials are optional, scoped to the configured tenant/project/realm and requested capabilities, and separate from runtime login/token verification. Do not acquire admin access through a human password, automatically create provider users on sign-in, or run global provisioning at every service startup. Operator-approved administrative actions must be authorized and audited; administrative APIs are not arbitrary default MCP tools. An unsupported provisioning operation returns a clear capability error without disabling OIDC authentication or silently switching providers. No new authorization-server deployment is required by adding a client adapter.
 
+## One protected root, separated cryptographic uses
+
+The autonomous MVP requires exactly one application secret,
+`RDC_ENCRYPTION_KEY`: 32 random bytes encoded as 64 hex characters. The
+server derives distinct subkeys using HKDF-SHA256. An AES-256-GCM subkey
+encrypts each device's descriptive label and architecture in versioned
+ciphertext columns, with fresh nonces and associated data binding the row
+UUID and field. A different, independently derived local API credential
+authorizes explicitly granted per-device HTTP/MCP operations. The master
+encryption key **must never be presented as a Bearer token**, passed to
+the client or browser, or included in logs.
+
+The server CLI prints the derived credential only when an operator runs
+`rdc-server local-api-token` in a privileged local context. This
+is **not** Briareus integration, nor an OIDC identity. The fixed
+autonomous principal is `rdc-local/api`, and it receives no device access
+without explicit `grant-access`. Later external/OIDC integration must have
+its own identity boundary rather than sharing this root key.
+
+Encryption is **field-level**, not full SQLite/PostgreSQL encryption.
+Device UUIDs, public-key fingerprints, approval state, ACL grants and
+audit facts remain plaintext to preserve their authorized lookup and
+reconciliation semantics. The single initial migration `M0001` creates encrypted metadata columns
+directly. No legacy plaintext-to-ciphertext migration exists, because no
+production RDC registry has been deployed.
+Loss of `RDC_ENCRYPTION_KEY` makes the ciphertext unreadable; switching
+the value is not key rotation. Rotation requires a reviewed, data-preserving
+migration and backup recovery test. An attacker with server-process access
+to the root key can still decrypt data; the security guarantee applies to
+a database-only compromise without that key.
+
 ## Standalone mode
 
-The external provider authenticates callers. The server maps validated identities to explicit per-device permissions and allowed capabilities. Unassigned callers receive an access-denied result without leaking inaccessible device identities. List operations must not leak inaccessible devices. Enrollment and access administration require separate administrative permission.
+The autonomous MVP authenticates local HTTP/MCP callers using the separate credential derived from `RDC_ENCRYPTION_KEY`, and maps the fixed `rdc-local/api` principal to explicit per-device grants. Unassigned callers receive an access-denied result without leaking inaccessible device identities. List operations must not leak inaccessible devices. Enrollment and access administration remain privileged local CLI operations. External OIDC provider authentication is deferred.
 
 ## Shared management sessions and client-controlled proxy
 
@@ -60,7 +91,7 @@ URL or proxy ID is never authentication.
 **Gateway identity and local-service credentials are distinct.** RDC authenticates
 the external user/agent via its existing server identity boundary and checks
 the same per-device grant before touching local services. The implemented
-service-Bearer interface can accept a separate per-request upstream Basic or
+autonomous local-API Bearer interface can accept a separate per-request upstream Basic or
 Bearer credential, but must not automatically forward its own Bearer token.
 A browser BFF and external OAuth/OIDC via a configured provider (for example,
 ZITADEL) must use that same caller authorization boundary once implemented.
@@ -83,9 +114,9 @@ external redirects and unapproved addressing, enforce resource bounds,
 and never forward RDC bearer credentials to a local MCP service as if
 they were issued for that service. See [simple proxy design](http-proxy.md).
 
-## Briareus integration mode
+## Future Briareus integration (not part of the autonomous MVP)
 
-Briareus authenticates its users and enforces its node-level policy. The Remote Device Commander server authenticates Briareus as a technical/service identity and limits it to granted devices and operations. Users do not perform a second login to this service in that mode.
+No Briareus caller or shared Briareus credential is required, configured or accepted by the autonomous MVP. A future explicit integration may authenticate an independently scoped external service identity and check its device grants; that work must not reuse `RDC_ENCRYPTION_KEY` or the local API token as an integration secret.
 
 Integration trust must be configured explicitly, not inferred from a private network or an absent token. Treat forwarded user identifiers as audit context only unless a verifiable delegation mechanism has been designed. Do not blindly forward end-user access tokens to a resource with a different audience. Token exchange is an optional later design decision, not a bootstrap dependency.
 

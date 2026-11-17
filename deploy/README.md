@@ -61,20 +61,49 @@ restarts, backup and rollback require separate state-preserving acceptance.
 
 | Variable | Owner | Meaning |
 | --- | --- | --- |
-| `RDC_SERVICE_TOKEN` | Server, protected secret | Technical Bearer credential for trusted internal callers only, **never** injected into Nginx/browser; must contain at least 32 non-whitespace bytes |
+| `RDC_ENCRYPTION_KEY` | Server and privileged local CLI, **protected secret** | One 32-byte random root encoded as 64 hex characters. Distinct HKDF subkeys protect stored device metadata and local API authentication; never send the root in HTTP or to the browser |
 | `OTEL_ENDPOINT` | Server, non-secret | Reachable OTLP/HTTP endpoint, mapped to `OTEL_EXPORTER_OTLP_ENDPOINT` |
 
 `RDC_SERVICE_ISSUER`, `RDC_SERVICE_SUBJECT`,
 `RDC_WSS_PUBLISH_IP` and `RDC_TLS_DIRECTORY` are **not** operator inputs.
-The technical caller has fixed internal identity
-`rdc-internal/service`. `OIDC_ISSUER_URL` will belong to the distinct
-future external OIDC user-verification adapter, not this service token.
+The autonomous local API principal is `rdc-local/api`, granted access only
+to explicitly authorized devices. The API Bearer value is independently
+derived with `rdc-server local-api-token` in a privileged local session;
+it is **not** the root encryption key. No separate service token or Briareus
+integration is needed. External `OIDC_ISSUER_URL` remains deferred.
 
 The Coolify parser should discover the two Required variables with no
 insecure defaults. Avoid exposing token values in build args, URL
 parameters, browser storage or logs. Verify the actual resolved collector
 endpoint from inside the server resource, not merely the existence of the
 variable.
+
+## Data protection and autonomous local API
+
+`RDC_ENCRYPTION_KEY` must contain **64 hexadecimal characters**, generated
+from 32 cryptographically random bytes. Store it as a protected Coolify secret
+and provide the same value to privileged local enrollment/administration CLI
+processes. Losing it makes previously encrypted metadata unreadable;
+**do not rotate it by replacing the variable** without a key-rotation migration.
+
+At rest, the SQLite/PostgreSQL registry encrypts device labels and
+architecture descriptions with AES-256-GCM using a purpose-specific
+HKDF-SHA256 subkey, fresh per-field nonce, row UUID and column-associated
+data. The sole initial migration `M0001` creates encrypted columns directly;
+there are no previous plaintext fields or legacy-data upgrade paths.
+**This is field-level protection, not SQLCipher or full database encryption.**
+Device IDs, public-key fingerprints, device grants and audit events remain
+unsealed because they are required for identity, filtering or audit. A raw
+database dump still exposes that metadata.
+
+A different HKDF subkey becomes an autonomous **local API Bearer token**.
+Run `rdc-server local-api-token` in a privileged shell with the root in its
+environment to obtain it; handle its stdout as a secret. Only this derived
+token may be presented as `Authorization: Bearer ...` to the RDC HTTP/MCP
+API. Never place the root or derived token in URL parameters, browser code,
+client installations or general logs. There is no Briareus dependency or
+extra service token to configure for the MVP. Local callers still need
+per-device grants. Human browser OIDC/BFF remains unfinished.
 
 ## Enrollment without client certificates
 
@@ -87,8 +116,8 @@ variable.
 3. An authorized operator runs
    `rdc-server approve --device-uuid ... --csr ...` after matching
    the exact pending request. No CA key or client certificate is issued.
-4. For the integrated technical service, grant only the intended device:
-   `rdc-server grant-access --device-uuid ... --issuer rdc-internal --subject service`.
+4. For the autonomous local API, grant only the intended device:
+   `rdc-server grant-access --device-uuid ... --issuer rdc-local --subject api`.
 5. Run the device connector with
    `rdc-client --server wss://<approved-origin>/device/v1/connect
    --transport wss --device-uuid ... --client-key ... --file-root ...`.
@@ -109,7 +138,7 @@ in Git, a Docker layer or a shared browser environment.
    `rdc-state` volume, the *only* managed public receiver `server:8080`,
    and `/device/v1/*` WSS proxy pass to internal `9032`.
 3. Confirm the generated Coolify public domain/certificate, access
-   restrictions, and `RDC_SERVICE_TOKEN`/`OTEL_ENDPOINT` values before
+   restrictions, and `RDC_ENCRYPTION_KEY`/`OTEL_ENDPOINT` values before
    any deployment. A configured URL is **not** evidence it is privately
    restricted. Browser OIDC/BFF and CSRF acceptance remain unfinished:
    do **not** expose an unauthenticated management panel as production.

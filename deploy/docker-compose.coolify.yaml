@@ -7,7 +7,7 @@ services:
       service: server
     environment:
       # Re-declare inherited required inputs for Coolify ENV discovery.
-      RDC_SERVICE_TOKEN: ${RDC_SERVICE_TOKEN:?}
+      RDC_ENCRYPTION_KEY: ${RDC_ENCRYPTION_KEY:?}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:?}
       OTEL_ENDPOINT: ${OTEL_ENDPOINT:?}
       OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf

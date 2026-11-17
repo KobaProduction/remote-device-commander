@@ -7,13 +7,13 @@ services:
       context: ..
       dockerfile: services/server/Dockerfile
     image: remote-device-commander/server:pilot
-    command: ["serve", "--bind", "127.0.0.1:9030", "--trusted-service"]
+    command: ["serve", "--bind", "127.0.0.1:9030"]
     restart: unless-stopped
     stop_signal: SIGINT
     stop_grace_period: 20s
     environment:
       RDC_DATABASE_URL: "sqlite:///var/lib/rdc/registry.db?mode=rwc"
-      RDC_SERVICE_TOKEN: ${RDC_SERVICE_TOKEN:?}
+      RDC_ENCRYPTION_KEY: ${RDC_ENCRYPTION_KEY:?}
       # Raw upstream WSS stays private to Nginx in the shared namespace.
       RDC_DEVICE_WSS_BIND: "127.0.0.1:9032"
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:?}
