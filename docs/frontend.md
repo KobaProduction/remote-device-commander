@@ -1,6 +1,6 @@
 # Frontend architecture and tooling
 
-The implemented operator UI lives in the standalone `services/frontend/` service with its own Bun lockfile, Vue/FSD layers, and static Nginx deployment. Browser OIDC/BFF is still incomplete. These architecture rules govern further frontend work.
+The implemented operator UI lives in the standalone `services/frontend/` service with its own Bun lockfile, Vue/FSD layers, and static Nginx deployment. Browser OIDC/BFF login/logout and a same-origin memory-only account feature now exist in local source; real provider registration, HTTPS acceptance and privileged operator management screens remain incomplete. These architecture rules govern further frontend work.
 
 ## Selected stack
 

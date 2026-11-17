@@ -73,6 +73,9 @@
         "security": [
           {
             "serviceBearer": []
+          },
+          {
+            "browserCookie": []
           }
         ]
       }
@@ -142,6 +145,9 @@
         "security": [
           {
             "serviceBearer": []
+          },
+          {
+            "browserCookie": []
           }
         ]
       }
@@ -220,6 +226,9 @@
         "security": [
           {
             "serviceBearer": []
+          },
+          {
+            "browserCookie": []
           }
         ]
       }
@@ -355,6 +364,7 @@
         "enum": [
           "INVALID_ARGUMENT",
           "UNAUTHENTICATED",
+          "ACCESS_DENIED",
           "NOT_FOUND",
           "DEVICE_UNAVAILABLE",
           "CAPABILITY_DISABLED",
@@ -535,6 +545,11 @@
       }
     },
     "securitySchemes": {
+      "browserCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-rdc_session"
+      },
       "serviceBearer": {
         "type": "http",
         "scheme": "bearer"

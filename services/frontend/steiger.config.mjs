@@ -8,4 +8,9 @@ export default defineConfig([
     files: ["./src/entities/device", "./src/entities/device/**"],
     rules: { "fsd/insignificant-slice": "off" },
   },
+  {
+    // OIDC login/logout is a security-critical action boundary even with one page consumer.
+    files: ["./src/features/auth-session", "./src/features/auth-session/**"],
+    rules: { "fsd/insignificant-slice": "off" },
+  },
 ]);

@@ -1,4 +1,5 @@
 //! Management HTTP handlers and their single-source `OpenAPI` contract.
+use crate::browser_http::BrowserAccess;
 use axum::{
     Json, Router,
     body::{Body, Bytes},
@@ -26,7 +27,7 @@ use utoipa::{
     IntoParams, ToSchema,
     openapi::{
         OpenApi,
-        security::{HttpAuthScheme, HttpBuilder, SecurityScheme},
+        security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme},
     },
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -75,6 +76,7 @@ impl ServiceCredential {
 pub struct HttpState {
     inventory: Arc<Inventory>,
     credential: Option<Arc<ServiceCredential>>,
+    browser: Option<Arc<BrowserAccess>>,
     terminals: Option<Arc<TerminalQueries>>,
     proxy: Option<Arc<ProxyControl>>,
 }
@@ -85,6 +87,7 @@ impl HttpState {
         Self {
             inventory,
             credential: credential.map(Arc::new),
+            browser: None,
             terminals: None,
             proxy: None,
         }
@@ -102,11 +105,49 @@ impl HttpState {
         self.proxy = Some(proxy);
         self
     }
+    /// Enables verified same-origin browser identity without weakening the
+    /// autonomous local API Bearer path.
+    #[must_use]
+    pub fn with_browser(mut self, browser: Arc<BrowserAccess>) -> Self {
+        self.browser = Some(browser);
+        self
+    }
+
+    /// Optionally enables browser access without changing the autonomous bearer mode.
+    #[must_use]
+    pub fn with_optional_browser(mut self, browser: Option<Arc<BrowserAccess>>) -> Self {
+        self.browser = browser;
+        self
+    }
+
     fn principal(&self, headers: &HeaderMap) -> Result<PrincipalRef, ApiError> {
-        self.credential
+        self.principal_checked(headers, false)
+    }
+
+    fn gateway_principal(&self, headers: &HeaderMap) -> Result<PrincipalRef, ApiError> {
+        // A remote device's local HTTP endpoint may mutate state even on GET.
+        self.principal_checked(headers, true)
+    }
+
+    fn principal_checked(&self, headers: &HeaderMap, csrf: bool) -> Result<PrincipalRef, ApiError> {
+        if headers.contains_key(axum::http::header::AUTHORIZATION) {
+            return self
+                .credential
+                .as_ref()
+                .and_then(|credential| credential.verify(headers))
+                .ok_or_else(ApiError::unauthenticated);
+        }
+        let browser = self
+            .browser
             .as_ref()
-            .and_then(|c| c.verify(headers))
-            .ok_or_else(ApiError::unauthenticated)
+            .ok_or_else(ApiError::unauthenticated)?;
+        browser
+            .authenticate(headers, csrf)
+            .map_err(|status| match status {
+                StatusCode::FORBIDDEN => ApiError::access_denied(),
+                StatusCode::SERVICE_UNAVAILABLE => ApiError::unavailable(),
+                _ => ApiError::unauthenticated(),
+            })
     }
 }
 
@@ -246,6 +287,8 @@ pub enum ErrorCode {
     InvalidArgument,
     /// Missing or invalid authentication.
     Unauthenticated,
+    /// Authenticated browser request failed CSRF/Origin validation.
+    AccessDenied,
     /// Missing or inaccessible resource.
     NotFound,
     /// Infrastructure unavailable.
@@ -318,6 +361,14 @@ impl ApiError {
             StatusCode::UNAUTHORIZED,
             ErrorCode::Unauthenticated,
             "Authentication required",
+            RetryDto::Never,
+        )
+    }
+    fn access_denied() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::AccessDenied,
+            "Request verification failed",
             RetryDto::Never,
         )
     }
@@ -509,7 +560,7 @@ pub struct TerminalSessionsDto {
         (status = 409, body = ErrorEnvelope),
         (status = 503, body = ErrorEnvelope)
     ),
-    security(("serviceBearer" = []))
+    security(("serviceBearer" = []), ("browserCookie" = []))
 )]
 async fn list_terminals(
     State(state): State<HttpState>,
@@ -535,7 +586,7 @@ async fn list_terminals(
 
 #[utoipa::path(get, path = "/api/v1/devices", operation_id = "listDevices", params(ListQuery),
     responses((status = 200, body = DeviceList), (status = 400, body = ErrorEnvelope), (status = 401, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
-    security(("serviceBearer" = [])))]
+    security(("serviceBearer" = []), ("browserCookie" = [])))]
 async fn list_devices(
     State(state): State<HttpState>,
     headers: HeaderMap,
@@ -560,7 +611,7 @@ async fn list_devices(
 #[utoipa::path(get, path = "/api/v1/devices/{device_uuid}", operation_id = "getDevice",
     params(("device_uuid" = Uuid, Path, description = "Stable device UUID")),
     responses((status = 200, body = DeviceSummary), (status = 400, body = ErrorEnvelope), (status = 401, body = ErrorEnvelope), (status = 404, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
-    security(("serviceBearer" = [])))]
+    security(("serviceBearer" = []), ("browserCookie" = [])))]
 async fn get_device(
     State(state): State<HttpState>,
     headers: HeaderMap,
@@ -731,7 +782,7 @@ async fn gateway_http(
     OriginalUri(uri): OriginalUri,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let principal = state.principal(&headers)?;
+    let principal = state.gateway_principal(&headers)?;
     let Path(mut parameters) = path.map_err(|_| ApiError::invalid())?;
     let device_uuid = parameters
         .remove("device_uuid")
@@ -806,6 +857,12 @@ pub fn router(state: HttpState) -> (Router, OpenApi) {
             "serviceBearer",
             SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
         );
+    api.components
+        .get_or_insert_with(Default::default)
+        .add_security_scheme(
+            "browserCookie",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new("__Host-rdc_session"))),
+        );
     (
         router
             .route(
@@ -836,4 +893,77 @@ pub fn export_openapi() -> Result<String, serde_json::Error> {
     let mut json = serde_json::to_string_pretty(&api)?;
     json.push('\n');
     Ok(json)
+}
+
+#[cfg(test)]
+mod browser_auth_contract_tests {
+    use super::*;
+    use crate::{
+        browser_http::BrowserAccess, browser_sessions::BrowserSessions, live_routes::SystemClock,
+        memory::MemoryStore,
+    };
+    use axum::http::{Request, header};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn cookie_inventory_is_authorized_but_gateway_get_requires_csrf()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let sessions = Arc::new(BrowserSessions::new(Arc::new(SystemClock::default()), 4));
+        let principal = PrincipalRef::new("https://identity.example".into(), "user-1".into())?;
+        let created = sessions
+            .create(principal, None, u64::MAX)
+            .map_err(|error| format!("{error:?}"))?;
+        let browser = Arc::new(BrowserAccess::new(sessions, "https://rdc.example".into()));
+        let registry = Arc::new(MemoryStore::default());
+        let inventory = Arc::new(Inventory::new(registry.clone(), registry.clone(), registry));
+        let app = router(HttpState::new(inventory, None).with_browser(browser)).0;
+        let cookie = format!("__Host-rdc_session={}", created.cookie_value);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/devices")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/devices")
+                    .header(header::COOKIE, &cookie)
+                    .header(header::AUTHORIZATION, "Bearer invalid")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/devices/not-a-uuid/8080/http")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/devices/not-a-uuid/8080/http")
+                    .header(header::COOKIE, &cookie)
+                    .header(header::ORIGIN, "https://rdc.example")
+                    .header("x-rdc-csrf", created.view.csrf_token)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        Ok(())
+    }
 }

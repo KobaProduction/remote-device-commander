@@ -1,5 +1,6 @@
 //! Runtime composition of registry, telemetry, management HTTP and authenticated devices.
 use rdc_server_adapters::{
+    browser_http, browser_sessions,
     device_gateway::DeviceCommandGateway,
     device_transport::{
         DataChannelAdmissions, TransportPolicy, TransportState, serve_grpc, serve_wss,
@@ -10,6 +11,7 @@ use rdc_server_adapters::{
     live_routes::{LiveRoutes, SystemClock},
     mcp,
     memory::MemoryStore,
+    oidc,
     persistence::SeaRegistry,
     proxy_gateway::ProxyGateway,
     telemetry::Telemetry,
@@ -139,6 +141,39 @@ async fn spawn_device_listeners(
     Ok(())
 }
 
+async fn configured_browser(
+    clock: Arc<SystemClock>,
+) -> Result<Option<Arc<browser_http::BrowserAuth>>, Error> {
+    let Some(config) = oidc::OidcConfig::from_environment()? else {
+        return Ok(None);
+    };
+    let flow = Arc::new(
+        oidc::OidcFlow::connect(config)
+            .await
+            .map_err(|error| format!("OIDC provider discovery failed: {error:?}"))?,
+    );
+    Ok(Some(Arc::new(browser_http::BrowserAuth::new(
+        Arc::new(browser_sessions::BrowserSessions::new(clock, 512)),
+        flow,
+    ))))
+}
+
+async fn configured_registry(
+    ephemeral: bool,
+) -> Result<(Arc<dyn DeviceRegistry>, Arc<dyn AccessGrantRepository>), Error> {
+    if ephemeral {
+        let store = Arc::new(MemoryStore::default());
+        Ok((store.clone(), store))
+    } else {
+        let store = Arc::new(
+            SeaRegistry::connect(&crate::administration::database_url()?)
+                .await
+                .map_err(|error| format!("registry unavailable: {error:?}"))?,
+        );
+        Ok((store.clone(), store))
+    }
+}
+
 pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
     if !bind.ip().is_loopback() {
         return Err(
@@ -150,24 +185,13 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
         .map_err(|e| e.to_string())?;
     telemetry.install().map_err(|e| e.to_string())?;
     let credential = credential()?;
-    let (registry, access): (Arc<dyn DeviceRegistry>, Arc<dyn AccessGrantRepository>) = if ephemeral
-    {
-        let store = Arc::new(MemoryStore::default());
-        (store.clone(), store)
-    } else {
-        let store = Arc::new(
-            SeaRegistry::connect(&crate::administration::database_url()?)
-                .await
-                .map_err(|e| format!("registry unavailable: {e:?}"))?,
-        );
-        (store.clone(), store)
-    };
+    let (registry, access) = configured_registry(ephemeral).await?;
     let routes = Arc::new(LiveRoutes::new(ServerEpochUuid::new(uuid::Uuid::new_v4())?));
     let clock = Arc::new(SystemClock::default());
     let lifecycle = Arc::new(ConnectionLifecycle::new(
         registry.clone(),
         routes.clone(),
-        clock,
+        clock.clone(),
     ));
     let inventory = Arc::new(Inventory::new(registry, access.clone(), routes.clone()));
     let gateway = Arc::new(DeviceCommandGateway::new(routes.clone()));
@@ -196,10 +220,13 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
         routes.clone(),
         gateway.clone(),
     ));
+    let browser = configured_browser(clock).await?;
     let state = HttpState::new(inventory.clone(), credential.clone())
         .with_terminals(terminals)
-        .with_proxy(proxy.clone());
+        .with_proxy(proxy.clone())
+        .with_optional_browser(browser.as_ref().map(|auth| auth.access()));
     let (app, _) = router(state);
+    let app = browser_http::mount_optional(app, browser);
     let app = if let Some(credential) = credential {
         mcp::mount(app, inventory, control, files, proxy, Arc::new(credential))
     } else {

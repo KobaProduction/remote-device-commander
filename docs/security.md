@@ -1,6 +1,6 @@
 # Identity and access
 
-Security requirements and current boundary: the Rust server implements autonomous, locally derived Bearer authentication for HTTP/MCP (independent from its metadata-encryption subkey), approved P-256 device-key proofs over Coolify-terminated HTTPS/WSS and per-device access grants. Generic external OAuth/OIDC for human and third-party MCP callers, browser BFF sessions and live ingress/revocation acceptance remain separate uncompleted work. Never treat the current service credential as an OAuth-issued access token.
+Security requirements and current boundary: the Rust server implements autonomous, locally derived Bearer authentication for HTTP/MCP (independent from its metadata-encryption subkey), approved P-256 device-key proofs over Coolify-terminated HTTPS/WSS and per-device access grants. A conditional browser BFF now provides authorization-code login with PKCE/nonce/state, verified OIDC ID tokens, opaque server-held sessions, and per-device grants on management reads. It is **source-level implementation, not live provider/HTTPS acceptance**; third-party MCP OAuth, provider-role administration and real ingress/security acceptance remain uncompleted work. Never treat the current service credential as an OAuth-issued access token.
 
 The [conceptual model](system-model.md) proposes explicit identities for external principals, device enrollment/credentials, agent incarnations and scoped grants. It does not replace this document's trust boundaries or authorize a new authentication scheme. MCP protocol authorization must be checked against the currently applicable [MCP authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) when implementing.
 
@@ -25,6 +25,15 @@ Follow the applicable MCP authorization specification for discovery and protecte
 ## Provider administration
 
 Authentication and identity administration have separate contracts. Generic OIDC login and access-token verification do not depend on administrative provider access. User provisioning, when enabled by the operator, goes through application-owned directory/provisioning ports with SCIM 2.0 as the primary standard adapter. ZITADEL implements this interface. Provider-specific adapters cover verified unsupported operations such as project-role administration, rather than replacing standard SCIM operations. [Selected clients and limitations](stack.md#external-identity-and-user-administration) describe capability discovery and extensions. A provider SDK is confined to its adapter; its identifiers, models, roles, and credential helpers must not become the application's domain.
+
+RDC's operator-only `register-identity` command can ensure an exact Web/PKCE
+application in a selected *existing* ZITADEL project. It reads a restricted
+administrator token file only for that one-off action, verifies the existing
+application and callback, and writes only public issuer/client/origin metadata
+beside the configured SQLite database. The ordinary RDC process does not
+receive a ZITADEL management credential or require browser-held OIDC settings.
+This procedure does not create projects, provider roles, user accounts or
+per-device grants. Registration on the real provider is still pending.
 
 The external provider owns login credentials, MFA, and account lifecycle. Store only external subject references, necessary cached profile metadata, and application-specific per-device/access bindings locally; key subjects by issuer and subject together. Do not build a duplicate password/user directory in SQLite. Provider grants may inform explicit device-scoped access policy; local bindings describe Remote Device Commander resources rather than copying the provider's identity system.
 
@@ -63,7 +72,7 @@ a database-only compromise without that key.
 
 ## Standalone mode
 
-The autonomous MVP authenticates local HTTP/MCP callers using the separate credential derived from `RDC_ENCRYPTION_KEY`, and maps the fixed `rdc-local/api` principal to explicit per-device grants. Unassigned callers receive an access-denied result without leaking inaccessible device identities. List operations must not leak inaccessible devices. Enrollment and access administration remain privileged local CLI operations. External OIDC provider authentication is deferred.
+The autonomous MVP authenticates local HTTP/MCP callers using the separate credential derived from `RDC_ENCRYPTION_KEY`, and maps the fixed `rdc-local/api` principal to explicit per-device grants. Unassigned callers receive an access-denied result without leaking inaccessible device identities. List operations must not leak inaccessible devices. Enrollment and access administration remain privileged local CLI operations. External OIDC browser authentication is wired into the same per-device grants in source. Provider registration, real browser login/logout, and HTTPS ingress remain unverified.
 
 ## Shared management sessions and client-controlled proxy
 

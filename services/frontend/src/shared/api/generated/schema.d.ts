@@ -114,6 +114,7 @@ export interface components {
     ErrorCode:
       | "INVALID_ARGUMENT"
       | "UNAUTHENTICATED"
+      | "ACCESS_DENIED"
       | "NOT_FOUND"
       | "DEVICE_UNAVAILABLE"
       | "CAPABILITY_DISABLED"

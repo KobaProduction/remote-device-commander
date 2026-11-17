@@ -1,12 +1,16 @@
 //! Server presentation and infrastructure implementations.
+pub mod browser_http;
+pub mod browser_sessions;
 pub mod device_gateway;
 pub mod device_transport;
 pub mod enrollment;
 pub mod file_gateway;
 pub mod http;
+pub mod identity_registration;
 pub mod live_routes;
 pub mod mcp;
 pub mod memory;
+pub mod oidc;
 pub mod persistence;
 pub mod proxy_gateway;
 pub mod telemetry;

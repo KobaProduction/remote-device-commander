@@ -10,3 +10,6 @@ playwright-report/
 !**/.env.example
 *.pem
 *.key
+
+# Default local SQLite and public OIDC configuration artifacts.
+/rdc-data/

@@ -64,13 +64,61 @@ restarts, backup and rollback require separate state-preserving acceptance.
 | `RDC_ENCRYPTION_KEY` | Server and privileged local CLI, **protected secret** | One 32-byte random root encoded as 64 hex characters. Distinct HKDF subkeys protect stored device metadata and local API authentication; never send the root in HTTP or to the browser |
 | `OTEL_ENDPOINT` | Server, non-secret | Reachable OTLP/HTTP endpoint, mapped to `OTEL_EXPORTER_OTLP_ENDPOINT` |
 
+### Optional automated identity registration (no browser configuration)
+
+RDC does not require three manually maintained OIDC environment variables.
+The separate operator-only `rdc-server register-identity` command registers or
+reuses a public Web/PKCE client **in an existing ZITADEL project** and writes
+only versioned public settings (`issuer`, `client_id`, `origin`) beside the
+existing SQLite database (`/var/lib/rdc/identity.json` in this deployment).
+The normal `rdc-server serve` automatically reads that file on startup.
+No new ZITADEL project, credentials directory, or long-lived admin token
+is introduced to the running RDC service. The Vue UI discovers its
+session via `/auth/me`; it never needs any OIDC environment variables.
+
+For controlled provisioning, an authorized infrastructure agent obtains the
+existing project ID and a **project-scoped, one-time administrative credential**
+from an approved secret source, then runs the one-shot command in the same
+RDC server volume context. The credential must be in a regular, access-restricted
+file, not command arguments, Git, stdout or the RDC runtime environment.
+For example (values are supplied by that infrastructure agent, not the browser):
+
+```sh
+rdc-server register-identity \
+  --issuer https://auth.koba-nexus.ru \
+  --origin https://rdc.koba-nexus.ru \
+  --project-id "$EXISTING_ZITADEL_PROJECT_ID" \
+  --admin-token-file "$ONE_TIME_ADMIN_TOKEN_FILE"
+```
+
+The command uses ZITADEL's Application v2 API; it reads matching applications
+before creating anything, verifies the full callback and client configuration,
+and rejects mismatches or duplicate names. Repeating it is safe: an unchanged
+registration and public configuration file are reused. A missing project,
+insufficient provider permission, client replacement or unexpected redirect
+causes a failure without silently creating a new project or assigning users.
+For a non-SQLite backend, the optional `--output` flag or
+`RDC_IDENTITY_CONFIG_FILE` locates the equivalent public configuration file.
+The old direct `OIDC_ISSUER_URL` / `OIDC_CLIENT_ID` / `RDC_PUBLIC_ORIGIN`
+triple remains supported as an explicit advanced override, not an operator
+bootstrap requirement.
+
+**Not yet performed:** live application registration, HTTPS ingress acceptance,
+admin-role enforcement and browser login against the real issuer. Do not
+activate or expose the operator panel until those checks are complete. When
+enabled, the browser session has 30-minute idle and eight-hour absolute limits,
+limited further by ID-token expiry; device HTTP gateway calls made through a
+cookie require both an exact Origin and a session-bound CSRF token, even for GET.
+An authenticated login alone never grants device access: every operation still
+needs an `issuer + subject + device_uuid` record.
+
+
 `RDC_SERVICE_ISSUER`, `RDC_SERVICE_SUBJECT`,
 `RDC_WSS_PUBLISH_IP` and `RDC_TLS_DIRECTORY` are **not** operator inputs.
 The autonomous local API principal is `rdc-local/api`, granted access only
 to explicitly authorized devices. The API Bearer value is independently
 derived with `rdc-server local-api-token` in a privileged local session;
-it is **not** the root encryption key. No separate service token or Briareus
-integration is needed. External `OIDC_ISSUER_URL` remains deferred.
+it is **not** the root encryption key. No separate service token or Briareus integration is needed. Optional browser identity is read from the colocated versioned public file; no OIDC environment key is required by this Compose. It must not be activated before secure ingress and provider acceptance.
 
 The Coolify parser should discover the two Required variables with no
 insecure defaults. Avoid exposing token values in build args, URL
@@ -103,7 +151,7 @@ token may be presented as `Authorization: Bearer ...` to the RDC HTTP/MCP
 API. Never place the root or derived token in URL parameters, browser code,
 client installations or general logs. There is no Briareus dependency or
 extra service token to configure for the MVP. Local callers still need
-per-device grants. Human browser OIDC/BFF remains unfinished.
+per-device grants. Human browser OIDC/BFF has source-level login and session tests, but no registered provider client or verified production HTTPS ingress; this is not a deployed feature.
 
 ## Enrollment without client certificates
 
