@@ -5,6 +5,18 @@ The **existing** Git-backed Coolify application owns the stack:
 `/deploy`, Compose `/docker-compose.coolify.yaml`.
 No duplicate RDC resource, local Docker deployment or public preview is needed.
 
+The Coolify-specific entrypoint is **generated, fully flattened Compose**:
+`node scripts/render-coolify-compose.mjs --write` renders from the canonical
+`deploy/docker-compose.yaml`. The checked-in `scripts/verify.sh` requires
+`--check` to pass. Coolify 4.7.5 previously lost the `web` service and the
+`rdc-state` declaration when parsing `extends`, leading to `service "server"
+refers to undefined volume rdc-state` before Docker build. The generated
+entrypoint instead explicitly declares both services, the existing named
+volume, one managed `SERVICE_URL_SERVER_8080` route and no host-published
+preview port. Do not recreate the volume to fix a parser error. Validate
+Coolify's deployable parser output and both containers after publication;
+a YAML check alone does not prove real runtime health.
+
 ## One HTTPS origin, two client-initiated WebSockets
 
 ```text
@@ -175,8 +187,10 @@ in Git, a Docker layer or a shared browser environment.
 
 1. Use the existing RDC resource and published Git revision; do not
    create another application.
-2. Confirm both Compose services, shared network namespace, one
-   `rdc-state` volume, the *only* managed public receiver `server:8080`,
+2. Regenerate and verify the flattened Coolify entrypoint (`node
+   scripts/render-coolify-compose.mjs --write` then `--check`). Confirm both
+   Compose services, shared network namespace, one `rdc-state` volume,
+   the *only* managed public receiver `server:8080`,
    and `/device/v1/*` WSS proxy pass to internal `9032`.
 3. Confirm the generated Coolify public domain/certificate, access
    restrictions, and `RDC_ENCRYPTION_KEY`/`OTEL_ENDPOINT` values before

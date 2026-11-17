@@ -36,6 +36,10 @@ if [[ "$(node --version)" != "v24.19.0" ]]; then
   exit 1
 fi
 
+# Coolify 4.7.5 must receive fully materialized services/volumes, not `extends`.
+# This check is daemon-free and prevents a silent parser regression on push.
+node scripts/render-coolify-compose.mjs --check
+
 for required in \
   services/frontend/package.json \
   services/frontend/bun.lock \
