@@ -13,10 +13,10 @@ services:
     environment:
       RDC_DATABASE_URL: "sqlite:///var/lib/rdc/registry.db?mode=rwc"
       RDC_ENCRYPTION_KEY: ${RDC_ENCRYPTION_KEY:?}
-      # Same public OIDC API-owner variables as Briareus V1. These are
+      # Canonical public OIDC client settings. These are
       # non-secret and may be empty while autonomous local mode is deployed.
       OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
-      OIDC_PANEL_CLIENT_ID: ${OIDC_PANEL_CLIENT_ID:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
       # Managed Coolify route, never guessed from an untrusted Host header.
       SERVICE_URL_SERVER: ${SERVICE_URL_SERVER:-}
       SERVICE_URL_SERVER_8080: /

@@ -9,7 +9,7 @@ use std::{
 use openidconnect::{
     AccessTokenHash, AuthorizationCode, ClientId, CsrfToken, EndpointMaybeSet, EndpointNotSet,
     EndpointSet, IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier,
-    RedirectUrl, Scope, TokenResponse,
+    RedirectUrl, TokenResponse,
     core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata},
     reqwest,
 };
@@ -17,7 +17,7 @@ use rdc_server_domain::PrincipalRef;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-/// Public OIDC configuration supplied by Coolify, following the Briareus V1 API owner.
+/// Public OIDC configuration supplied by the server deployment.
 /// The external provider is never hard-coded and the browser needs no OIDC settings.
 pub struct OidcConfig {
     issuer: String,
@@ -83,7 +83,7 @@ impl OidcConfig {
                     .ok_or("Coolify SERVICE_URL_SERVER is required for browser OIDC")?,
             )
             .map(Some),
-            _ => Err("OIDC_ISSUER_URL and OIDC_PANEL_CLIENT_ID must be configured together"),
+            _ => Err("OIDC_ISSUER_URL and OIDC_CLIENT_ID must be configured together"),
         }
     }
 
@@ -102,7 +102,7 @@ impl OidcConfig {
         }
         Self::from_public_settings(
             optional_setting("OIDC_ISSUER_URL")?,
-            optional_setting("OIDC_PANEL_CLIENT_ID")?,
+            optional_setting("OIDC_CLIENT_ID")?,
             optional_setting("SERVICE_URL_SERVER")?,
         )
     }
@@ -234,6 +234,14 @@ impl OidcFlow {
         let metadata = CoreProviderMetadata::discover_async(issuer, &http)
             .await
             .map_err(|_| OidcError::ProviderUnavailable)?;
+        Self::from_metadata(config, http, metadata)
+    }
+
+    fn from_metadata(
+        config: OidcConfig,
+        http: reqwest::Client,
+        metadata: CoreProviderMetadata,
+    ) -> Result<Self, OidcError> {
         let token_url = metadata
             .token_endpoint()
             .cloned()
@@ -271,8 +279,7 @@ impl OidcFlow {
                 CsrfToken::new_random,
                 Nonce::new_random,
             )
-            .add_scope(Scope::new("openid".to_owned()))
-            .add_scope(Scope::new("profile".to_owned()))
+            // The OIDC library already adds openid; no profile claims are consumed.
             .set_pkce_challenge(challenge)
             .url();
         let login_cookie = CsrfToken::new_random().secret().clone();
@@ -384,6 +391,57 @@ mod tests {
             .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn login_requests_only_required_openid_scope() -> Result<(), Box<dyn std::error::Error>> {
+        let config = OidcConfig::new(
+            "https://issuer.example".into(),
+            "public-oidc-client".into(),
+            "https://rdc.example".into(),
+        )?;
+        let metadata: CoreProviderMetadata = serde_json::from_value(serde_json::json!({
+            "issuer": "https://issuer.example",
+            "authorization_endpoint": "https://issuer.example/authorize",
+            "token_endpoint": "https://issuer.example/token",
+            "jwks_uri": "https://issuer.example/jwks",
+            "response_types_supported": ["code"],
+            "subject_types_supported": ["public"],
+            "id_token_signing_alg_values_supported": ["RS256"]
+        }))?;
+        let flow = OidcFlow::from_metadata(config, reqwest::Client::new(), metadata)
+            .map_err(|_| "test metadata rejected")?;
+        let started = flow.start().map_err(|_| "login request rejected")?;
+        let url = openidconnect::url::Url::parse(&started.authorization_url)?;
+        let query: BTreeMap<_, _> = url.query_pairs().collect();
+        assert_eq!(query.get("scope").map(AsRef::as_ref), Some("openid"));
+        assert_eq!(
+            query.get("client_id").map(AsRef::as_ref),
+            Some("public-oidc-client")
+        );
+        assert_eq!(
+            query.get("redirect_uri").map(AsRef::as_ref),
+            Some("https://rdc.example/auth/callback")
+        );
+        assert_eq!(query.get("response_type").map(AsRef::as_ref), Some("code"));
+        assert_eq!(
+            query.get("code_challenge_method").map(AsRef::as_ref),
+            Some("S256")
+        );
+        for key in ["state", "nonce", "code_challenge"] {
+            assert!(query.get(key).is_some_and(|value| !value.is_empty()));
+        }
+        assert!(!query.contains_key("client_secret"));
+        Ok(())
+    }
+
+    #[test]
+    fn partial_oidc_settings_report_the_canonical_client_key() {
+        assert_eq!(
+            OidcConfig::from_public_settings(Some("https://issuer.example".into()), None, None)
+                .err(),
+            Some("OIDC_ISSUER_URL and OIDC_CLIENT_ID must be configured together")
+        );
     }
 
     #[test]

@@ -16,7 +16,7 @@ A machine fingerprint, hostname, serial number, or source IP is metadata, never 
 
 ## External identity provider
 
-Use a configurable OpenID Connect/OAuth provider. Issuer discovery, audience, client identity, scopes, claim mapping, and accepted algorithms are configuration. ZITADEL is the current surrounding infrastructure, not a source-code dependency. No provider-specific role path, domain, client ID, or token issuance machinery belongs in the domain.
+Use a configurable OpenID Connect/OAuth provider. The exact issuer and registered client ID are deployment inputs; independent audience or tenant IDs belong there only when required. Scopes, claim mapping, and accepted algorithms are reviewed application/provider-adapter policy, not default environment variables. ZITADEL is the current surrounding infrastructure, not a source-code dependency. No provider-specific role path, domain, client ID, or token issuance machinery belongs in the domain.
 
 Human browser sign-in uses the provider's supported authorization-code flow with PKCE and appropriate request validation. OAuth access tokens authorize the MCP resource; ID tokens are not substitutes for API access tokens. Validate signature/issuer/audience/expiry or introspect opaque tokens as configured, with bounded caching and revocation policy. Never accept a token merely because a provider issued it for another audience.
 
@@ -26,10 +26,12 @@ Follow the applicable MCP authorization specification for discovery and protecte
 
 Authentication and identity administration have separate contracts. Generic OIDC login and access-token verification do not depend on administrative provider access. User provisioning, when enabled by the operator, goes through application-owned directory/provisioning ports with SCIM 2.0 as the primary standard adapter. ZITADEL implements this interface. Provider-specific adapters cover verified unsupported operations such as project-role administration, rather than replacing standard SCIM operations. [Selected clients and limitations](stack.md#external-identity-and-user-administration) describe capability discovery and extensions. A provider SDK is confined to its adapter; its identifiers, models, roles, and credential helpers must not become the application's domain.
 
-RDC reuses the ordinary Briareus V1 deployment pattern for public OIDC
+RDC follows the [Services Deployment OIDC contract](https://github.com/ArthurKoba/ai-agent-workflow/blob/main/skills/services-deployment/oidc-variables.md) for public OIDC
 issuer/client configuration: Coolify supplies `OIDC_ISSUER_URL` and
-`OIDC_PANEL_CLIENT_ID` to the server, while `SERVICE_URL_SERVER` supplies the
-managed, validated public origin used to derive its own callback. No
+`OIDC_CLIENT_ID` to the server, while `SERVICE_URL_SERVER` supplies the
+managed, validated public origin used to derive its own callback. The public
+PKCE client requests only `openid` and discovers provider endpoints. Local
+logout clears the BFF session; provider-session logout is not implemented. No
 provider-specific administrative credential is needed by the Rust BFF for
 browser sign-in. User and project-role provisioning is a separately authorized
 administrative concern: Briareus' existing `OIDC_PROVISIONING_TOKEN` must not
