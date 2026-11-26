@@ -61,6 +61,13 @@ Biome must check first-party TypeScript, Vue SFCs and supported configuration/st
 
 Keep transient component state local; use Pinia for shared state with a clear owner. Persist only selected, non-sensitive preferences such as theme or view settings using the plugin's explicit [`pick` configuration](https://prazdevs.github.io/pinia-plugin-persistedstate/guide/config.html#pick). Do not enable whole-store persistence by default. Persisted data is untrusted input: validate/version hydration, recover from corrupt or unavailable storage, and clear user-scoped state on logout or account change. Device status, authorization, live sessions and operation success must be reconciled with the server after reload.
 
+The account feature presents a single sign-in panel rather than a duplicate
+inventory denial. It maps the bounded [browser navigation error categories](http-api.md#browser-navigation-and-session-failures)
+to local, actionable messages; unknown URL values are ignored, and raw provider
+payloads never enter the interface. A new login starts a fresh server-owned
+transaction. Network/session unavailability, unconfigured OIDC, and explicit
+provider denial remain separate states.
+
 Browser identity/storage requirements belong to [security](security.md#browser-ui-and-persisted-state). A UI permission check is presentation convenience; the server authorizes every action.
 
 ## Bootstrap acceptance

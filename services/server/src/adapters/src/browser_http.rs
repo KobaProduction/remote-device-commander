@@ -139,19 +139,62 @@ fn failed(status: StatusCode) -> Response {
     no_store(&mut response);
     response
 }
-fn oidc_status(error: OidcError) -> StatusCode {
-    match error {
-        OidcError::Unauthenticated => StatusCode::UNAUTHORIZED,
-        OidcError::ProviderUnavailable => StatusCode::SERVICE_UNAVAILABLE,
-        OidcError::CapacityExceeded => StatusCode::TOO_MANY_REQUESTS,
+#[derive(Debug, Clone, Copy)]
+enum LoginFailure {
+    Failed,
+    Cancelled,
+    Unavailable,
+    Busy,
+    Unconfigured,
+}
+impl LoginFailure {
+    fn from_oidc(error: OidcError) -> Self {
+        match error {
+            OidcError::Unauthenticated => Self::Failed,
+            OidcError::ProviderUnavailable => Self::Unavailable,
+            OidcError::CapacityExceeded => Self::Busy,
+        }
+    }
+    fn from_session(error: SessionError) -> Self {
+        match error {
+            SessionError::Unavailable => Self::Unavailable,
+            SessionError::Unauthenticated | SessionError::AccessDenied => Self::Failed,
+        }
+    }
+
+    fn location(self) -> &'static str {
+        match self {
+            Self::Failed => "/devices?auth_error=failed",
+            Self::Cancelled => "/devices?auth_error=cancelled",
+            Self::Unavailable => "/devices?auth_error=unavailable",
+            Self::Busy => "/devices?auth_error=busy",
+            Self::Unconfigured => "/devices?auth_error=unconfigured",
+        }
     }
 }
 
+fn clear_login_cookie(response: &mut Response) {
+    set_cookie(
+        response,
+        &format!("{LOGIN_COOKIE}=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"),
+    );
+}
+
+// Only fixed, same-origin destinations and categories; never reflect provider text or state.
+fn navigation_failure(stage: &'static str, failure: LoginFailure) -> Response {
+    tracing::warn!(stage, reason = ?failure, "Browser sign-in did not complete");
+    let mut response = Redirect::to(failure.location()).into_response();
+    clear_login_cookie(&mut response);
+    no_store(&mut response);
+    response
+}
+
 /// Starts a browser-bound, one-use OIDC login transaction.
+#[tracing::instrument(name = "oidc.login", skip_all)]
 async fn login(State(auth): State<Arc<BrowserAuth>>) -> Response {
     let started = match auth.oidc.start() {
         Ok(started) => started,
-        Err(error) => return failed(oidc_status(error)),
+        Err(error) => return navigation_failure("login_start", LoginFailure::from_oidc(error)),
     };
     let mut response = Redirect::to(&started.authorization_url).into_response();
     set_cookie(
@@ -172,38 +215,56 @@ struct CallbackQuery {
     error: Option<String>,
 }
 
+fn provider_denial(auth: &BrowserAuth, state: &str, login_cookie: &str, error: &str) -> Response {
+    let failure = match auth.oidc.cancel(state, login_cookie) {
+        Ok(()) => match error {
+            "access_denied" => LoginFailure::Cancelled,
+            "server_error" | "temporarily_unavailable" => LoginFailure::Unavailable,
+            _ => LoginFailure::Failed,
+        },
+        Err(error) => LoginFailure::from_oidc(error),
+    };
+    navigation_failure("provider_denial", failure)
+}
+
 /// Exchanges an authorization code server-side and issues only an opaque cookie.
+#[tracing::instrument(name = "oidc.callback", skip_all)]
 async fn callback(
     State(auth): State<Arc<BrowserAuth>>,
     headers: HeaderMap,
     query: Result<Query<CallbackQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
     let Ok(Query(query)) = query else {
-        return failed(StatusCode::BAD_REQUEST);
+        return navigation_failure("callback_query", LoginFailure::Failed);
     };
-    if query.error.is_some() {
-        return failed(StatusCode::UNAUTHORIZED);
+    let (Some(state), Some(login_cookie)) =
+        (query.state.as_deref(), cookie(&headers, LOGIN_COOKIE))
+    else {
+        return navigation_failure("callback_binding", LoginFailure::Failed);
+    };
+    if let Some(error) = query.error.as_deref() {
+        return provider_denial(&auth, state, login_cookie, error);
     }
-    let (Some(code), Some(state), Some(login_cookie)) = (
-        query.code.as_deref(),
-        query.state.as_deref(),
-        cookie(&headers, LOGIN_COOKIE),
-    ) else {
-        return failed(StatusCode::UNAUTHORIZED);
+    let Some(code) = query.code.as_deref() else {
+        return navigation_failure("callback_code", LoginFailure::Failed);
     };
     let identity = match auth.oidc.finish(state, code, login_cookie).await {
         Ok(identity) => identity,
-        Err(error) => return failed(oidc_status(error)),
+        Err(error) => {
+            return navigation_failure("callback_exchange", LoginFailure::from_oidc(error));
+        }
     };
-    let session =
-        match auth
-            .access
-            .sessions
-            .create(identity.principal, None, identity.expires_unix_ms)
-        {
-            Ok(session) => session,
-            Err(error) => return failed(session_status(error)),
-        };
+    let session = match auth.access.sessions.create(
+        identity.principal,
+        None,
+        identity.expires_unix_ms,
+    ) {
+        Ok(session) => session,
+        Err(error) => {
+            tracing::warn!(stage = "session_creation", reason = ?error, "Browser session rejected");
+            return navigation_failure("session_creation", LoginFailure::from_session(error));
+        }
+    };
     let mut response = Redirect::to("/devices").into_response();
     set_cookie(
         &mut response,
@@ -212,11 +273,9 @@ async fn callback(
             session.cookie_value
         ),
     );
-    set_cookie(
-        &mut response,
-        &format!("{LOGIN_COOKIE}=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"),
-    );
+    clear_login_cookie(&mut response);
     no_store(&mut response);
+    tracing::info!(stage = "session_creation", "Browser sign-in completed");
     response
 }
 
@@ -278,7 +337,7 @@ async fn logout(State(auth): State<Arc<BrowserAuth>>, headers: HeaderMap) -> Res
     response
 }
 
-/// Mounts the dedicated BFF surface; never mounts it for missing OIDC config.
+/// Mounts the dedicated BFF surface with a configured OIDC provider.
 #[must_use = "mount the BFF router in the server composition root"]
 pub fn router(auth: Arc<BrowserAuth>) -> Router {
     Router::new()
@@ -289,13 +348,31 @@ pub fn router(auth: Arc<BrowserAuth>) -> Router {
         .with_state(auth)
 }
 
-/// Mounts the BFF only when identity-provider configuration is complete.
+async fn unconfigured_navigation() -> Response {
+    navigation_failure("configuration", LoginFailure::Unconfigured)
+}
+
+async fn unconfigured_session() -> Response {
+    failed(StatusCode::NOT_FOUND)
+}
+
+async fn unconfigured_logout() -> Response {
+    failed(StatusCode::UNAUTHORIZED)
+}
+
+/// Mounts the BFF when configured, otherwise exposes explicit disabled-state routes.
 #[must_use = "use the router with its optional browser authentication routes"]
 pub fn mount_optional(app: Router, auth: Option<Arc<BrowserAuth>>) -> Router {
     if let Some(auth) = auth {
         app.merge(router(auth))
     } else {
-        app
+        app.merge(
+            Router::new()
+                .route("/auth/login", get(unconfigured_navigation))
+                .route("/auth/callback", get(unconfigured_navigation))
+                .route("/auth/me", get(unconfigured_session))
+                .route("/auth/logout", post(unconfigured_logout)),
+        )
     }
 }
 

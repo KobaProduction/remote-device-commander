@@ -7,10 +7,11 @@ use std::{
 };
 
 use openidconnect::{
-    AccessTokenHash, AuthorizationCode, ClientId, CsrfToken, EndpointMaybeSet, EndpointNotSet,
-    EndpointSet, IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier,
-    RedirectUrl, TokenResponse,
-    core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata},
+    AccessTokenHash, AuthorizationCode, ClaimsVerificationError, ClientId, CsrfToken,
+    EndpointMaybeSet, EndpointNotSet, EndpointSet, IssuerUrl, Nonce, OAuth2TokenResponse,
+    PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RequestTokenError,
+    SignatureVerificationError, TokenResponse,
+    core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata, CoreTokenResponse},
     reqwest,
 };
 use rdc_server_domain::PrincipalRef;
@@ -135,6 +136,27 @@ pub enum OidcError {
     ProviderUnavailable,
     /// Bounded login transaction store cannot admit another login.
     CapacityExceeded,
+}
+
+// Never format SDK errors: their payloads can include token bodies, claims or credentials.
+fn reject_identity(reason: &'static str) -> OidcError {
+    tracing::warn!(stage = "id_token", reason, "OIDC identity rejected");
+    OidcError::Unauthenticated
+}
+
+fn claims_failure_reason(error: &ClaimsVerificationError) -> &'static str {
+    match error {
+        ClaimsVerificationError::Expired(_) => "expired",
+        ClaimsVerificationError::InvalidAudience(_) => "invalid_audience",
+        ClaimsVerificationError::InvalidIssuer(_) => "invalid_issuer",
+        ClaimsVerificationError::InvalidNonce(_) => "invalid_nonce",
+        ClaimsVerificationError::InvalidSubject(_) => "invalid_subject",
+        ClaimsVerificationError::SignatureVerification(
+            SignatureVerificationError::NoMatchingKey,
+        ) => "signing_key_not_found",
+        ClaimsVerificationError::SignatureVerification(_) => "invalid_signature",
+        _ => "invalid_claims",
+    }
 }
 
 /// The verified subject returned by the provider after a one-time callback.
@@ -296,19 +318,32 @@ impl OidcFlow {
         })
     }
 
+    /// Consume a provider-denied browser transaction without exchanging a code.
+    pub(crate) fn cancel(&self, state: &str, login_cookie: &str) -> Result<(), OidcError> {
+        self.pending.consume(state, login_cookie).map(|_| ())
+    }
+
     /// Consumes state before contacting the token endpoint and verifies the
     /// signature, issuer, audience, expiration, nonce and optional access hash.
     ///
     /// # Errors
     /// Rejects replay/mismatched browser state or any unverifiable ID token.
+    #[tracing::instrument(name = "oidc.code_exchange", skip_all)]
     pub async fn finish(
         &self,
         state: &str,
         code: &str,
         login_cookie: &str,
     ) -> Result<VerifiedIdentity, OidcError> {
-        let pending = self.pending.consume(state, login_cookie)?;
+        let pending = self.pending.consume(state, login_cookie).inspect_err(|error| {
+            tracing::warn!(stage = "login_transaction", reason = ?error, "OIDC transaction rejected");
+        })?;
         if code.is_empty() || code.len() > 8_192 {
+            tracing::warn!(
+                stage = "code_exchange",
+                reason = "invalid_code",
+                "OIDC transaction rejected"
+            );
             return Err(OidcError::Unauthenticated);
         }
         let token = self
@@ -317,34 +352,73 @@ impl OidcFlow {
             .set_pkce_verifier(pending.verifier)
             .request_async(&self.http)
             .await
-            .map_err(|_| OidcError::ProviderUnavailable)?;
-        let id_token = token.id_token().ok_or(OidcError::Unauthenticated)?;
-        let verifier = self.client.id_token_verifier();
+            .map_err(|error| {
+                let reason = match error {
+                    RequestTokenError::ServerResponse(_) => "provider_rejected",
+                    RequestTokenError::Request(_) => "transport_failed",
+                    RequestTokenError::Parse(_, _) => "invalid_token_response",
+                    RequestTokenError::Other(_) => "unexpected_response",
+                };
+                tracing::warn!(
+                    stage = "code_exchange",
+                    reason,
+                    "OIDC token exchange failed"
+                );
+                OidcError::ProviderUnavailable
+            })?;
+        self.verify_identity(&token, &pending.nonce)
+    }
+
+    fn verify_identity(
+        &self,
+        token: &CoreTokenResponse,
+        nonce: &Nonce,
+    ) -> Result<VerifiedIdentity, OidcError> {
+        let id_token = token
+            .id_token()
+            .ok_or_else(|| reject_identity("missing_id_token"))?;
+        // This verifier is exclusively for an ID token returned by the configured issuer's
+        // HTTPS code exchange, never for arbitrary inbound JWTs or access tokens. Issuers
+        // such as ZITADEL attach project/sibling audiences. Trust these issuer-assigned
+        // labels only with a verified, exact authorized party; they grant no RDC privileges.
+        // The SDK still requires our client ID, issuer, signature, expiry and nonce.
+        let verifier = self
+            .client
+            .id_token_verifier()
+            .set_other_audience_verifier_fn(|audience| {
+                !audience.is_empty()
+                    && audience.len() <= 255
+                    && !audience.chars().any(char::is_control)
+            });
         let claims = id_token
-            .claims(&verifier, &pending.nonce)
-            .map_err(|_| OidcError::Unauthenticated)?;
+            .claims(&verifier, nonce)
+            .map_err(|error| reject_identity(claims_failure_reason(&error)))?;
+        // openidconnect 4.x deliberately leaves azp validation to the application.
+        if !valid_authorized_party(claims, self.config.client_id()) {
+            return Err(reject_identity("invalid_authorized_party"));
+        }
         if let Some(expected) = claims.access_token_hash() {
             let hash = AccessTokenHash::from_token(
                 token.access_token(),
                 id_token
                     .signing_alg()
-                    .map_err(|_| OidcError::Unauthenticated)?,
+                    .map_err(|_| reject_identity("invalid_access_token_hash_algorithm"))?,
                 id_token
                     .signing_key(&verifier)
-                    .map_err(|_| OidcError::Unauthenticated)?,
+                    .map_err(|_| reject_identity("invalid_access_token_hash_key"))?,
             )
-            .map_err(|_| OidcError::Unauthenticated)?;
+            .map_err(|_| reject_identity("invalid_access_token_hash"))?;
             if hash != *expected {
-                return Err(OidcError::Unauthenticated);
+                return Err(reject_identity("access_token_hash_mismatch"));
             }
         }
         let principal = PrincipalRef::new(
             claims.issuer().as_str().to_owned(),
             claims.subject().as_str().to_owned(),
         )
-        .map_err(|_| OidcError::Unauthenticated)?;
+        .map_err(|_| reject_identity("invalid_principal"))?;
         let expires_unix_ms = u64::try_from(claims.expiration().timestamp_millis())
-            .map_err(|_| OidcError::Unauthenticated)?;
+            .map_err(|_| reject_identity("invalid_expiration"))?;
         Ok(VerifiedIdentity {
             principal,
             expires_unix_ms,
@@ -355,6 +429,18 @@ impl OidcFlow {
     #[must_use]
     pub fn origin(&self) -> &str {
         self.config.origin()
+    }
+}
+
+fn valid_authorized_party(
+    claims: &openidconnect::core::CoreIdTokenClaims,
+    client_id: &str,
+) -> bool {
+    // An explicitly named authorized party must match even for a single audience.
+    // Multiple audiences require azp, otherwise the token's intended client is ambiguous.
+    match claims.authorized_party() {
+        Some(party) => party.as_str() == client_id,
+        None => claims.audiences().len() == 1,
     }
 }
 
@@ -539,3 +625,6 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod token_tests;

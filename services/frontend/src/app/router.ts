@@ -5,7 +5,12 @@ export const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: "/", redirect: "/devices" },
-    { path: "/devices", name: "devices", component: DevicesPage },
+    {
+      path: "/devices",
+      name: "devices",
+      component: DevicesPage,
+      props: (route) => ({ loginError: route.query.auth_error }),
+    },
     { path: "/:pathMatch(.*)*", redirect: "/devices" },
   ],
 });

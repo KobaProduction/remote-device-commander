@@ -2,6 +2,20 @@
 
 Owner-required direction recorded on 2026-11-11. The Rust server now exports versioned OpenAPI 3.1 from registered HTTP handlers, and the Vue frontend generates its TypeScript transport types from that artifact. Implemented OpenAPI management surfaces are `listDevices`, `getDevice` and `listTerminals`; they accept either the independently derived autonomous local-API Bearer or a verified same-origin browser OIDC/BFF session (when configured), and always require current per-device grants. The additional device-local `/devices/{device_uuid}/{port}/mcp` and `/devices/{device_uuid}/{port}/http/{path...}` Gateway routes are ordinary authenticated HTTP/MCP passthroughs, not UI management DTOs or a second OAuth provider. [HTTP proxy](http-proxy.md) owns this public transport contract, separate from generated inventory OpenAPI. The OIDC/BFF login/callback/session/logout source is implemented and locally tested, but no real ZITADEL browser login, public HTTPS ingress or provider app registration has been accepted. Browser requests to device-local HTTP Gateway routes additionally require an exact Origin and session-bound CSRF token, including GET. Terminal mutations and complete device interoperability are not yet demonstrated.
 
+## Browser navigation and session failures
+
+`GET /auth/login` and `GET /auth/callback` are browser navigation endpoints.
+Successful callback issues only the opaque secure session cookie and redirects
+with 303 to `/devices`; failure clears the temporary login cookie and redirects
+with 303 to `/devices?auth_error=` followed by one fixed category: `failed`,
+`cancelled`, `unavailable`, `busy` or `unconfigured`. No arbitrary provider
+message or redirect is reflected. API session reads preserve HTTP semantics:
+`/auth/me` returns 200 with a verified session, 401 without a session, 404
+when browser OIDC is disabled, or 503 for an unavailable session store.
+`POST /auth/logout` retains the exact Origin/CSRF boundary and 204 on success.
+Neither an error redirect nor any UI state grants access. All auth responses
+use no-store and no-referrer; callback access logs omit query and Referer.
+
 ## One boundary, one schema owner
 
 The server HTTP presentation adapter owns request/response DTOs, paths, status/error models, pagination/limits and authentication requirements. Expose the same application use cases used by MCP; do not duplicate domain policies in web handlers or the frontend. Inner Rust layers do not import OpenAPI derives, Axum types or generated TypeScript models.

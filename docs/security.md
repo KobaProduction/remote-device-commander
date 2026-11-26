@@ -33,7 +33,16 @@ managed, validated public origin used to derive its own callback. The public
 PKCE client requests only `openid` and discovers provider endpoints. Local
 logout clears the BFF session; provider-session logout is not implemented. No
 provider-specific administrative credential is needed by the Rust BFF for
-browser sign-in. User and project-role provisioning is a separately authorized
+browser sign-in. The ID token must contain the exact registered client ID in
+`aud`. The BFF explicitly trusts auxiliary audience labels assigned by its
+configured issuer only for the ID token returned over the server-side HTTPS
+code exchange, and requires an exact matching `azp` when more than one
+audience is present. A present `azp` must always match, even for a single
+audience. Issuer, signature, lifetime, nonce, and optional access-token hash
+remain mandatory checks; extra audiences confer no application/device grant.
+This is not a generic JWT resource-server acceptance rule. Callback failures
+return to a fixed same-origin console route with a bounded error category;
+no provider error body, token, code, cookie or state is logged or rendered. User and project-role provisioning is a separately authorized
 administrative concern: Briareus' existing `OIDC_PROVISIONING_TOKEN` must not
 be reused by RDC without explicit authorization. Neither browser login nor
 RDC startup creates projects, users, roles or device grants.

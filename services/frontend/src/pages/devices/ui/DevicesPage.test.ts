@@ -18,11 +18,12 @@ describe("inventory route states through real store and transport", () => {
     let finish: ((value: Response) => void) | undefined;
     vi.stubGlobal(
       "fetch",
-      vi.fn(
-        () =>
-          new Promise<Response>((resolve) => {
-            finish = resolve;
-          }),
+      vi.fn((input: RequestInfo | URL) =>
+        String(input).endsWith("/auth/me")
+          ? Promise.resolve(reply(null, 401))
+          : new Promise<Response>((resolve) => {
+              finish = resolve;
+            }),
       ),
     );
     const page = mount(DevicesPage, { global: { plugins: [createPinia()] } });
@@ -35,12 +36,35 @@ describe("inventory route states through real store and transport", () => {
       reply({ code: "UNAUTHENTICATED", request_id: "request-401" }, 401),
     );
     await flushPromises();
-    expect(page.get('[role="alert"]').text()).toContain(
-      "Authentication required",
+    expect(page.get("#account-heading").text()).toContain(
+      "Sign in to Remote Device Commander",
     );
-    expect(page.text()).toContain("request-401");
+    expect(
+      page.findAll("button").some((button) => button.text() === "Sign in"),
+    ).toBe(true);
+    expect(page.text()).not.toContain("request-401");
     expect(page.find('input[type="password"]').exists()).toBe(false);
     expect(page.find("article").exists()).toBe(false);
+    page.unmount();
+  });
+  it("shows a callback failure inside the console with a sign-in retry", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() => Promise.resolve(reply(null, 401))),
+    );
+    const page = mount(DevicesPage, {
+      props: { loginError: "unavailable" },
+      global: { plugins: [createPinia()] },
+    });
+    await flushPromises();
+    expect(page.get('[role="alert"]').text()).toContain(
+      "Sign-in could not be completed",
+    );
+    expect(page.get('[role="alert"]').text()).toContain("identity service");
+    expect(
+      page.findAll("button").some((button) => button.text() === "Try again"),
+    ).toBe(true);
+    expect(page.text()).not.toContain("Authentication unavailable");
     page.unmount();
   });
   it("shows a real authorized empty result and retries network errors", async () => {
@@ -56,9 +80,7 @@ describe("inventory route states through real store and transport", () => {
     expect(page.get('[role="alert"]').text()).toContain("Unable to contact");
     await page.get("button").trigger("click");
     await flushPromises();
-    expect(page.get('[role="status"]').text()).toContain(
-      "No devices available",
-    );
+    expect(page.text()).toContain("No devices available");
     page.unmount();
   });
 });

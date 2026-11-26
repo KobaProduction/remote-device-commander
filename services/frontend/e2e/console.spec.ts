@@ -19,9 +19,9 @@ it("starts, routes, focuses the official Button and reloads safe theme preferenc
   await expect(
     page.getByRole("heading", { name: "Devices", exact: true }),
   ).toBeVisible();
-  await expect(page.getByRole("alert")).toContainText(
-    "Authentication required",
-  );
+  await expect(
+    page.getByRole("heading", { name: "Sign in to Remote Device Commander" }),
+  ).toBeVisible();
   await page.keyboard.press("Tab");
   await expect(
     page.getByRole("link", { name: "Skip to content" }),
@@ -60,4 +60,61 @@ it("fits a narrow viewport without horizontal overflow", async ({ page }) => {
       () => document.documentElement.scrollWidth <= globalThis.innerWidth,
     ),
   ).toBe(true);
+});
+
+it("renders callback errors and retries inside the console on desktop and phone", async ({
+  page,
+}) => {
+  await page.route("**/auth/me", (route) =>
+    route.fulfill({ status: 401, body: "" }),
+  );
+  await page.route("**/auth/login", (route) =>
+    route.fulfill({
+      status: 303,
+      headers: { location: "/devices?auth_error=unavailable" },
+    }),
+  );
+  await page.goto("/devices");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Sign-in could not be completed",
+  );
+  await expect(page.getByRole("alert")).toContainText("identity service");
+  await expect(
+    page.getByRole("button", { name: "Try again", exact: true }),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(
+    page.getByRole("button", { name: "Try again", exact: true }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= globalThis.innerWidth,
+    ),
+  ).toBe(true);
+  await page.goto("/devices?auth_error=unrecognized-provider-payload");
+  await expect(
+    page.getByRole("button", { name: "Sign in", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText(
+    "unrecognized-provider-payload",
+  );
+});
+
+it("shows disabled OIDC as a configuration state using the real callback route", async ({
+  page,
+}) => {
+  await page.goto("/auth/callback");
+  await expect(
+    page.getByRole("heading", { name: "Sign in to Remote Device Commander" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(
+      "Browser sign-in is not configured. Contact your administrator.",
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Sign in", exact: true }),
+  ).toHaveCount(0);
 });
