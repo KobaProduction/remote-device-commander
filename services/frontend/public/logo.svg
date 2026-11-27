@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="rdc-title">
+  <title id="rdc-title">Remote Device Commander</title>
+  <style>
+    @media (prefers-color-scheme: dark) { .mark { fill: #E6E8EB; } }
+  </style>
+  <path class="mark" fill="#24282E" fill-rule="evenodd" d="M64 8L112 35V91L64 120L16 91V35Z M46 45L74 64.0L46 83L39 76L61 64.0L39 52ZM74 73H91Q93 73 93 75V80Q93 82 91 82H74Q72 82 72 80V75Q72 73 74 73Z"/>
+</svg>

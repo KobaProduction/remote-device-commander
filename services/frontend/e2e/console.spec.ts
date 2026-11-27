@@ -22,6 +22,20 @@ it("starts, routes, focuses the official Button and reloads safe theme preferenc
   await expect(
     page.getByRole("heading", { name: "Sign in to Remote Device Commander" }),
   ).toBeVisible();
+  await expect(page.locator("link[rel=icon]")).toHaveAttribute(
+    "href",
+    "/logo.svg",
+  );
+  const asset = await page.request.get("/logo.svg");
+  expect(asset.ok()).toBe(true);
+  expect(asset.headers()["content-type"]).toContain("image/svg+xml");
+  expect(await asset.text()).toContain('fill-rule="evenodd"');
+  const marks = page.locator(".brand-mark");
+  await expect(marks).toHaveCount(2);
+  for (const mark of await marks.all()) {
+    await expect(mark).toBeVisible();
+    await expect(mark).toHaveAttribute("src", "/logo.svg");
+  }
   await page.keyboard.press("Tab");
   await expect(
     page.getByRole("link", { name: "Skip to content" }),

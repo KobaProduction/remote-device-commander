@@ -51,7 +51,7 @@ async function signOut(): Promise<void> {
     <p v-if="logoutFailed" role="alert" class="text-sm text-destructive">Sign-out failed. Try again.</p>
   </section>
   <section v-else class="panel mx-auto mb-6 max-w-lg text-center" aria-labelledby="account-heading">
-    <div class="mx-auto mb-4 flex size-11 items-center justify-center rounded-lg bg-secondary text-xl" aria-hidden="true">⌘</div>
+    <img class="brand-mark mx-auto mb-4" :src="'/logo.svg'" alt="" aria-hidden="true" width="44" height="44" />
     <p class="eyebrow">Account access</p>
     <h2 id="account-heading" class="mt-2">Sign in to Remote Device Commander</h2>
     <p class="muted text-sm">Use your account to access your authorized devices. Your credentials stay with your identity provider.</p>

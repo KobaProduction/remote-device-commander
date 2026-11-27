@@ -18,6 +18,7 @@
   --color-destructive-foreground: #fff;
 }
 :root {
+  color-scheme: light;
   font-family: Inter, system-ui, sans-serif;
   color: var(--foreground);
   background: var(--background);
@@ -84,11 +85,11 @@ button:disabled {
   color: var(--muted);
 }
 .brand-mark {
-  background: var(--primary);
-  color: var(--primary-foreground);
-  border-radius: 0.6rem;
-  padding: 0.4rem 0.75rem;
-  font-size: 1.5rem;
+  display: block;
+  width: 2.75rem;
+  height: 2.75rem;
+  flex-shrink: 0;
+  object-fit: contain;
 }
 nav {
   flex: 1;

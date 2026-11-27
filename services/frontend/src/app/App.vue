@@ -15,7 +15,7 @@ function toggleTheme(): void {
 <template>
   <a href="#main" class="skip-link">Skip to content</a>
   <header class="app-header">
-    <RouterLink to="/devices" class="brand"><span class="brand-mark" aria-hidden="true">⌘</span><span>Remote Device Commander<small>Operator console</small></span></RouterLink>
+    <RouterLink to="/devices" class="brand"><img class="brand-mark" :src="'/logo.svg'" alt="" aria-hidden="true" width="44" height="44" /><span>Remote Device Commander<small>Operator console</small></span></RouterLink>
     <nav aria-label="Main navigation"><RouterLink to="/devices">Devices</RouterLink></nav>
     <Button variant="outline" size="sm" type="button" @click="toggleTheme">{{ dark ? 'Light theme' : 'Dark theme' }}</Button>
   </header>

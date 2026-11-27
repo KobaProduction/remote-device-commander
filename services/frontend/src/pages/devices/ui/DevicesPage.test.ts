@@ -42,6 +42,9 @@ describe("inventory route states through real store and transport", () => {
     expect(
       page.findAll("button").some((button) => button.text() === "Sign in"),
     ).toBe(true);
+    expect(page.get(".brand-mark").attributes("aria-hidden")).toBe("true");
+    expect(page.get(".brand-mark").attributes("src")).toBe("/logo.svg");
+    expect(page.get(".brand-mark").attributes("alt")).toBe("");
     expect(page.text()).not.toContain("request-401");
     expect(page.find('input[type="password"]').exists()).toBe(false);
     expect(page.find("article").exists()).toBe(false);
