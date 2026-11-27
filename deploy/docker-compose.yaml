@@ -23,6 +23,8 @@ services:
       # Raw upstream WSS stays private to Nginx in the shared namespace.
       RDC_DEVICE_WSS_BIND: "127.0.0.1:9032"
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:?}
+      # Optional for open collectors; protected receivers require the shared credential.
+      OTEL_BEARER_TOKEN: ${OTEL_BEARER_TOKEN:-}
       OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
     volumes:
       - rdc-state:/var/lib/rdc

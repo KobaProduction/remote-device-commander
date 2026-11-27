@@ -75,6 +75,7 @@ restarts, backup and rollback require separate state-preserving acceptance.
 | --- | --- | --- |
 | `RDC_ENCRYPTION_KEY` | Server and privileged local CLI, **protected secret** | One 32-byte random root encoded as 64 hex characters. Distinct HKDF subkeys protect stored device metadata and local API authentication; never send the root in HTTP or to the browser |
 | `OTEL_ENDPOINT` | Server, non-secret | Reachable OTLP/HTTP endpoint, mapped to `OTEL_EXPORTER_OTLP_ENDPOINT` |
+| `OTEL_BEARER_TOKEN` | Server, protected credential | Required if the OTLP receiver requires Bearer authorization; empty for an unauthenticated collector. In Coolify use the approved Team Shared reference and runtime-only flags. The Rust exporter constructs the Authorization header for all three signals, not an operator-supplied header blob. |
 
 ### External OIDC sign-in
 
