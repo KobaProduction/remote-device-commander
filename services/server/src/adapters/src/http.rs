@@ -53,10 +53,7 @@ impl ServiceCredential {
             principal,
         })
     }
-    /// Match an actual bearer token before any request may exercise a service grant.
-    pub(crate) fn principal(&self) -> PrincipalRef {
-        self.principal.clone()
-    }
+    /// Match an actual bearer token before returning a verified service principal.
     pub(crate) fn verify(&self, headers: &HeaderMap) -> Option<PrincipalRef> {
         let value = headers
             .get(axum::http::header::AUTHORIZATION)?

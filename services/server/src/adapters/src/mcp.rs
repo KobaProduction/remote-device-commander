@@ -17,11 +17,14 @@ use rdc_server_application::{
     terminals::TerminalError,
 };
 use rdc_server_domain::{
-    DeviceUuid,
+    DeviceUuid, PrincipalRef,
     route::{ProxySessionUuid, TerminalSessionUuid},
 };
 use rmcp::{
-    handler::server::wrapper::Parameters,
+    handler::server::{
+        common::{AsRequestContext, FromContextPart},
+        wrapper::Parameters,
+    },
     model::{CallToolResult, ContentBlock},
     schemars, tool, tool_router,
     transport::streamable_http_server::{
@@ -113,6 +116,24 @@ struct UploadFileRequest {
     overwrite: Option<bool>,
 }
 
+/// A principal inserted exclusively by verified server-side authentication.
+#[derive(Clone)]
+struct McpCaller(PrincipalRef);
+
+impl<C: AsRequestContext> FromContextPart<C> for McpCaller {
+    fn from_context_part(context: &mut C) -> Result<Self, rmcp::ErrorData> {
+        // Streamable HTTP supplies server-owned request parts, not client JSON
+        // metadata. Only our authentication middleware can install this type.
+        context
+            .as_request_context()
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| parts.extensions.get::<Self>())
+            .cloned()
+            .ok_or_else(|| rmcp::ErrorData::invalid_request("Authentication required", None))
+    }
+}
+
 /// Stateless per-request MCP handler sharing the same registry and gateway as HTTP.
 #[derive(Clone)]
 pub struct McpTools {
@@ -120,7 +141,6 @@ pub struct McpTools {
     terminals: Arc<TerminalControl>,
     files: Arc<FileControl>,
     proxy: Arc<ProxyControl>,
-    credential: Arc<ServiceCredential>,
 }
 
 fn parse_device(value: &str) -> Result<DeviceUuid, String> {
@@ -180,8 +200,8 @@ impl McpTools {
     #[tool(
         description = "List devices explicitly granted to the authenticated caller and their online terminal capability"
     )]
-    async fn list_devices(&self) -> CallToolResult {
-        let principal = self.credential.principal();
+    async fn list_devices(&self, caller: McpCaller) -> CallToolResult {
+        let principal = caller.0;
         let Ok(page) = InventoryPage::new(100, None) else {
             return failed("INTERNAL");
         };
@@ -213,6 +233,7 @@ impl McpTools {
     )]
     async fn start_process(
         &self,
+        caller: McpCaller,
         Parameters(args): Parameters<StartProcessRequest>,
     ) -> CallToolResult {
         let device = match parse_device(&args.device_uuid) {
@@ -224,11 +245,7 @@ impl McpTools {
             shell: args.shell.unwrap_or_default(),
             working_directory: args.working_directory.unwrap_or_default(),
         };
-        match self
-            .terminals
-            .start(&self.credential.principal(), device, &request)
-            .await
-        {
+        match self.terminals.start(&caller.0, device, &request).await {
             Ok(session) => succeeded(&json!({
                 "device_uuid": device.value(),
                 "terminal_session_uuid": session.terminal_session_uuid.value(),
@@ -247,6 +264,7 @@ impl McpTools {
     )]
     async fn read_process_output(
         &self,
+        caller: McpCaller,
         Parameters(args): Parameters<ReadOutputRequest>,
     ) -> CallToolResult {
         use base64::Engine as _;
@@ -264,13 +282,7 @@ impl McpTools {
         let limit = args.max_bytes.unwrap_or(4096);
         match self
             .terminals
-            .read(
-                &self.credential.principal(),
-                device,
-                terminal,
-                cursor,
-                limit,
-            )
+            .read(&caller.0, device, terminal, cursor, limit)
             .await
         {
             Ok(output) => {
@@ -294,6 +306,7 @@ impl McpTools {
     )]
     async fn download_file(
         &self,
+        caller: McpCaller,
         Parameters(args): Parameters<DownloadFileRequest>,
     ) -> CallToolResult {
         use base64::Engine as _;
@@ -304,7 +317,7 @@ impl McpTools {
         let maximum = u64::from(args.max_bytes.unwrap_or(1_048_576));
         match self
             .files
-            .download(&self.credential.principal(), device, &args.path, maximum)
+            .download(&caller.0, device, &args.path, maximum)
             .await
         {
             Ok(result) => {
@@ -327,7 +340,11 @@ impl McpTools {
     #[tool(
         description = "Upload at most 256 KiB of Base64 content to an authorized device; verified SHA-256 and atomic publication, overwrite disabled by default"
     )]
-    async fn upload_file(&self, Parameters(args): Parameters<UploadFileRequest>) -> CallToolResult {
+    async fn upload_file(
+        &self,
+        caller: McpCaller,
+        Parameters(args): Parameters<UploadFileRequest>,
+    ) -> CallToolResult {
         use base64::Engine as _;
         let device = match parse_device(&args.device_uuid) {
             Ok(device) => device,
@@ -345,7 +362,7 @@ impl McpTools {
         match self
             .files
             .upload(
-                &self.credential.principal(),
+                &caller.0,
                 device,
                 &args.path,
                 bytes,
@@ -373,7 +390,11 @@ impl McpTools {
     #[tool(
         description = "Register one startup-authorized device loopback HTTP/MCP port; the data WSS remains dormant until an actual request"
     )]
-    async fn proxy_open(&self, Parameters(args): Parameters<OpenProxyRequest>) -> CallToolResult {
+    async fn proxy_open(
+        &self,
+        caller: McpCaller,
+        Parameters(args): Parameters<OpenProxyRequest>,
+    ) -> CallToolResult {
         let device = match parse_device(&args.device_uuid) {
             Ok(device) => device,
             Err(message) => return failed(message),
@@ -381,7 +402,7 @@ impl McpTools {
         let base_path = args.base_path.as_deref().unwrap_or("/");
         match self
             .proxy
-            .open(&self.credential.principal(), device, args.port, base_path)
+            .open(&caller.0, device, args.port, base_path)
             .await
         {
             Ok(session) => succeeded(&json!({
@@ -399,6 +420,7 @@ impl McpTools {
     )]
     async fn proxy_request(
         &self,
+        caller: McpCaller,
         Parameters(args): Parameters<ProxyHttpRequest>,
     ) -> CallToolResult {
         use base64::Engine as _;
@@ -422,7 +444,7 @@ impl McpTools {
         match self
             .proxy
             .request(
-                &self.credential.principal(),
+                &caller.0,
                 device,
                 ProxyRequestInput {
                     session,
@@ -447,7 +469,11 @@ impl McpTools {
     #[tool(
         description = "Close an explicitly owned device-local loopback HTTP route without touching unrelated proxy/file/terminal sessions"
     )]
-    async fn proxy_close(&self, Parameters(args): Parameters<CloseProxyRequest>) -> CallToolResult {
+    async fn proxy_close(
+        &self,
+        caller: McpCaller,
+        Parameters(args): Parameters<CloseProxyRequest>,
+    ) -> CallToolResult {
         let device = match parse_device(&args.device_uuid) {
             Ok(device) => device,
             Err(message) => return failed(message),
@@ -456,11 +482,7 @@ impl McpTools {
             Ok(session) => session,
             Err(message) => return failed(message),
         };
-        match self
-            .proxy
-            .close(&self.credential.principal(), device, session)
-            .await
-        {
+        match self.proxy.close(&caller.0, device, session).await {
             Ok(()) => succeeded(&json!({ "closed": true, "proxy_session_uuid": session.value() })),
             Err(error) => failed(proxy_error(error)),
         }
@@ -471,6 +493,7 @@ impl McpTools {
     )]
     async fn force_terminate(
         &self,
+        caller: McpCaller,
         Parameters(args): Parameters<TerminateRequest>,
     ) -> CallToolResult {
         let device = match parse_device(&args.device_uuid) {
@@ -481,11 +504,7 @@ impl McpTools {
             Ok(value) => value,
             Err(message) => return failed(message),
         };
-        match self
-            .terminals
-            .terminate(&self.credential.principal(), device, terminal)
-            .await
-        {
+        match self.terminals.terminate(&caller.0, device, terminal).await {
             Ok(()) => {
                 succeeded(&json!({ "terminated": true, "terminal_session_uuid": terminal.value() }))
             }
@@ -497,12 +516,13 @@ impl McpTools {
 /// Authorize every MCP request, not just the initialize handshake.
 async fn check_service_identity(
     State(credential): State<Arc<ServiceCredential>>,
-    request: Request<Body>,
+    mut request: Request<Body>,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    if credential.verify(request.headers()).is_none() {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
+    let principal = credential
+        .verify(request.headers())
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    request.extensions_mut().insert(McpCaller(principal));
     Ok(next.run(request).await)
 }
 
@@ -523,8 +543,14 @@ pub fn mount(
         terminals,
         files,
         proxy,
-        credential: credential.clone(),
     };
+    app.merge(tool_routes(shared).layer(middleware::from_fn_with_state(
+        credential,
+        check_service_identity,
+    )))
+}
+
+fn tool_routes(shared: McpTools) -> Router {
     let service = StreamableHttpService::new(
         move || Ok(shared.clone()),
         LocalSessionManager::default().into(),
@@ -532,12 +558,8 @@ pub fn mount(
             .with_legacy_session_mode(false)
             .with_json_response(true),
     );
-    let protected =
-        Router::new()
-            .nest_service("/mcp", service)
-            .layer(middleware::from_fn_with_state(
-                credential,
-                check_service_identity,
-            ));
-    app.merge(protected)
+    Router::new().nest_service("/mcp", service)
 }
+
+#[cfg(test)]
+mod caller_tests;
