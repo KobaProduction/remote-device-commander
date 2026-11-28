@@ -10,6 +10,53 @@ The intended Rust device client will open an outbound connection to a self-hoste
 
 **Implementation decision:** build our own Rust implementation, using Remote Desktop Commander as the reference for familiar MCP tools and behavior. Prefer Rust for the client, server, protocol, CLI, and adapters; reuse suitable libraries behind explicit interfaces. The [reference projects and research notes](docs/references.md) explain what to study and where the alternatives differ from our requirements.
 
+## Connect an MCP client
+
+Use the following metadata for a custom MCP plugin or app. Remote Device
+Commander is independent of Briareus and uses its own device-access policy.
+
+| Field | Value |
+| --- | --- |
+| Name | Remote Device Commander |
+| Description | Securely manage authorized remote devices through MCP. Execute terminal commands, manage terminal sessions, transfer files, and access explicitly enabled device-local HTTP and MCP services. |
+| Transport | Streamable HTTP over HTTPS |
+| Authentication (target) | OAuth with the configured identity provider; individual human account |
+| MCP endpoint (hosted instance) | https://remote-device-commander.koba-nexus.ru/mcp |
+| Icon (hosted instance) | https://remote-device-commander.koba-nexus.ru/logo.svg |
+
+The hosted instance addresses above are connection information, not runtime
+defaults. For a self-hosted installation, use its own verified HTTPS origin
+with the same `/mcp` and `/logo.svg` paths. The original theme-aware SVG is
+[tracked in the frontend](services/frontend/public/logo.svg).
+
+**Availability:** account-scoped MCP OAuth and self-service device pairing
+are not yet released. Browser OIDC sign-in and the existing derived local API
+Bearer credential are not substitutes for MCP OAuth. Follow the
+[implementation and live-acceptance status in Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10)
+before attempting an authenticated public connection.
+
+Once the account-scoped MCP integration has passed acceptance:
+
+1. In ChatGPT, open Plugins, choose the option to add a custom MCP server,
+   and enter the name, description, HTTPS MCP endpoint and icon (if offered).
+   In the legacy interface, use the custom app creation screen.
+2. Select OAuth. Use the provider registration approved for this MCP resource
+   if explicit client settings are requested. Sign in as the same human
+   account that owns or has access to the intended RDC devices.
+3. Review the discovered tools and their permissions. Confirm the connection,
+   then use the device inventory tool to check that only your authorized
+   devices are visible. Test a harmless operation on a device you control.
+
+Do not choose unauthenticated access or enter the server encryption key,
+browser session cookie, ID token, derived local API credential or a provider
+administration credential into the plugin settings. Device pairing and
+per-device grants are separate from sign-in; a successful login alone does not
+grant access to existing devices. Device-local HTTP/MCP proxying also requires
+explicit enablement on the device.
+
+See [ChatGPT connection instructions](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
+and the [RDC security contract](docs/security.md).
+
 ## First release scope
 
 - Multiple interactive terminal sessions on Windows and Linux, addressed by explicit `terminal_session_uuid` (no implicit default): launch, input, output, list, terminate and reconcile after reconnect.
