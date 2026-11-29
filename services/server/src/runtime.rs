@@ -226,7 +226,7 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
         gateway.clone(),
     ));
     let oidc_config = oidc::OidcConfig::from_environment()?;
-    let mcp_oauth = oidc_config.as_ref().map(mcp::McpOAuth::new).transpose()?;
+    let mcp_oauth = mcp::McpOAuth::from_environment(oidc_config.as_ref())?;
     // The local technical principal is available only in standalone mode.
     // A configured public origin never enables it as an OAuth fallback.
     let standalone_mcp = local_mcp_allowed(oidc_config.as_ref());

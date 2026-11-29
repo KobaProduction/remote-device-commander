@@ -25,24 +25,27 @@ Follow the applicable MCP authorization specification for discovery and protecte
 ## Public MCP authorization
 
 The source-level OAuth resource adapter follows the direct external-provider
-pattern used by Briareus, without a Briareus runtime dependency. Its current
-access-token profile is ZITADEL JWT (RS256). Public registration, actual token
-claims and integrated deployment still require live acceptance.
+pattern used by Briareus, without a Briareus runtime dependency. Its ZITADEL
+profile supports RS256 JWT verification and authenticated RFC 7662 introspection
+of opaque or JWT access tokens. Real-account MCP acceptance remains required.
 
-Register a separate public MCP client in the RDC identity-provider project,
-using Authorization Code + PKCE S256 (and refresh when supported), exact
-ChatGPT callback `https://chatgpt.com/connector_platform_oauth_redirect`, JWT
-access tokens and no client secret. Preserve the existing browser registration.
-Only the existing `OIDC_ISSUER_URL` and `OIDC_CLIENT_ID` are operator-owned
-OIDC inputs. ZITADEL's documented same-project audience includes all registered
-client IDs and the project ID. The resource uses the existing RDC client ID
-as its expected audience; the MCP client ID belongs to the connecting host,
-not RDC environment variables. Register it in the same dedicated RDC project;
-do not use a shared dynamic-registration project or an unrelated application's
-registration. Request `openid` and `offline_access` for the MCP flow; no
-additional audience scope, provider-admin token or client secret is needed.
-A different provider or incompatible audience contract requires explicit
-review, not weaker validation.
+Preserve the existing public browser and MCP registrations, using Authorization
+Code + PKCE S256 (and refresh when supported), exact ChatGPT callback
+`https://chatgpt.com/connector_platform_oauth_redirect`, and no secret in the
+public MCP client. The browser continues to use `OIDC_ISSUER_URL` and
+`OIDC_CLIENT_ID`. A separate confidential resource client in the same dedicated
+RDC project supplies `OIDC_RESOURCE_CLIENT_ID` and
+`OIDC_RESOURCE_CLIENT_SECRET` exclusively to RDC Server. Both credentials
+enable introspection; neither retains the existing JWT-only profile. Partial
+credentials or reuse of the browser client ID fail startup. There is no separate
+mode variable and no fallback to JWT when introspection rejects a token or fails.
+ZITADEL's documented same-project audience includes all registered client IDs
+and the project ID. The resource retains the existing browser client ID as its
+expected audience. The MCP client ID belongs to the connecting host, not RDC
+environment variables. Do not use shared DCR-project registration or another
+application's credentials. Request `openid` and `offline_access` for MCP.
+No provider-admin or provisioning token is required. An incompatible audience
+contract requires explicit review, not weaker validation.
 See [ZITADEL claims](https://zitadel.com/docs/apis/openidoauth/claims).
 
 The public `/mcp` resource advertises RFC 9728 metadata at
@@ -51,19 +54,26 @@ pointing to it. An invalid Bearer token receives HTTP 401 with
 `error="invalid_token"`; an absent credential receives the discovery challenge
 without that error. Rejection logs record only a fixed verification failure
 category, never token values, claims, identities or raw provider errors. A
-successful token exchange does not establish JWT compatibility: check the MCP
-client's Token Type and same-project registration in ZITADEL.
+successful token exchange does not establish access-token compatibility.
 The issuer, not RDC, owns authorization, token issuance and refresh. Metadata
-and MCP use the same validated public origin; arbitrary
-Host/Origin headers cannot select another authority. The server verifies each
-request's signed access token, exact issuer, RDC client ID in the audience,
-lifetime and access-token claims. The authorized party must be a nonempty
-audience member; when both `azp` and `client_id` exist they must agree.
-ZITADEL's access-token-specific `jti` and `nbf` are required; ID-token-only
-claims and actor delegation (`act`) are rejected. Tokens are verified per
-request, without storing or refreshing the MCP client's tokens. Provider
-revocation of an issued JWT is bounded by token expiry; local device-grant
-revocation is checked by the existing application policy.
+and MCP use the same validated public origin; arbitrary Host/Origin headers
+cannot select another authority. Both verification paths require the exact
+issuer, existing RDC client ID in the audience, lifetime and access-token
+claims. The authorized party must be a nonempty audience member; when both
+`azp` and `client_id` exist they must agree. Access-token-specific `jti` and
+`nbf` are required. ID-token substitution and actor delegation are rejected.
+Introspection uses the issuer's discovered same-origin HTTPS endpoint, a
+bounded response and resource-client Basic authentication. It requires
+`active=true`, Bearer token type and a valid `client_id`; ZITADEL's legitimate
+introspection `auth_time` and `amr` fields are not mistaken for ID tokens.
+Only successful verified principals are cached, keyed by SHA-256 token digest,
+at most 256 entries for at most 30 seconds and never beyond token expiry.
+Endpoint discovery is cached for five minutes. Provider failure without a
+current verified result returns 503; inactive or invalid tokens return 401.
+No raw token, refresh token or claim payload is retained by this cache.
+JWT revocation is bounded by token expiry; introspection revocation by the
+30-second cache or earlier expiry. Local device-grant revocation is still
+checked by the existing application policy.
 Device authorization uses the verified issuer and subject, with no new role
 system. A configured public MCP route never falls back to the derived technical
 identity; the standalone local MCP credential remains available only without

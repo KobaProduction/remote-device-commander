@@ -46,13 +46,17 @@ Once the account-scoped MCP integration has passed acceptance:
    In the legacy interface, use the custom app creation screen.
 2. Select OAuth. Register a public MCP client in the same ZITADEL project
    as the existing RDC browser client, using Authorization Code + PKCE S256,
-   JWT access tokens, refresh support and the exact callback
+   refresh support and the exact callback
    `https://chatgpt.com/connector_platform_oauth_redirect`. Enter that public
-   MCP client ID in the host if requested; no client secret is required.
-   RDC continues to use only `OIDC_ISSUER_URL` and `OIDC_CLIENT_ID` from its
-   existing server configuration. The resource metadata supplies the external
-   issuer and scopes. Sign in as the same human account that owns or has
-   access to the intended RDC devices.
+   MCP client ID in the host if requested; no client secret is required by
+   ChatGPT. Preserve the existing browser registration. For opaque access
+   tokens, configure the separate confidential resource-client credentials
+   `OIDC_RESOURCE_CLIENT_ID` and `OIDC_RESOURCE_CLIENT_SECRET` on RDC Server.
+   This enables authenticated RFC 7662 introspection for both opaque and JWT
+   access tokens. With neither credential, only signed JWT access tokens are
+   supported. The resource metadata supplies the external issuer and scopes.
+   Sign in as the same human account that owns or has access to the intended
+   RDC devices. See [deployment settings](deploy/README.md#external-oidc-sign-in).
 3. Review the discovered tools and their permissions. Confirm the connection,
    then use the device inventory tool to check that only your authorized
    devices are visible. Test a harmless operation on a device you control.
@@ -74,7 +78,7 @@ and the [RDC security contract](docs/security.md).
 - Device-local HTTP/MCP reverse proxy over lazy auxiliary WSS, **disabled by default**. `rdc-client --enable-http-proxy` is supported for WSS clients built with the HTTP proxy feature; when enabled, `proxy_session_uuid` identifies a device-local route. A bounded autonomous local-API-authenticated Gateway accepts MCP on `/devices/{device_uuid}/{port}/mcp` and ordinary HTTP on `/devices/{device_uuid}/{port}/http/{path...}`. Callers can explicitly provide independent Basic/Bearer credentials for a local target; persistent secret profiles, third-party OAuth login and full MCP host interoperability remain unfinished. SSE response streaming has bounded byte credit and stream-scoped cancellation; two simultaneous HTTP streams have been verified over a real local Data WSS, but physically remote device acceptance remains open.
 - Primary **two-WSS** device transport: persistent control and lazy multiplexed data channels with Protobuf; Coolify terminates external TLS and each socket requires a fresh P-256 device-key signature bound to its registered fingerprint. Optional legacy gRPC retains separate mTLS configuration and is not part of the minimal deployment.
 - Device enrollment, approval, normal per-device access, optional shared `AccessSession` as a management context (not a new role/permission layer), and revocation; `DeviceGroup` excluded from MVP.
-- Autonomous MVP: one protected `RDC_ENCRYPTION_KEY` root for independently derived metadata-encryption and local API credentials. Briareus integration remains optional. Public MCP OAuth is implemented at source level, with provider registration and live acceptance pending. Browser OIDC/BFF uses the existing public issuer/client ID settings (`OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`); privileged UI administration remains unfinished.
+- Autonomous MVP: one protected `RDC_ENCRYPTION_KEY` root for independently derived metadata-encryption and local API credentials. Briareus integration remains optional. Public MCP OAuth is implemented at source level, with provider registration and live acceptance pending. Browser OIDC/BFF retains the existing public issuer/client ID settings (`OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`). MCP supports the independent confidential resource-client pair for introspection; privileged UI administration remains unfinished.
 - Required OpenTelemetry traces, metrics, and logs with configurable OTLP export and cross-process correlation.
 
 Later desktop builds may add screenshots, input, and clipboard. These capabilities require explicit operator enablement and are excluded from the minimal build.

@@ -13,6 +13,8 @@ pub mod oidc;
 pub mod persistence;
 pub mod proxy_gateway;
 pub mod telemetry;
+#[cfg(test)]
+mod test_https;
 
 /// Concrete HTTP router for runtime composition.
 pub type HttpRouter = axum::Router;

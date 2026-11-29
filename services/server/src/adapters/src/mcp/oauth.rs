@@ -1,5 +1,6 @@
 //! Direct MCP resource authorization; the external issuer owns OAuth and tokens.
 use super::McpCaller;
+mod introspection;
 use crate::oidc::OidcConfig;
 use axum::{
     Json, Router,
@@ -10,6 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use introspection::IntrospectionVerifier;
 use jsonwebtoken::{
     Algorithm, DecodingKey, Validation, decode, decode_header,
     jwk::{Jwk, JwkSet, KeyOperations, PublicKeyUse},
@@ -41,6 +43,8 @@ enum VerifyError {
     Expired,
     NotYetValid,
     InvalidToken,
+    Inactive,
+    IntrospectionFailed,
     Unavailable,
 }
 
@@ -56,6 +60,8 @@ impl VerifyError {
             Self::Expired => "expired",
             Self::NotYetValid => "not_yet_valid",
             Self::InvalidToken => "invalid_token",
+            Self::Inactive => "inactive",
+            Self::IntrospectionFailed => "introspection_failed",
             Self::Unavailable => "provider_unavailable",
         }
     }
@@ -104,6 +110,7 @@ pub struct McpOAuth {
     invalid_challenge: HeaderValue,
     http: reqwest::Client,
     cache: Mutex<KeyCache>,
+    introspection: Option<IntrospectionVerifier>,
 }
 
 fn valid_identifier(value: &str) -> bool {
@@ -112,6 +119,35 @@ fn valid_identifier(value: &str) -> bool {
         && value
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"-_.@".contains(&c))
+}
+
+fn optional_resource_setting(name: &str) -> Result<Option<String>, &'static str> {
+    match std::env::var(name) {
+        Ok(value) => Ok((!value.is_empty()).then_some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err("MCP resource configuration must be UTF-8"),
+    }
+}
+
+async fn read_provider_response<T: serde::de::DeserializeOwned>(
+    mut response: reqwest::Response,
+    error: VerifyError,
+) -> Result<T, VerifyError> {
+    if !response.status().is_success()
+        || response
+            .content_length()
+            .is_some_and(|n| n > MAX_PROVIDER_BYTES as u64)
+    {
+        return Err(error);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| error)? {
+        if body.len().saturating_add(chunk.len()) > MAX_PROVIDER_BYTES {
+            return Err(error);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|_| error)
 }
 
 impl McpOAuth {
@@ -158,7 +194,61 @@ impl McpOAuth {
             invalid_challenge,
             http,
             cache: Mutex::new(KeyCache::default()),
+            introspection: None,
         })
+    }
+
+    /// Select the resource verification path from its independent credentials.
+    ///
+    /// # Errors
+    /// Invalid or partial resource credentials, or resource credentials without
+    /// the public OIDC configuration, are rejected.
+    pub fn from_environment(config: Option<&OidcConfig>) -> Result<Option<Self>, &'static str> {
+        let client_id = optional_resource_setting("OIDC_RESOURCE_CLIENT_ID")?;
+        let client_secret = optional_resource_setting("OIDC_RESOURCE_CLIENT_SECRET")?;
+        let Some(config) = config else {
+            if client_id.is_some() || client_secret.is_some() {
+                return Err("MCP resource credentials require public OIDC configuration");
+            }
+            return Ok(None);
+        };
+        let auth =
+            Self::from_resource_settings(config, client_id.as_deref(), client_secret.as_deref())?;
+        if auth.introspection.is_some() {
+            tracing::info!(
+                verification = "introspection",
+                "MCP OAuth verification configured"
+            );
+        } else {
+            tracing::info!(
+                verification = "jwt",
+                "MCP OAuth verification configured; opaque tokens require resource credentials"
+            );
+        }
+        Ok(Some(auth))
+    }
+
+    fn from_resource_settings(
+        config: &OidcConfig,
+        client_id: Option<&str>,
+        client_secret: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        let mut auth = Self::new(config)?;
+        match (client_id, client_secret) {
+            (None, None) => {}
+            (Some(id), Some(secret)) => {
+                if id == config.client_id() {
+                    return Err("MCP resource client must be distinct from the public OIDC client");
+                }
+                auth.introspection = Some(IntrospectionVerifier::new(id, secret)?);
+            }
+            _ => {
+                return Err(
+                    "OIDC_RESOURCE_CLIENT_ID and OIDC_RESOURCE_CLIENT_SECRET must be configured together",
+                );
+            }
+        }
+        Ok(auth)
     }
 
     pub(super) fn host(&self) -> &str {
@@ -227,27 +317,13 @@ impl McpOAuth {
         &self,
         url: &str,
     ) -> Result<T, VerifyError> {
-        let mut response = self
+        let response = self
             .http
             .get(url)
             .send()
             .await
             .map_err(|_| VerifyError::Unavailable)?;
-        if !response.status().is_success() {
-            return Err(VerifyError::Unavailable);
-        }
-        let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| VerifyError::Unavailable)?
-        {
-            if body.len() + chunk.len() > MAX_PROVIDER_BYTES {
-                return Err(VerifyError::Unavailable);
-            }
-            body.extend_from_slice(&chunk);
-        }
-        serde_json::from_slice(&body).map_err(|_| VerifyError::Unavailable)
+        read_provider_response(response, VerifyError::Unavailable).await
     }
 
     async fn fetch_keys(&self) -> Result<JwkSet, VerifyError> {
@@ -309,6 +385,9 @@ impl McpOAuth {
     async fn verify(&self, token: &str) -> Result<PrincipalRef, VerifyError> {
         if token.is_empty() || token.len() > MAX_TOKEN_BYTES {
             return Err(VerifyError::InvalidFormat);
+        }
+        if let Some(verifier) = &self.introspection {
+            return verifier.verify(self, token).await;
         }
         let header = decode_header(token).map_err(|_| VerifyError::InvalidFormat)?;
         if header.alg != Algorithm::RS256 {
@@ -431,15 +510,18 @@ fn valid_authorized_client(claims: &Value) -> bool {
         && claims
             .get("client_id")
             .is_none_or(|v| v.as_str() == Some(client));
-    let included = match claims.get("aud") {
-        Some(Value::String(value)) => value == client,
+    consistent && audience_contains(claims, client)
+}
+
+fn audience_contains(claims: &Value, expected: &str) -> bool {
+    match claims.get("aud") {
+        Some(Value::String(value)) => value == expected,
         Some(Value::Array(values)) => {
             values.iter().all(Value::is_string)
-                && values.iter().any(|value| value.as_str() == Some(client))
+                && values.iter().any(|value| value.as_str() == Some(expected))
         }
         _ => false,
-    };
-    consistent && included
+    }
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -448,7 +530,7 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
     (values.next().is_none()
         && scheme.eq_ignore_ascii_case("Bearer")
         && !token.is_empty()
-        && !token.bytes().any(|c| c.is_ascii_whitespace()))
+        && !token.bytes().any(|c| c.is_ascii_whitespace() || c == b','))
     .then_some(token)
 }
 
@@ -482,7 +564,9 @@ async fn authenticate(
 fn rejected(auth: &McpOAuth, error: VerifyError) -> Response {
     tracing::warn!(reason = error.reason(), "MCP OAuth request rejected");
     match error {
-        VerifyError::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        VerifyError::Unavailable | VerifyError::IntrospectionFailed => {
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
         _ => auth.unauthorized(true),
     }
 }

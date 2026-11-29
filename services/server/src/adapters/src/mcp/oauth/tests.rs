@@ -384,3 +384,170 @@ async fn discovery_and_mcp_reject_untrusted_host_or_origin() -> TestResult {
     );
     Ok(())
 }
+
+const RESOURCE_ID: &str = "fixture-resource";
+const RESOURCE_SECRET: &str = "fixture+secret with space";
+
+fn introspection_auth(config: &OidcConfig) -> Result<McpOAuth, &'static str> {
+    McpOAuth::from_resource_settings(config, Some(RESOURCE_ID), Some(RESOURCE_SECRET))
+}
+
+fn introspection_response(issuer: &str, subject: &str) -> Value {
+    // Match ZITADEL's RFC 7662 response, including auth_time and amr,
+    // which legitimately appear in introspection but not the local JWT profile.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |v| v.as_secs());
+    json!({
+        "active": true, "iss": issuer, "sub": subject,
+        "aud": ["browser-client", "chat-client", RESOURCE_ID, "rdc-project"],
+        "client_id": "chat-client", "token_type": "Bearer", "scope": "openid offline_access",
+        "iat": now.saturating_sub(1), "nbf": now.saturating_sub(1), "exp": now+300,
+        "jti": "synthetic-access", "auth_time": now.saturating_sub(5), "amr": ["pwd"]
+    })
+}
+
+fn introspection_provider(issuer: &str) -> Router {
+    use axum::{Form, Json, response::IntoResponse};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::collections::BTreeMap;
+    let metadata = json!({
+        "issuer": issuer, "introspection_endpoint": format!("{issuer}/introspect")
+    });
+    let issuer = issuer.to_owned();
+    Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            get(move || {
+                let metadata = metadata.clone();
+                async move { Json(metadata) }
+            }),
+        )
+        .route(
+            "/introspect",
+            post(
+                move |headers: HeaderMap, Form(form): Form<BTreeMap<String, String>>| {
+                    let issuer = issuer.clone();
+                    async move {
+                        let expected = format!(
+                            "Basic {}",
+                            STANDARD.encode("fixture-resource:fixture%2Bsecret+with+space")
+                        );
+                        if headers
+                            .get(header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            != Some(expected.as_str())
+                            || form.get("token_type_hint").map(String::as_str)
+                                != Some("access_token")
+                        {
+                            return StatusCode::UNAUTHORIZED.into_response();
+                        }
+                        let mut value = introspection_response(&issuer, "account-a");
+                        match form.get("token").map(String::as_str) {
+                            Some("opaque-account-a") => {}
+                            Some("opaque-account-b") => value["sub"] = json!("account-b"),
+                            Some("wrong-audience") => value["aud"] = json!(["chat-client"]),
+                            Some("wrong-issuer") => value["iss"] = json!("https://other.example"),
+                            Some("expired") => value["exp"] = json!(1),
+                            Some("delegated") => value["act"] = json!({"sub":"other"}),
+                            Some("missing-client") => value["client_id"] = json!(""),
+                            Some("provider-error") => {
+                                return StatusCode::BAD_GATEWAY.into_response();
+                            }
+                            _ => value = json!({"active":false}),
+                        }
+                        Json(value).into_response()
+                    }
+                },
+            ),
+        )
+}
+
+#[tokio::test]
+async fn opaque_access_tokens_reach_real_mcp_tools_through_authenticated_introspection()
+-> TestResult {
+    use super::super::caller_tests::fixture_with_issuer;
+    use crate::test_https::HttpsFixture;
+    let fixture = HttpsFixture::new().await?;
+    let issuer = fixture.issuer.clone();
+    let config = OidcConfig::new(
+        issuer.clone(),
+        "browser-client".into(),
+        "https://rdc.example".into(),
+    )?;
+    let mut auth = introspection_auth(&config)?;
+    // A cached valid JWT key must not permit bypass of introspection.
+    auth.cache = cached_auth()?.cache;
+    auth.http = fixture.client.clone();
+    let provider = fixture.serve_once(introspection_provider(&issuer));
+    let (routes, _) = fixture_with_issuer(
+        rmcp::transport::streamable_http_server::StreamableHttpServerConfig::default()
+            .with_allowed_hosts(["rdc.example"])
+            .with_allowed_origins(["https://rdc.example"]),
+        &issuer,
+    )?;
+    let app = auth.protect(routes);
+    for (token, device) in [
+        ("opaque-account-a", "00000000-0000-0000-0000-000000000001"),
+        ("opaque-account-b", "00000000-0000-0000-0000-000000000002"),
+    ] {
+        let (status, response) = mcp_call(app.clone(), token, "list_devices", json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "valid opaque access token rejected");
+        let inventory: Value = serde_json::from_str(
+            response["result"]["content"][0]["text"]
+                .as_str()
+                .ok_or("missing MCP inventory")?,
+        )?;
+        let devices = inventory["devices"]
+            .as_array()
+            .ok_or("missing device list")?;
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0]["device_uuid"], device);
+    }
+    for token in [
+        "inactive",
+        "wrong-audience",
+        "wrong-issuer",
+        "expired",
+        "delegated",
+        "missing-client",
+    ] {
+        let (status, _) = mcp_call(app.clone(), token, "list_devices", json!({})).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{token}");
+    }
+    let (status, _) = mcp_call(app.clone(), "provider-error", "list_devices", json!({})).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let mut claims = access_claims("account-a")?;
+    claims["iss"] = json!(issuer);
+    let locally_valid = signed(&claims)?;
+    let (status, _) = mcp_call(app.clone(), &locally_valid, "list_devices", json!({})).await?;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "inactive JWT must not fall back to local verification"
+    );
+    let (status, response) = mcp_call(
+        app,
+        "opaque-account-b",
+        "start_process",
+        json!({"device_uuid":"00000000-0000-0000-0000-000000000001","command":"must-not-run"}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response["result"]["content"][0]["text"], "NOT_FOUND");
+    provider.abort();
+    Ok(())
+}
+
+#[test]
+fn resource_credentials_are_independent_and_configured_together() -> TestResult {
+    let c = config()?;
+    assert!(McpOAuth::from_resource_settings(&c, None, None).is_ok());
+    assert!(McpOAuth::from_resource_settings(&c, Some(RESOURCE_ID), None).is_err());
+    assert!(McpOAuth::from_resource_settings(&c, None, Some(RESOURCE_SECRET)).is_err());
+    assert!(
+        McpOAuth::from_resource_settings(&c, Some(c.client_id()), Some(RESOURCE_SECRET)).is_err()
+    );
+    assert!(introspection_auth(&c).is_ok());
+    Ok(())
+}

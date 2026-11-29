@@ -18,6 +18,9 @@ services:
       # non-secret and may be empty while autonomous local mode is deployed.
       OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      # Independent confidential resource client; both or neither.
+      OIDC_RESOURCE_CLIENT_ID: ${OIDC_RESOURCE_CLIENT_ID:-}
+      OIDC_RESOURCE_CLIENT_SECRET: ${OIDC_RESOURCE_CLIENT_SECRET:-}
       # Managed Coolify route, never guessed from an untrusted Host header.
       SERVICE_URL_SERVER: ${SERVICE_URL_SERVER:-}
       # Raw upstream WSS stays private to Nginx in the shared namespace.

@@ -41,9 +41,16 @@ fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
 pub(super) fn fixture_with_config(
     config: StreamableHttpServerConfig,
 ) -> Result<Fixture, Box<dyn std::error::Error>> {
+    fixture_with_issuer(config, "https://issuer.example")
+}
+
+pub(super) fn fixture_with_issuer(
+    config: StreamableHttpServerConfig,
+    issuer: &str,
+) -> Result<Fixture, Box<dyn std::error::Error>> {
     let store = Arc::new(MemoryStore::default());
-    let a = PrincipalRef::new("https://issuer.example".into(), "account-a".into())?;
-    let b = PrincipalRef::new("https://issuer.example".into(), "account-b".into())?;
+    let a = PrincipalRef::new(issuer.into(), "account-a".into())?;
+    let b = PrincipalRef::new(issuer.into(), "account-b".into())?;
     for (uuid, principal, label) in [(DEVICE_A, &a, "A"), (DEVICE_B, &b, "B")] {
         let device = DeviceUuid::new(Uuid::parse_str(uuid)?)?;
         let key = KeyFingerprint::new([1; 32]);
