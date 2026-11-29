@@ -29,24 +29,33 @@ pattern used by Briareus, without a Briareus runtime dependency. Its ZITADEL
 profile supports RS256 JWT verification and authenticated RFC 7662 introspection
 of opaque or JWT access tokens. Real-account MCP acceptance remains required.
 
-Preserve the existing public browser and MCP registrations, using Authorization
-Code + PKCE S256 (and refresh when supported), exact ChatGPT callback
-`https://chatgpt.com/connector_platform_oauth_redirect`, and no secret in the
-public MCP client. The browser continues to use `OIDC_ISSUER_URL` and
-`OIDC_CLIENT_ID`. A separate confidential resource client in the same dedicated
-RDC project supplies `MACHINE_OAUTH_CLIENT_ID` and
-`MACHINE_OAUTH_CLIENT_SECRET` exclusively to RDC Server. Both credentials
-enable introspection; neither retains the existing JWT-only profile. Partial
-credentials or reuse of the browser client ID fail startup. There is no separate
-mode variable and no fallback to JWT when introspection rejects a token or fails.
-ZITADEL's documented same-project audience includes all registered client IDs
-and the project ID. The resource retains the existing browser client ID as its
-expected audience. The MCP client ID belongs to the connecting host, not RDC
-environment variables. Do not use shared DCR-project registration or another
-application's credentials. Request `openid` and `offline_access` for MCP.
-No provider-admin or provisioning token is required. An incompatible audience
-contract requires explicit review, not weaker validation.
-See [ZITADEL claims](https://zitadel.com/docs/apis/openidoauth/claims).
+Preserve the existing public browser registration and use Authorization
+Code + PKCE S256 (and refresh when supported), with the connecting host's
+exact registered callback. The browser continues to use `OIDC_ISSUER_URL`
+and `OIDC_CLIENT_ID`. The authorized confidential resource client supplies
+`MACHINE_OAUTH_CLIENT_ID` and `MACHINE_OAUTH_CLIENT_SECRET` exclusively to
+the server. Both credentials enable introspection; neither retains the
+JWT-only profile. Partial credentials or reuse of the browser client ID fail
+startup. There is no separate mode variable and no fallback to JWT when
+introspection rejects a token or fails.
+
+ZITADEL includes the issuing client's project ID and all its application
+client IDs in the token audience. Dynamic registrations are placed in a
+separate DCR project, so that audience alone is not sufficient. For the DCR
+profile set `OIDC_AUDIENCE` to the explicitly authorized target project ID.
+RDC derives the reserved `urn:zitadel:iam:org:project:id:<project-id>:aud`
+scope and includes it in protected-resource metadata and both Bearer challenges.
+The verifier requires that exact target project ID in the token audience,
+not the DCR project ID. With no independent project ID configured, retain
+the prior exact public-client audience policy for same-project preregistration.
+The project ID is a non-secret resource identifier, not a credential or
+scope-list override. Only the connecting host manages its MCP client ID.
+Project-level audience validation does not isolate applications within the
+same ZITADEL project; the operator has explicitly authorized the common
+Briareus/RDC project and reuse of its confidential verification client.
+Device grants remain the RDC authorization boundary. No provider-admin or
+provisioning token is required. See [ZITADEL audience scopes](https://zitadel.com/docs/support/troubleshooting#invalid-audience)
+and [dynamic registration limitations](https://zitadel.com/docs/guides/integrate/dynamic-client-registration).
 
 The public `/mcp` resource advertises RFC 9728 metadata at
 `/.well-known/oauth-protected-resource/mcp` and returns a Bearer challenge
@@ -58,8 +67,8 @@ successful token exchange does not establish access-token compatibility.
 The issuer, not RDC, owns authorization, token issuance and refresh. Metadata
 and MCP use the same validated public origin; arbitrary Host/Origin headers
 cannot select another authority. Both verification paths require the exact
-issuer, existing RDC client ID in the audience, lifetime and access-token
-claims. The authorized party must be a nonempty audience member; when both
+issuer, the exact configured resource audience (target project ID or
+existing RDC client ID), lifetime and access-token claims. The authorized party must be a nonempty audience member; when both
 `azp` and `client_id` exist they must agree. Access-token-specific `jti` and
 `nbf` are required. ID-token substitution and actor delegation are rejected.
 Introspection uses the issuer's discovered same-origin HTTPS endpoint, a

@@ -98,8 +98,8 @@ struct KeyCache {
     current: Option<CachedKeys>,
 }
 
-/// OAuth resource using the existing RDC client ID as its trusted audience.
-/// ZITADEL includes the application's project members in JWT access-token audiences.
+/// OAuth resource with an explicitly configured ZITADEL project audience,
+/// or the existing public client ID for same-project compatibility.
 pub struct McpOAuth {
     issuer: String,
     origin: String,
@@ -155,11 +155,15 @@ impl McpOAuth {
     ///
     /// # Errors
     /// Invalid resource identifiers or HTTP client configuration are rejected.
-    pub fn new(config: &OidcConfig) -> Result<Self, &'static str> {
-        // ZITADEL's same-project clients receive the existing RDC client ID in aud.
-        // No MCP-client allowlist or independent project ID is needed at runtime.
-        let audience = config.client_id().to_owned();
-        if !valid_identifier(&audience) {
+    pub fn new(config: &OidcConfig, project_audience: Option<&str>) -> Result<Self, &'static str> {
+        // DCR clients may belong to a different project. Request and verify the
+        // intended resource project, not the dynamically registered client.
+        let audience = project_audience
+            .unwrap_or_else(|| config.client_id())
+            .to_owned();
+        if !valid_identifier(&audience)
+            || project_audience.is_some_and(|id| id == config.client_id() || id.contains('@'))
+        {
             return Err("invalid RDC OAuth audience");
         }
         let origin = config.origin().to_owned();
@@ -167,7 +171,10 @@ impl McpOAuth {
             .strip_prefix("https://")
             .ok_or("invalid MCP public origin")?
             .to_owned();
-        let scopes = vec!["openid".into(), "offline_access".into()];
+        let mut scopes = vec!["openid".into(), "offline_access".into()];
+        if let Some(project) = project_audience {
+            scopes.push(format!("urn:zitadel:iam:org:project:id:{project}:aud"));
+        }
         let challenge = format!(
             "Bearer scope=\"{}\", resource_metadata=\"{origin}{METADATA_PATH}\"",
             scopes.join(" ")
@@ -204,16 +211,23 @@ impl McpOAuth {
     /// Invalid or partial resource credentials, or resource credentials without
     /// the public OIDC configuration, are rejected.
     pub fn from_environment(config: Option<&OidcConfig>) -> Result<Option<Self>, &'static str> {
+        let project_audience = optional_resource_setting("OIDC_AUDIENCE")?;
         let client_id = optional_resource_setting("MACHINE_OAUTH_CLIENT_ID")?;
         let client_secret = optional_resource_setting("MACHINE_OAUTH_CLIENT_SECRET")?;
         let Some(config) = config else {
-            if client_id.is_some() || client_secret.is_some() {
-                return Err("MCP resource credentials require public OIDC configuration");
+            if project_audience.is_some() || client_id.is_some() || client_secret.is_some() {
+                return Err(
+                    "MCP audience and resource credentials require public OIDC configuration",
+                );
             }
             return Ok(None);
         };
-        let auth =
-            Self::from_resource_settings(config, client_id.as_deref(), client_secret.as_deref())?;
+        let auth = Self::from_resource_settings(
+            config,
+            project_audience.as_deref(),
+            client_id.as_deref(),
+            client_secret.as_deref(),
+        )?;
         if auth.introspection.is_some() {
             tracing::info!(
                 verification = "introspection",
@@ -230,15 +244,18 @@ impl McpOAuth {
 
     fn from_resource_settings(
         config: &OidcConfig,
+        project_audience: Option<&str>,
         client_id: Option<&str>,
         client_secret: Option<&str>,
     ) -> Result<Self, &'static str> {
-        let mut auth = Self::new(config)?;
+        let mut auth = Self::new(config, project_audience)?;
         match (client_id, client_secret) {
             (None, None) => {}
             (Some(id), Some(secret)) => {
-                if id == config.client_id() {
-                    return Err("MCP resource client must be distinct from the public OIDC client");
+                if id == config.client_id() || project_audience == Some(id) {
+                    return Err(
+                        "MCP resource client must be distinct from the public OIDC client and project audience",
+                    );
                 }
                 auth.introspection = Some(IntrospectionVerifier::new(id, secret)?);
             }

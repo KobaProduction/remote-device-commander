@@ -20,7 +20,7 @@ fn config() -> Result<OidcConfig, &'static str> {
 
 #[tokio::test]
 async fn public_discovery_and_challenge_are_bound_to_the_exact_resource() -> TestResult {
-    let auth = McpOAuth::new(&config()?)?;
+    let auth = McpOAuth::new(&config()?, None)?;
     let app = auth.protect(Router::new().route("/mcp", post(|| async { StatusCode::OK })));
     for path in [
         "/.well-known/oauth-protected-resource/mcp",
@@ -83,9 +83,9 @@ async fn public_discovery_and_challenge_are_bound_to_the_exact_resource() -> Tes
 }
 
 #[test]
-fn existing_oidc_configuration_is_the_only_resource_configuration() -> TestResult {
+fn default_resource_audience_is_existing_public_client() -> TestResult {
     let c = config()?;
-    let auth = McpOAuth::new(&c)?;
+    let auth = McpOAuth::new(&c, None)?;
     assert_eq!(auth.audience, c.client_id());
     assert_eq!(auth.issuer, c.issuer());
     assert_eq!(auth.origin(), c.origin());
@@ -95,7 +95,36 @@ fn existing_oidc_configuration_is_the_only_resource_configuration() -> TestResul
         "bad audience".into(),
         "https://rdc.example".into(),
     )?;
-    assert!(McpOAuth::new(&invalid).is_err());
+    assert!(McpOAuth::new(&invalid, None).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_project_audience_drives_scope_and_jwt_resource_check() -> TestResult {
+    let c = config()?;
+    let mut auth = McpOAuth::new(&c, Some("rdc-project"))?;
+    assert_eq!(auth.audience, "rdc-project");
+    let scope = "urn:zitadel:iam:org:project:id:rdc-project:aud";
+    assert_eq!(
+        auth.metadata()["scopes_supported"],
+        json!(["openid", "offline_access", scope])
+    );
+    assert!(auth.challenge.to_str()?.contains(scope));
+    assert!(auth.invalid_challenge.to_str()?.contains(scope));
+    assert!(McpOAuth::new(&c, Some("other:aud\" invalid")).is_err());
+    assert!(McpOAuth::new(&c, Some(c.client_id())).is_err());
+    auth.cache = cached_auth()?.cache;
+    let mut claims = access_claims("account-a")?;
+    claims["aud"] = json!(["dcr-project", "dynamic-client", "rdc-project"]);
+    claims["azp"] = json!("dynamic-client");
+    assert!(auth.verify(&signed(&claims)?).await.is_ok());
+    // A provider-signed token from another project must not qualify merely
+    // because it contains the browser client ID or the DCR project ID.
+    claims["aud"] = json!(["dcr-project", "dynamic-client", "browser-client"]);
+    assert_eq!(
+        auth.verify(&signed(&claims)?).await.err(),
+        Some(VerifyError::InvalidAudience)
+    );
     Ok(())
 }
 
@@ -104,7 +133,7 @@ const TEST_RSA_DER: &str = "MIIEpQIBAAKCAQEAud1K1dOuKh8Cizl920evgTVCN6pdj2ITsbyd
 const TEST_RSA_N: &str = "ud1K1dOuKh8Cizl920evgTVCN6pdj2ITsbyd_K5WOiYuWsPjjieU98dtxNxndzQtLqykPHpa2jUP1rXBTOwHbb3h22gmASt-vM8RWe4NbGePpPdzLS4myQHKo-wNu6yiNydZBG27eS8oQFuRTbKkhHV9_9sV6y45L-v8f4_v8w_wHZ6Il59gC1S6gU274zMwuI4cFH5fu06c-hsdrZ-hp7XfA7aVSn-6Ui7q0SSLumdbzjhtZa3qSfeZclCmF0aPNx9rxEYupTgW-Wt7lkoEJ-aFTXlem8I_-9fFeuPwB4fwpjzpxd_smle0_jBtCeQdokh2Z40ql_yDVEuHVi9vlw";
 
 fn cached_auth() -> Result<McpOAuth, Box<dyn std::error::Error>> {
-    let mut auth = McpOAuth::new(&config()?)?;
+    let mut auth = McpOAuth::new(&config()?, None)?;
     let keys: JwkSet = serde_json::from_value(json!({"keys":[
         {"kty":"RSA","use":"sig","alg":"RS256","kid":"fixture","n":TEST_RSA_N,"e":"AQAB"}
     ]}))?;
@@ -389,7 +418,7 @@ const RESOURCE_ID: &str = "fixture-resource";
 const RESOURCE_SECRET: &str = "fixture+secret with space";
 
 fn introspection_auth(config: &OidcConfig) -> Result<McpOAuth, &'static str> {
-    McpOAuth::from_resource_settings(config, Some(RESOURCE_ID), Some(RESOURCE_SECRET))
+    McpOAuth::from_resource_settings(config, None, Some(RESOURCE_ID), Some(RESOURCE_SECRET))
 }
 
 fn introspection_response(issuer: &str, subject: &str) -> Value {
@@ -446,6 +475,20 @@ fn introspection_provider(issuer: &str) -> Router {
                         match form.get("token").map(String::as_str) {
                             Some("opaque-account-a") => {}
                             Some("opaque-account-b") => value["sub"] = json!("account-b"),
+                            Some("opaque-dcr-account-a" | "opaque-dcr-account-b") => {
+                                // ZITADEL adds the requested project ID, not every
+                                // application ID in that other project.
+                                value["aud"] = json!(["dcr-project", "dynamic-client", "rdc-project"]);
+                                value["client_id"] = json!("dynamic-client");
+                                value["scope"] = json!("openid offline_access urn:zitadel:iam:org:project:id:rdc-project:aud");
+                                if form.get("token").map(String::as_str) == Some("opaque-dcr-account-b") {
+                                    value["sub"] = json!("account-b");
+                                }
+                            }
+                            Some("active-dcr-wrong-project") => {
+                                value["aud"] = json!(["dcr-project", "dynamic-client", "browser-client"]);
+                                value["client_id"] = json!("dynamic-client");
+                            }
                             Some("wrong-audience") => value["aud"] = json!(["chat-client"]),
                             Some("wrong-issuer") => value["iss"] = json!("https://other.example"),
                             Some("expired") => value["exp"] = json!(1),
@@ -475,7 +518,12 @@ async fn opaque_access_tokens_reach_real_mcp_tools_through_authenticated_introsp
         "browser-client".into(),
         "https://rdc.example".into(),
     )?;
-    let mut auth = introspection_auth(&config)?;
+    let mut auth = McpOAuth::from_resource_settings(
+        &config,
+        Some("rdc-project"),
+        Some(RESOURCE_ID),
+        Some(RESOURCE_SECRET),
+    )?;
     // A cached valid JWT key must not permit bypass of introspection.
     auth.cache = cached_auth()?.cache;
     auth.http = fixture.client.clone();
@@ -490,6 +538,14 @@ async fn opaque_access_tokens_reach_real_mcp_tools_through_authenticated_introsp
     for (token, device) in [
         ("opaque-account-a", "00000000-0000-0000-0000-000000000001"),
         ("opaque-account-b", "00000000-0000-0000-0000-000000000002"),
+        (
+            "opaque-dcr-account-a",
+            "00000000-0000-0000-0000-000000000001",
+        ),
+        (
+            "opaque-dcr-account-b",
+            "00000000-0000-0000-0000-000000000002",
+        ),
     ] {
         let (status, response) = mcp_call(app.clone(), token, "list_devices", json!({})).await?;
         assert_eq!(status, StatusCode::OK, "valid opaque access token rejected");
@@ -506,6 +562,8 @@ async fn opaque_access_tokens_reach_real_mcp_tools_through_authenticated_introsp
     }
     for token in [
         "inactive",
+        "opaque-dcr-unscoped",
+        "active-dcr-wrong-project",
         "wrong-audience",
         "wrong-issuer",
         "expired",
@@ -528,7 +586,7 @@ async fn opaque_access_tokens_reach_real_mcp_tools_through_authenticated_introsp
     );
     let (status, response) = mcp_call(
         app,
-        "opaque-account-b",
+        "opaque-dcr-account-b",
         "start_process",
         json!({"device_uuid":"00000000-0000-0000-0000-000000000001","command":"must-not-run"}),
     )
@@ -542,11 +600,12 @@ async fn opaque_access_tokens_reach_real_mcp_tools_through_authenticated_introsp
 #[test]
 fn resource_credentials_are_independent_and_configured_together() -> TestResult {
     let c = config()?;
-    assert!(McpOAuth::from_resource_settings(&c, None, None).is_ok());
-    assert!(McpOAuth::from_resource_settings(&c, Some(RESOURCE_ID), None).is_err());
-    assert!(McpOAuth::from_resource_settings(&c, None, Some(RESOURCE_SECRET)).is_err());
+    assert!(McpOAuth::from_resource_settings(&c, None, None, None).is_ok());
+    assert!(McpOAuth::from_resource_settings(&c, None, Some(RESOURCE_ID), None).is_err());
+    assert!(McpOAuth::from_resource_settings(&c, None, None, Some(RESOURCE_SECRET)).is_err());
     assert!(
-        McpOAuth::from_resource_settings(&c, Some(c.client_id()), Some(RESOURCE_SECRET)).is_err()
+        McpOAuth::from_resource_settings(&c, None, Some(c.client_id()), Some(RESOURCE_SECRET))
+            .is_err()
     );
     assert!(introspection_auth(&c).is_ok());
     Ok(())

@@ -44,17 +44,19 @@ Once the account-scoped MCP integration has passed acceptance:
 1. In ChatGPT, open Plugins, choose the option to add a custom MCP server,
    and enter the name, description, HTTPS MCP endpoint and icon (if offered).
    In the legacy interface, use the custom app creation screen.
-2. Select OAuth. Register a public MCP client in the same ZITADEL project
-   as the existing RDC browser client, using Authorization Code + PKCE S256,
-   refresh support and the exact callback
-   `https://chatgpt.com/connector_platform_oauth_redirect`. Enter that public
-   MCP client ID in the host if requested; no client secret is required by
-   ChatGPT. Preserve the existing browser registration. For opaque access
-   tokens, configure the separate confidential resource-client credentials
-   `MACHINE_OAUTH_CLIENT_ID` and `MACHINE_OAUTH_CLIENT_SECRET` on RDC Server.
-   This enables authenticated RFC 7662 introspection for both opaque and JWT
-   access tokens. With neither credential, only signed JWT access tokens are
-   supported. The resource metadata supplies the external issuer and scopes.
+2. Select OAuth. Use the external issuer's supported Authorization Code + PKCE
+   S256 flow, with the exact callback URI supplied by ChatGPT and refresh
+   support. Preserve the existing browser registration. For dynamic client
+   registration, configure `OIDC_AUDIENCE` on RDC Server with the target
+   ZITADEL project ID; RDC advertises the corresponding reserved project
+   audience scope, so a client registered in the separate DCR project can
+   request a token for the intended resource. The alternative is a public
+   MCP client preregistered in the target project. For opaque access tokens,
+   configure `MACHINE_OAUTH_CLIENT_ID` and `MACHINE_OAUTH_CLIENT_SECRET` with
+   the authorized confidential resource-client pair. This enables authenticated
+   RFC 7662 introspection for opaque and JWT access tokens. With neither
+   credential, only signed JWT access tokens are supported. The resource
+   metadata supplies the external issuer and required scopes.
    Sign in as the same human account that owns or has access to the intended
    RDC devices. See [deployment settings](deploy/README.md#external-oidc-sign-in).
 3. Review the discovered tools and their permissions. Confirm the connection,
