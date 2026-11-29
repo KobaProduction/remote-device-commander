@@ -171,7 +171,13 @@ impl McpOAuth {
             .strip_prefix("https://")
             .ok_or("invalid MCP public origin")?
             .to_owned();
-        let mut scopes = vec!["openid".into(), "offline_access".into()];
+        // Match the standard OIDC scopes used by the ChatGPT host and the
+        // working Briareus gateway. RDC uses issuer/subject and device grants,
+        // not profile/email claims or Briareus node roles, for authorization.
+        let mut scopes: Vec<String> = ["openid", "profile", "email", "offline_access"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         if let Some(project) = project_audience {
             scopes.push(format!("urn:zitadel:iam:org:project:id:{project}:aud"));
         }

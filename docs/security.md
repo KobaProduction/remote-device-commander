@@ -44,17 +44,21 @@ client IDs in the token audience. Dynamic registrations are placed in a
 separate DCR project, so that audience alone is not sufficient. For the DCR
 profile set `OIDC_AUDIENCE` to the explicitly authorized target project ID.
 RDC derives the reserved `urn:zitadel:iam:org:project:id:<project-id>:aud`
-scope and includes it in protected-resource metadata and both Bearer challenges.
-The verifier requires that exact target project ID in the token audience,
-not the DCR project ID. With no independent project ID configured, retain
+scope and includes it in protected-resource metadata and both Bearer challenges,
+alongside the standard `openid profile email offline_access` scopes used by the
+ChatGPT OAuth host and the working Briareus integration. Profile and email
+are not RDC identity or authorization keys; no Briareus node-role scope is
+requested. The verifier requires that exact target project ID in the token
+audience, not the DCR project ID. With no independent project ID configured, retain
 the prior exact public-client audience policy for same-project preregistration.
 The project ID is a non-secret resource identifier, not a credential or
 scope-list override. Only the connecting host manages its MCP client ID.
-Project-level audience validation does not isolate applications within the
-same ZITADEL project; the operator has explicitly authorized the common
-Briareus/RDC project and reuse of its confidential verification client.
-Device grants remain the RDC authorization boundary. No provider-admin or
-provisioning token is required. See [ZITADEL audience scopes](https://zitadel.com/docs/support/troubleshooting#invalid-audience)
+RDC and Briareus must have separate ZITADEL projects and separate confidential
+API applications; using another application's project ID or verifier credentials
+is invalid deployment configuration. Dynamic ChatGPT clients may remain in
+ZITADEL's dedicated DCR project. The issuer and central login service remain
+shared infrastructure. Device grants remain the RDC authorization boundary.
+No provider-admin or provisioning token is required. See [ZITADEL audience scopes](https://zitadel.com/docs/support/troubleshooting#invalid-audience)
 and [dynamic registration limitations](https://zitadel.com/docs/guides/integrate/dynamic-client-registration).
 
 The public `/mcp` resource advertises RFC 9728 metadata at

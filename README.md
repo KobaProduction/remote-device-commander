@@ -47,14 +47,17 @@ Once the account-scoped MCP integration has passed acceptance:
 2. Select OAuth. Use the external issuer's supported Authorization Code + PKCE
    S256 flow, with the exact callback URI supplied by ChatGPT and refresh
    support. Preserve the existing browser registration. For dynamic client
-   registration, configure `OIDC_AUDIENCE` on RDC Server with the target
-   ZITADEL project ID; RDC advertises the corresponding reserved project
-   audience scope, so a client registered in the separate DCR project can
-   request a token for the intended resource. The alternative is a public
-   MCP client preregistered in the target project. For opaque access tokens,
+   registration, configure `OIDC_AUDIENCE` on RDC Server with its own
+   ZITADEL project ID, distinct from Briareus. RDC advertises the standard
+   ChatGPT OIDC scopes (`openid profile email offline_access`) and the
+   corresponding reserved project audience scope, so a client registered
+   in the separate DCR project can request a token for the intended resource.
+   The alternative is a public MCP client preregistered in the target project.
+   For opaque access tokens,
    configure `MACHINE_OAUTH_CLIENT_ID` and `MACHINE_OAUTH_CLIENT_SECRET` with
-   the authorized confidential resource-client pair. This enables authenticated
-   RFC 7662 introspection for opaque and JWT access tokens. With neither
+   RDC's own confidential API application (Basic authentication), registered
+   in the same dedicated RDC project. Never copy another project's pair.
+   This enables authenticated RFC 7662 introspection for opaque and JWT access tokens. With neither
    credential, only signed JWT access tokens are supported. The resource
    metadata supplies the external issuer and required scopes.
    Sign in as the same human account that owns or has access to the intended

@@ -49,7 +49,7 @@ async fn public_discovery_and_challenge_are_bound_to_the_exact_resource() -> Tes
         );
         assert_eq!(
             metadata["scopes_supported"],
-            json!(["openid", "offline_access"])
+            json!(["openid", "profile", "email", "offline_access"])
         );
     }
     for credential in [
@@ -89,7 +89,10 @@ fn default_resource_audience_is_existing_public_client() -> TestResult {
     assert_eq!(auth.audience, c.client_id());
     assert_eq!(auth.issuer, c.issuer());
     assert_eq!(auth.origin(), c.origin());
-    assert_eq!(auth.scopes, vec!["openid", "offline_access"]);
+    assert_eq!(
+        auth.scopes,
+        vec!["openid", "profile", "email", "offline_access"]
+    );
     let invalid = OidcConfig::new(
         "https://issuer.example".into(),
         "bad audience".into(),
@@ -107,10 +110,11 @@ async fn explicit_project_audience_drives_scope_and_jwt_resource_check() -> Test
     let scope = "urn:zitadel:iam:org:project:id:rdc-project:aud";
     assert_eq!(
         auth.metadata()["scopes_supported"],
-        json!(["openid", "offline_access", scope])
+        json!(["openid", "profile", "email", "offline_access", scope])
     );
-    assert!(auth.challenge.to_str()?.contains(scope));
-    assert!(auth.invalid_challenge.to_str()?.contains(scope));
+    let expected = format!("scope=\"openid profile email offline_access {scope}\"");
+    assert!(auth.challenge.to_str()?.contains(&expected));
+    assert!(auth.invalid_challenge.to_str()?.contains(&expected));
     assert!(McpOAuth::new(&c, Some("other:aud\" invalid")).is_err());
     assert!(McpOAuth::new(&c, Some(c.client_id())).is_err());
     auth.cache = cached_auth()?.cache;
