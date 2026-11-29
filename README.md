@@ -27,9 +27,10 @@ Commander is independent of Briareus and uses its own device-access policy.
 The hosted instance addresses above are connection information, not runtime
 defaults. For a self-hosted installation, use its own verified HTTPS origin
 with the same `/mcp` and `/logo.png` paths. The [PNG icon](services/frontend/public/logo.png)
-is 256 × 256 pixels and 4,376 bytes, within the connector's 10 KB limit.
-The [original theme-aware SVG](services/frontend/public/logo.svg) remains the
-website brand asset.
+is 256 × 256 pixels and 4,263 bytes, within the connector's 10 KB limit.
+The [original SVG](services/frontend/public/logo.svg) is the website brand
+asset and the source of the PNG. White terminal marks remain opaque on the
+graphite hexagon in both light and dark themes.
 
 **Availability:** the account-scoped MCP OAuth adapter is implemented in source;
 public provider registration and live acceptance are still required. Self-service
