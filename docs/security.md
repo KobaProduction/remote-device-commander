@@ -47,8 +47,14 @@ See [ZITADEL claims](https://zitadel.com/docs/apis/openidoauth/claims).
 
 The public `/mcp` resource advertises RFC 9728 metadata at
 `/.well-known/oauth-protected-resource/mcp` and returns a Bearer challenge
-pointing to it. The issuer, not RDC, owns authorization, token issuance and
-refresh. Metadata and MCP use the same validated public origin; arbitrary
+pointing to it. An invalid Bearer token receives HTTP 401 with
+`error="invalid_token"`; an absent credential receives the discovery challenge
+without that error. Rejection logs record only a fixed verification failure
+category, never token values, claims, identities or raw provider errors. A
+successful token exchange does not establish JWT compatibility: check the MCP
+client's Token Type and same-project registration in ZITADEL.
+The issuer, not RDC, owns authorization, token issuance and refresh. Metadata
+and MCP use the same validated public origin; arbitrary
 Host/Origin headers cannot select another authority. The server verifies each
 request's signed access token, exact issuer, RDC client ID in the audience,
 lifetime and access-token claims. The authorized party must be a nonempty

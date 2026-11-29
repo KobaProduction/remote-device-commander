@@ -32,8 +32,47 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum VerifyError {
-    Invalid,
+    InvalidFormat,
+    InvalidAlgorithm,
+    InvalidSignature,
+    InvalidAudience,
+    InvalidIssuer,
+    InvalidClaims,
+    Expired,
+    NotYetValid,
+    InvalidToken,
     Unavailable,
+}
+
+impl VerifyError {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::InvalidFormat => "invalid_token_format",
+            Self::InvalidAlgorithm => "invalid_algorithm",
+            Self::InvalidSignature => "invalid_signature",
+            Self::InvalidAudience => "invalid_audience",
+            Self::InvalidIssuer => "invalid_issuer",
+            Self::InvalidClaims => "invalid_claims",
+            Self::Expired => "expired",
+            Self::NotYetValid => "not_yet_valid",
+            Self::InvalidToken => "invalid_token",
+            Self::Unavailable => "provider_unavailable",
+        }
+    }
+
+    fn from_jwt(error: &jsonwebtoken::errors::Error) -> Self {
+        use jsonwebtoken::errors::ErrorKind;
+        match error.kind() {
+            ErrorKind::ExpiredSignature => Self::Expired,
+            ErrorKind::ImmatureSignature => Self::NotYetValid,
+            ErrorKind::InvalidAudience => Self::InvalidAudience,
+            ErrorKind::InvalidIssuer => Self::InvalidIssuer,
+            ErrorKind::InvalidSignature => Self::InvalidSignature,
+            ErrorKind::InvalidAlgorithm => Self::InvalidAlgorithm,
+            ErrorKind::MissingRequiredClaim(_) | ErrorKind::InvalidSubject => Self::InvalidClaims,
+            _ => Self::InvalidToken,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -62,6 +101,7 @@ pub struct McpOAuth {
     audience: String,
     scopes: Vec<String>,
     challenge: HeaderValue,
+    invalid_challenge: HeaderValue,
     http: reqwest::Client,
     cache: Mutex<KeyCache>,
 }
@@ -92,11 +132,15 @@ impl McpOAuth {
             .ok_or("invalid MCP public origin")?
             .to_owned();
         let scopes = vec!["openid".into(), "offline_access".into()];
-        let challenge = HeaderValue::from_str(&format!(
+        let challenge = format!(
             "Bearer scope=\"{}\", resource_metadata=\"{origin}{METADATA_PATH}\"",
             scopes.join(" ")
-        ))
-        .map_err(|_| "invalid MCP OAuth challenge")?;
+        );
+        let invalid_challenge =
+            HeaderValue::from_str(&format!("{challenge}, error=\"invalid_token\""))
+                .map_err(|_| "invalid MCP OAuth challenge")?;
+        let challenge =
+            HeaderValue::from_str(&challenge).map_err(|_| "invalid MCP OAuth challenge")?;
         let http = reqwest::Client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
@@ -111,6 +155,7 @@ impl McpOAuth {
             audience,
             scopes,
             challenge,
+            invalid_challenge,
             http,
             cache: Mutex::new(KeyCache::default()),
         })
@@ -165,10 +210,15 @@ impl McpOAuth {
         protected.merge(metadata)
     }
 
-    fn unauthorized(&self) -> Response {
+    fn unauthorized(&self, invalid_token: bool) -> Response {
+        let challenge = if invalid_token {
+            &self.invalid_challenge
+        } else {
+            &self.challenge
+        };
         (
             StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, self.challenge.clone())],
+            [(header::WWW_AUTHENTICATE, challenge.clone())],
         )
             .into_response()
     }
@@ -241,7 +291,7 @@ impl McpOAuth {
             .is_some_and(|attempt| attempt.elapsed() < REFRESH_INTERVAL)
         {
             return Err(if fresh.is_some() {
-                VerifyError::Invalid
+                VerifyError::InvalidSignature
             } else {
                 VerifyError::Unavailable
             });
@@ -253,31 +303,31 @@ impl McpOAuth {
             fetched: Instant::now(),
             keys,
         });
-        key.ok_or(VerifyError::Invalid)
+        key.ok_or(VerifyError::InvalidSignature)
     }
 
     async fn verify(&self, token: &str) -> Result<PrincipalRef, VerifyError> {
         if token.is_empty() || token.len() > MAX_TOKEN_BYTES {
-            return Err(VerifyError::Invalid);
+            return Err(VerifyError::InvalidFormat);
         }
-        let header = decode_header(token).map_err(|_| VerifyError::Invalid)?;
+        let header = decode_header(token).map_err(|_| VerifyError::InvalidFormat)?;
         if header.alg != Algorithm::RS256 {
-            return Err(VerifyError::Invalid);
+            return Err(VerifyError::InvalidAlgorithm);
         }
         let kid = header
             .kid
             .as_deref()
             .filter(|v| !v.is_empty() && v.len() <= 255)
-            .ok_or(VerifyError::Invalid)?;
+            .ok_or(VerifyError::InvalidFormat)?;
         let jwk = self.key(kid).await?;
         self.verify_signed(token, &jwk)
     }
 
     fn verify_signed(&self, token: &str, jwk: &Jwk) -> Result<PrincipalRef, VerifyError> {
         if !valid_signing_key(jwk) {
-            return Err(VerifyError::Invalid);
+            return Err(VerifyError::InvalidSignature);
         }
-        let key = DecodingKey::from_jwk(jwk).map_err(|_| VerifyError::Invalid)?;
+        let key = DecodingKey::from_jwk(jwk).map_err(|_| VerifyError::InvalidSignature)?;
         let mut validation = Validation::new(Algorithm::RS256);
         validation.leeway = 0;
         validation.validate_nbf = true;
@@ -285,7 +335,7 @@ impl McpOAuth {
         validation.set_audience(&[self.audience.as_str()]);
         validation.set_required_spec_claims(&["exp", "iss", "aud", "sub", "nbf"]);
         let claims = decode::<Value>(token, &key, &validation)
-            .map_err(|_| VerifyError::Invalid)?
+            .map_err(|error| VerifyError::from_jwt(&error))?
             .claims;
         self.principal(&claims)
     }
@@ -296,13 +346,14 @@ impl McpOAuth {
             .map_err(|_| VerifyError::Unavailable)?
             .as_secs();
         if !valid_access_claims(claims, now) {
-            return Err(VerifyError::Invalid);
+            return Err(VerifyError::InvalidClaims);
         }
         let subject = claims
             .get("sub")
             .and_then(Value::as_str)
-            .ok_or(VerifyError::Invalid)?;
-        PrincipalRef::new(self.issuer.clone(), subject.to_owned()).map_err(|_| VerifyError::Invalid)
+            .ok_or(VerifyError::InvalidClaims)?;
+        PrincipalRef::new(self.issuer.clone(), subject.to_owned())
+            .map_err(|_| VerifyError::InvalidClaims)
     }
 }
 
@@ -417,7 +468,7 @@ async fn authenticate(
         return status.into_response();
     }
     let Some(token) = bearer(request.headers()) else {
-        return auth.unauthorized();
+        return auth.unauthorized(false);
     };
     match auth.verify(token).await {
         Ok(principal) => {
@@ -429,15 +480,11 @@ async fn authenticate(
 }
 
 fn rejected(auth: &McpOAuth, error: VerifyError) -> Response {
-    let (reason, response) = match error {
-        VerifyError::Invalid => ("invalid_token", auth.unauthorized()),
-        VerifyError::Unavailable => (
-            "provider_unavailable",
-            StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        ),
-    };
-    tracing::warn!(reason, "MCP OAuth request rejected");
-    response
+    tracing::warn!(reason = error.reason(), "MCP OAuth request rejected");
+    match error {
+        VerifyError::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        _ => auth.unauthorized(true),
+    }
 }
 
 #[cfg(test)]

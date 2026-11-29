@@ -74,6 +74,10 @@ async fn public_discovery_and_challenge_are_bound_to_the_exact_resource() -> Tes
         assert!(challenge.contains(
             "resource_metadata=\"https://rdc.example/.well-known/oauth-protected-resource/mcp\""
         ));
+        assert_eq!(
+            challenge.contains("error=\"invalid_token\""),
+            credential.is_some()
+        );
     }
     Ok(())
 }
@@ -152,6 +156,39 @@ async fn same_project_clients_do_not_need_server_side_registration_ids() -> Test
             .await
             .map_err(|e| format!("same-project access token rejected: {e:?}"))?;
         assert_eq!(identity.subject(), "account-a");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn token_rejections_distinguish_safe_failure_categories() -> TestResult {
+    let auth = cached_auth()?;
+    assert_eq!(
+        auth.verify("synthetic-opaque-token")
+            .await
+            .err()
+            .map(VerifyError::reason),
+        Some("invalid_token_format")
+    );
+    for (field, value, reason) in [
+        ("aud", json!(["different-project"]), "invalid_audience"),
+        ("iss", json!("https://other.example"), "invalid_issuer"),
+        ("exp", json!(1), "expired"),
+        ("nbf", json!(u64::MAX), "not_yet_valid"),
+        ("jti", json!(""), "invalid_claims"),
+        ("azp", json!("another-project-client"), "invalid_claims"),
+        ("nonce", json!("synthetic-id-token"), "invalid_claims"),
+    ] {
+        let mut claims = access_claims("account-a")?;
+        claims[field] = value;
+        assert_eq!(
+            auth.verify(&signed(&claims)?)
+                .await
+                .err()
+                .map(VerifyError::reason),
+            Some(reason),
+            "{field}"
+        );
     }
     Ok(())
 }
