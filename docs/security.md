@@ -1,6 +1,6 @@
 # Identity and access
 
-Security requirements and current boundary: the Rust server implements autonomous, locally derived Bearer authentication for HTTP/MCP (independent from its metadata-encryption subkey), approved P-256 device-key proofs over Coolify-terminated HTTPS/WSS and per-device access grants. A conditional browser BFF now provides authorization-code login with PKCE/nonce/state, verified OIDC ID tokens, opaque server-held sessions, and per-device grants on management reads. It is **source-level implementation, not live provider/HTTPS acceptance**; third-party MCP OAuth, provider-role administration and real ingress/security acceptance remain uncompleted work. Never treat the current service credential as an OAuth-issued access token.
+Security requirements and current boundary: the Rust server implements autonomous, locally derived Bearer authentication for HTTP/MCP (independent from its metadata-encryption subkey), approved P-256 device-key proofs over Coolify-terminated HTTPS/WSS and per-device access grants. A conditional browser BFF now provides authorization-code login with PKCE/nonce/state, verified OIDC ID tokens, opaque server-held sessions, and per-device grants on management reads. Browser sign-in has been accepted against the deployed provider; the public MCP OAuth adapter is implemented in source, with real MCP registration and live acceptance still required. Provider-role administration and complete security acceptance remain separate work. Never treat the current service credential as an OAuth-issued access token.
 
 The [conceptual model](system-model.md) proposes explicit identities for external principals, device enrollment/credentials, agent incarnations and scoped grants. It does not replace this document's trust boundaries or authorize a new authentication scheme. MCP protocol authorization must be checked against the currently applicable [MCP authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) when implementing.
 
@@ -21,6 +21,47 @@ Use a configurable OpenID Connect/OAuth provider. The exact issuer and registere
 Human browser sign-in uses the provider's supported authorization-code flow with PKCE and appropriate request validation. OAuth access tokens authorize the MCP resource; ID tokens are not substitutes for API access tokens. Validate signature/issuer/audience/expiry or introspect opaque tokens as configured, with bounded caching and revocation policy. Never accept a token merely because a provider issued it for another audience.
 
 Follow the applicable MCP authorization specification for discovery and protected-resource behavior when implementing standalone MCP authorization. Do not ship a homemade authorization server. Keep provider login independent of local device authorization decisions.
+
+## Public MCP authorization
+
+The source-level OAuth resource adapter follows the direct external-provider
+pattern used by Briareus, without a Briareus runtime dependency. Its current
+access-token profile is ZITADEL JWT (RS256). Public registration, actual token
+claims and integrated deployment still require live acceptance.
+
+Register a separate public MCP client in the RDC identity-provider project,
+using Authorization Code + PKCE S256 (and refresh when supported), exact
+ChatGPT callback `https://chatgpt.com/connector_platform_oauth_redirect`, JWT
+access tokens and no client secret. Preserve the existing browser registration.
+Only the existing `OIDC_ISSUER_URL` and `OIDC_CLIENT_ID` are operator-owned
+OIDC inputs. ZITADEL's documented same-project audience includes all registered
+client IDs and the project ID. The resource uses the existing RDC client ID
+as its expected audience; the MCP client ID belongs to the connecting host,
+not RDC environment variables. Register it in the same dedicated RDC project;
+do not use a shared dynamic-registration project or an unrelated application's
+registration. Request `openid` and `offline_access` for the MCP flow; no
+additional audience scope, provider-admin token or client secret is needed.
+A different provider or incompatible audience contract requires explicit
+review, not weaker validation.
+See [ZITADEL claims](https://zitadel.com/docs/apis/openidoauth/claims).
+
+The public `/mcp` resource advertises RFC 9728 metadata at
+`/.well-known/oauth-protected-resource/mcp` and returns a Bearer challenge
+pointing to it. The issuer, not RDC, owns authorization, token issuance and
+refresh. Metadata and MCP use the same validated public origin; arbitrary
+Host/Origin headers cannot select another authority. The server verifies each
+request's signed access token, exact issuer, RDC client ID in the audience,
+lifetime and access-token claims. The authorized party must be a nonempty
+audience member; when both `azp` and `client_id` exist they must agree.
+ZITADEL's access-token-specific `jti` and `nbf` are required; ID-token-only
+claims and actor delegation (`act`) are rejected. Tokens are verified per
+request, without storing or refreshing the MCP client's tokens. Provider
+revocation of an issued JWT is bounded by token expiry; local device-grant
+revocation is checked by the existing application policy.
+Device authorization uses the verified issuer and subject, with no new role
+system. A configured public MCP route never falls back to the derived technical
+identity; the standalone local MCP credential remains available only without
+a configured public OIDC/origin boundary.
 
 ## Provider administration
 
@@ -84,7 +125,7 @@ a database-only compromise without that key.
 
 ## Standalone mode
 
-The autonomous MVP authenticates local HTTP/MCP callers using the separate credential derived from `RDC_ENCRYPTION_KEY`, and maps the fixed `rdc-local/api` principal to explicit per-device grants. Unassigned callers receive an access-denied result without leaking inaccessible device identities. List operations must not leak inaccessible devices. Enrollment and access administration remain privileged local CLI operations. External OIDC browser authentication is wired into the same per-device grants in source. Provider registration, real browser login/logout, and HTTPS ingress remain unverified.
+The autonomous standalone mode authenticates local HTTP/MCP callers using the separate credential derived from `RDC_ENCRYPTION_KEY`, and maps the fixed `rdc-local/api` principal to explicit per-device grants. This MCP credential is not mounted as a fallback on the configured public OAuth resource. Unassigned callers receive an access-denied result without leaking inaccessible device identities. List operations must not leak inaccessible devices. Enrollment and access administration remain privileged local CLI operations. External OIDC browser authentication is wired into the same per-device grants in source. Provider registration, real browser login/logout, and HTTPS ingress remain unverified.
 
 ## Shared management sessions and client-controlled proxy
 

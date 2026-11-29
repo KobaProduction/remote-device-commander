@@ -143,8 +143,9 @@ async fn spawn_device_listeners(
 
 async fn configured_browser(
     clock: Arc<SystemClock>,
+    config: Option<oidc::OidcConfig>,
 ) -> Result<Option<Arc<browser_http::BrowserAuth>>, Error> {
-    let Some(config) = oidc::OidcConfig::from_environment()? else {
+    let Some(config) = config else {
         return Ok(None);
     };
     let flow = Arc::new(
@@ -172,6 +173,10 @@ async fn configured_registry(
         );
         Ok((store.clone(), store))
     }
+}
+
+fn local_mcp_allowed(config: Option<&oidc::OidcConfig>) -> bool {
+    config.is_none() && std::env::var_os("SERVICE_URL_SERVER").is_none_or(|value| value.is_empty())
 }
 
 pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
@@ -220,17 +225,24 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
         routes.clone(),
         gateway.clone(),
     ));
-    let browser = configured_browser(clock).await?;
+    let oidc_config = oidc::OidcConfig::from_environment()?;
+    let mcp_oauth = oidc_config.as_ref().map(mcp::McpOAuth::new).transpose()?;
+    // The local technical principal is available only in standalone mode.
+    // A configured public origin never enables it as an OAuth fallback.
+    let standalone_mcp = local_mcp_allowed(oidc_config.as_ref());
+    let browser = configured_browser(clock, oidc_config).await?;
     let state = HttpState::new(inventory.clone(), credential.clone())
         .with_terminals(terminals)
         .with_proxy(proxy.clone())
         .with_optional_browser(browser.as_ref().map(|auth| auth.access()));
     let (app, _) = router(state);
     let app = browser_http::mount_optional(app, browser);
-    let app = if let Some(credential) = credential {
-        mcp::mount(app, inventory, control, files, proxy, Arc::new(credential))
-    } else {
-        app
+    let app = match (mcp_oauth, credential.filter(|_| standalone_mcp)) {
+        (Some(auth), _) => mcp::mount_oauth(app, inventory, control, files, proxy, auth),
+        (None, Some(credential)) => {
+            mcp::mount(app, inventory, control, files, proxy, Arc::new(credential))
+        }
+        _ => app,
     };
     let listener = tokio::net::TcpListener::bind(bind).await?;
     eprintln!(

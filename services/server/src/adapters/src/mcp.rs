@@ -1,5 +1,9 @@
 //! Minimal authenticated MCP tool surface backed by the real device transport.
 //! No server-local shell execution and no service-principal bypass.
+mod oauth;
+
+pub use oauth::McpOAuth;
+
 use crate::http::ServiceCredential;
 use axum::{
     Router,
@@ -550,11 +554,37 @@ pub fn mount(
     )))
 }
 
+/// Attach public MCP with issuer-verified user credentials and protected-resource metadata.
+/// No local service credential participates in this route.
+pub fn mount_oauth(
+    app: Router,
+    inventory: Arc<Inventory>,
+    terminals: Arc<TerminalControl>,
+    files: Arc<FileControl>,
+    proxy: Arc<ProxyControl>,
+    auth: McpOAuth,
+) -> Router {
+    let shared = McpTools {
+        inventory,
+        terminals,
+        files,
+        proxy,
+    };
+    let config = StreamableHttpServerConfig::default()
+        .with_allowed_hosts(vec![auth.host().to_owned()])
+        .with_allowed_origins(vec![auth.origin().to_owned()]);
+    app.merge(auth.protect(configured_tool_routes(shared, config)))
+}
+
 fn tool_routes(shared: McpTools) -> Router {
+    configured_tool_routes(shared, StreamableHttpServerConfig::default())
+}
+
+fn configured_tool_routes(shared: McpTools, config: StreamableHttpServerConfig) -> Router {
     let service = StreamableHttpService::new(
         move || Ok(shared.clone()),
         LocalSessionManager::default().into(),
-        StreamableHttpServerConfig::default()
+        config
             .with_legacy_session_mode(false)
             .with_json_response(true),
     );

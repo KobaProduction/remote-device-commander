@@ -35,6 +35,12 @@ async fn fixture_auth(
 }
 
 fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
+    fixture_with_config(StreamableHttpServerConfig::default())
+}
+
+pub(super) fn fixture_with_config(
+    config: StreamableHttpServerConfig,
+) -> Result<Fixture, Box<dyn std::error::Error>> {
     let store = Arc::new(MemoryStore::default());
     let a = PrincipalRef::new("https://issuer.example".into(), "account-a".into())?;
     let b = PrincipalRef::new("https://issuer.example".into(), "account-b".into())?;
@@ -100,7 +106,7 @@ fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
         files,
         proxy,
     };
-    Ok((tool_routes(tools), credentials))
+    Ok((configured_tool_routes(tools, config), credentials))
 }
 
 async fn call(
