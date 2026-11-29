@@ -204,8 +204,8 @@ impl McpOAuth {
     /// Invalid or partial resource credentials, or resource credentials without
     /// the public OIDC configuration, are rejected.
     pub fn from_environment(config: Option<&OidcConfig>) -> Result<Option<Self>, &'static str> {
-        let client_id = optional_resource_setting("OIDC_RESOURCE_CLIENT_ID")?;
-        let client_secret = optional_resource_setting("OIDC_RESOURCE_CLIENT_SECRET")?;
+        let client_id = optional_resource_setting("MACHINE_OAUTH_CLIENT_ID")?;
+        let client_secret = optional_resource_setting("MACHINE_OAUTH_CLIENT_SECRET")?;
         let Some(config) = config else {
             if client_id.is_some() || client_secret.is_some() {
                 return Err("MCP resource credentials require public OIDC configuration");
@@ -244,7 +244,7 @@ impl McpOAuth {
             }
             _ => {
                 return Err(
-                    "OIDC_RESOURCE_CLIENT_ID and OIDC_RESOURCE_CLIENT_SECRET must be configured together",
+                    "MACHINE_OAUTH_CLIENT_ID and MACHINE_OAUTH_CLIENT_SECRET must be configured together",
                 );
             }
         }

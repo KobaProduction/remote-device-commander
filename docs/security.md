@@ -34,8 +34,8 @@ Code + PKCE S256 (and refresh when supported), exact ChatGPT callback
 `https://chatgpt.com/connector_platform_oauth_redirect`, and no secret in the
 public MCP client. The browser continues to use `OIDC_ISSUER_URL` and
 `OIDC_CLIENT_ID`. A separate confidential resource client in the same dedicated
-RDC project supplies `OIDC_RESOURCE_CLIENT_ID` and
-`OIDC_RESOURCE_CLIENT_SECRET` exclusively to RDC Server. Both credentials
+RDC project supplies `MACHINE_OAUTH_CLIENT_ID` and
+`MACHINE_OAUTH_CLIENT_SECRET` exclusively to RDC Server. Both credentials
 enable introspection; neither retains the existing JWT-only profile. Partial
 credentials or reuse of the browser client ID fail startup. There is no separate
 mode variable and no fallback to JWT when introspection rejects a token or fails.

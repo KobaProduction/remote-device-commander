@@ -51,7 +51,7 @@ Once the account-scoped MCP integration has passed acceptance:
    MCP client ID in the host if requested; no client secret is required by
    ChatGPT. Preserve the existing browser registration. For opaque access
    tokens, configure the separate confidential resource-client credentials
-   `OIDC_RESOURCE_CLIENT_ID` and `OIDC_RESOURCE_CLIENT_SECRET` on RDC Server.
+   `MACHINE_OAUTH_CLIENT_ID` and `MACHINE_OAUTH_CLIENT_SECRET` on RDC Server.
    This enables authenticated RFC 7662 introspection for both opaque and JWT
    access tokens. With neither credential, only signed JWT access tokens are
    supported. The resource metadata supplies the external issuer and scopes.
