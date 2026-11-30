@@ -19,9 +19,9 @@ services:
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
       # Target project ID for cross-project/DCR access tokens (not a credential).
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
-      # Independent confidential resource client; both or neither.
-      MACHINE_OAUTH_CLIENT_ID: ${MACHINE_OAUTH_CLIENT_ID:-}
-      MACHINE_OAUTH_CLIENT_SECRET: ${MACHINE_OAUTH_CLIENT_SECRET:-}
+      # Dedicated application key JSON; required by the DCR project profile.
+      # Coolify supplies a protected Shared reference, never a build argument.
+      MACHINE_OAUTH_CLIENT_KEY_JSON: ${MACHINE_OAUTH_CLIENT_KEY_JSON:-}
       # Managed Coolify route, never guessed from an untrusted Host header.
       SERVICE_URL_SERVER: ${SERVICE_URL_SERVER:-}
       SERVICE_URL_SERVER_8080: /

@@ -214,14 +214,21 @@ impl McpOAuth {
     /// Select the resource verification path from its independent credentials.
     ///
     /// # Errors
-    /// Invalid or partial resource credentials, or resource credentials without
-    /// the public OIDC configuration, are rejected.
+    /// Invalid machine application keys, legacy Basic credentials, or resource
+    /// settings without the public OIDC configuration are rejected.
     pub fn from_environment(config: Option<&OidcConfig>) -> Result<Option<Self>, &'static str> {
         let project_audience = optional_resource_setting("OIDC_AUDIENCE")?;
-        let client_id = optional_resource_setting("MACHINE_OAUTH_CLIENT_ID")?;
-        let client_secret = optional_resource_setting("MACHINE_OAUTH_CLIENT_SECRET")?;
+        let machine_key = optional_resource_setting("MACHINE_OAUTH_CLIENT_KEY_JSON")?;
+        // Never silently downgrade a stale Basic deployment to JWT-only mode.
+        if optional_resource_setting("MACHINE_OAUTH_CLIENT_ID")?.is_some()
+            || optional_resource_setting("MACHINE_OAUTH_CLIENT_SECRET")?.is_some()
+        {
+            return Err(
+                "legacy Machine OAuth credentials must be replaced with MACHINE_OAUTH_CLIENT_KEY_JSON",
+            );
+        }
         let Some(config) = config else {
-            if project_audience.is_some() || client_id.is_some() || client_secret.is_some() {
+            if project_audience.is_some() || machine_key.is_some() {
                 return Err(
                     "MCP audience and resource credentials require public OIDC configuration",
                 );
@@ -231,12 +238,12 @@ impl McpOAuth {
         let auth = Self::from_resource_settings(
             config,
             project_audience.as_deref(),
-            client_id.as_deref(),
-            client_secret.as_deref(),
+            machine_key.as_deref(),
         )?;
         if auth.introspection.is_some() {
             tracing::info!(
                 verification = "introspection",
+                client_authentication = "private_key_jwt",
                 "MCP OAuth verification configured"
             );
         } else {
@@ -251,25 +258,24 @@ impl McpOAuth {
     fn from_resource_settings(
         config: &OidcConfig,
         project_audience: Option<&str>,
-        client_id: Option<&str>,
-        client_secret: Option<&str>,
+        machine_key: Option<&str>,
     ) -> Result<Self, &'static str> {
         let mut auth = Self::new(config, project_audience)?;
-        match (client_id, client_secret) {
-            (None, None) => {}
-            (Some(id), Some(secret)) => {
-                if id == config.client_id() || project_audience == Some(id) {
-                    return Err(
-                        "MCP resource client must be distinct from the public OIDC client and project audience",
-                    );
-                }
-                auth.introspection = Some(IntrospectionVerifier::new(id, secret)?);
-            }
-            _ => {
+        // An explicitly configured project audience selects the deployed DCR
+        // profile, which must not lose introspection on a missed secret migration.
+        if project_audience.is_some() && machine_key.is_none() {
+            return Err("MCP project audience requires MACHINE_OAUTH_CLIENT_KEY_JSON");
+        }
+        if let Some(key_json) = machine_key {
+            let verifier = IntrospectionVerifier::new(key_json, &auth.issuer)?;
+            if verifier.client_id() == config.client_id()
+                || project_audience == Some(verifier.client_id())
+            {
                 return Err(
-                    "MACHINE_OAUTH_CLIENT_ID and MACHINE_OAUTH_CLIENT_SECRET must be configured together",
+                    "MCP resource client must be distinct from the public OIDC client and project audience",
                 );
             }
+            auth.introspection = Some(verifier);
         }
         Ok(auth)
     }

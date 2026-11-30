@@ -4,10 +4,8 @@ use super::{
     McpOAuth, VerifyError, audience_contains, read_provider_response, valid_authorized_client,
     valid_identifier,
 };
-use openidconnect::{
-    ClientSecret,
-    url::{Url, form_urlencoded},
-};
+use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use openidconnect::url::Url;
 use rdc_server_domain::PrincipalRef;
 use serde::Deserialize;
 use serde_json::Value;
@@ -17,10 +15,14 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
 const ENDPOINT_TTL: Duration = Duration::from_mins(5);
 const RESULT_TTL: Duration = Duration::from_secs(30);
 const CACHE_CAPACITY: usize = 256;
+const ASSERTION_LIFETIME_SECONDS: u64 = 60;
+const MAX_KEY_JSON_BYTES: usize = 32_768;
+const ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
 #[derive(Deserialize)]
 struct IntrospectionMetadata {
@@ -85,17 +87,89 @@ impl PrincipalCache {
     }
 }
 
-pub(super) struct IntrospectionVerifier {
+// ZITADEL's application key export. This is not a service-account key,
+// a user access token, or an already signed assertion.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApplicationKey {
+    #[serde(rename = "type")]
+    kind: String,
     client_id: String,
-    client_secret: ClientSecret,
-    endpoint: Mutex<Option<CachedEndpoint>>,
-    cache: Mutex<PrincipalCache>,
+    key_id: String,
+    key: String,
+    app_id: String,
 }
 
-fn encode_credential(value: &str) -> String {
-    form_urlencoded::byte_serialize(value.as_bytes())
-        .collect::<String>()
-        .replace("%20", "+")
+struct MachineSigner {
+    client_id: String,
+    key_id: String,
+    key: EncodingKey,
+}
+
+impl MachineSigner {
+    fn new(key_json: &str, issuer: &str) -> Result<Self, &'static str> {
+        const INVALID_KEY: &str = "invalid MCP machine OAuth application key";
+        if key_json.is_empty() || key_json.len() > MAX_KEY_JSON_BYTES {
+            return Err(INVALID_KEY);
+        }
+        let document: ApplicationKey = serde_json::from_str(key_json).map_err(|_| INVALID_KEY)?;
+        if document.kind != "application"
+            || !valid_identifier(&document.client_id)
+            || !valid_identifier(&document.key_id)
+            || !valid_identifier(&document.app_id)
+        {
+            return Err(INVALID_KEY);
+        }
+        let pem = document.key.trim();
+        if !pem.starts_with("-----BEGIN RSA PRIVATE KEY-----")
+            || !pem.ends_with("-----END RSA PRIVATE KEY-----")
+        {
+            return Err(INVALID_KEY);
+        }
+        let mut reader = std::io::Cursor::new(pem.as_bytes());
+        let Some(rustls_pemfile::Item::Pkcs1Key(key)) =
+            rustls_pemfile::read_one(&mut reader).map_err(|_| INVALID_KEY)?
+        else {
+            return Err(INVALID_KEY);
+        };
+        if rustls_pemfile::read_one(&mut reader)
+            .map_err(|_| INVALID_KEY)?
+            .is_some()
+        {
+            return Err(INVALID_KEY);
+        }
+        let signer = Self {
+            client_id: document.client_id,
+            key_id: document.key_id,
+            key: EncodingKey::from_rsa_der(key.secret_pkcs1_der()),
+        };
+        // The signing library validates the RSA key when signing, not when
+        // constructing EncodingKey from DER. Reject malformed keys at startup.
+        let now = unix_now().map_err(|_| INVALID_KEY)?;
+        signer.assertion(issuer, now).map_err(|_| INVALID_KEY)?;
+        Ok(signer)
+    }
+
+    fn assertion(&self, issuer: &str, now: u64) -> Result<String, VerifyError> {
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some(self.key_id.clone());
+        let claims = serde_json::json!({
+            "iss": self.client_id,
+            "sub": self.client_id,
+            // ZITADEL validates the issuer URL, not the introspection URL.
+            "aud": issuer,
+            "iat": now,
+            "exp": now.checked_add(ASSERTION_LIFETIME_SECONDS).ok_or(VerifyError::Unavailable)?,
+            "jti": Uuid::new_v4().to_string(),
+        });
+        encode(&header, &claims, &self.key).map_err(|_| VerifyError::Unavailable)
+    }
+}
+
+pub(super) struct IntrospectionVerifier {
+    signer: MachineSigner,
+    endpoint: Mutex<Option<CachedEndpoint>>,
+    cache: Mutex<PrincipalCache>,
 }
 
 fn unix_now() -> Result<u64, VerifyError> {
@@ -194,20 +268,16 @@ fn verified_access(
 }
 
 impl IntrospectionVerifier {
-    pub(super) fn new(client_id: &str, client_secret: &str) -> Result<Self, &'static str> {
-        if !valid_identifier(client_id)
-            || client_secret.is_empty()
-            || client_secret.len() > 8192
-            || client_secret.chars().any(char::is_control)
-        {
-            return Err("invalid MCP resource client credentials");
-        }
+    pub(super) fn new(key_json: &str, issuer: &str) -> Result<Self, &'static str> {
         Ok(Self {
-            client_id: encode_credential(client_id),
-            client_secret: ClientSecret::new(encode_credential(client_secret)),
+            signer: MachineSigner::new(key_json, issuer)?,
             endpoint: Mutex::new(None),
             cache: Mutex::new(PrincipalCache::default()),
         })
+    }
+
+    pub(super) fn client_id(&self) -> &str {
+        &self.signer.client_id
     }
 
     async fn endpoint(&self, auth: &McpOAuth) -> Result<Url, VerifyError> {
@@ -242,11 +312,16 @@ impl IntrospectionVerifier {
             return Ok(principal);
         }
         let endpoint = self.endpoint(auth).await?;
+        let assertion = self.signer.assertion(&auth.issuer, unix_now()?)?;
         let response = auth
             .http
             .post(endpoint)
-            .basic_auth(&self.client_id, Some(self.client_secret.secret()))
-            .form(&[("token", token), ("token_type_hint", "access_token")])
+            .form(&[
+                ("token", token),
+                ("token_type_hint", "access_token"),
+                ("client_assertion_type", ASSERTION_TYPE),
+                ("client_assertion", assertion.as_str()),
+            ])
             .send()
             .await
             .map_err(|_| VerifyError::Unavailable)?;

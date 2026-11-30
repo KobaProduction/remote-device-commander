@@ -419,10 +419,15 @@ async fn discovery_and_mcp_reject_untrusted_host_or_origin() -> TestResult {
 }
 
 const RESOURCE_ID: &str = "fixture-resource";
-const RESOURCE_SECRET: &str = "fixture+secret with space";
-
-fn introspection_auth(config: &OidcConfig) -> Result<McpOAuth, &'static str> {
-    McpOAuth::from_resource_settings(config, None, Some(RESOURCE_ID), Some(RESOURCE_SECRET))
+fn resource_key_json(client_id: &str) -> String {
+    json!({
+        "type": "application",
+        "clientId": client_id,
+        "appId": "fixture-application",
+        "keyId": "fixture-machine-key",
+        "key": format!("-----BEGIN RSA PRIVATE KEY-----\n{TEST_RSA_DER}\n-----END RSA PRIVATE KEY-----\n"),
+    })
+    .to_string()
 }
 
 fn introspection_response(issuer: &str, subject: &str) -> Value {
@@ -440,10 +445,51 @@ fn introspection_response(issuer: &str, subject: &str) -> Value {
     })
 }
 
+// Verify the actual assertion signature and provider-specific claim contract.
+fn assertion_id(
+    issuer: &str,
+    headers: &HeaderMap,
+    form: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
+    if headers.contains_key(header::AUTHORIZATION)
+        || form.contains_key("client_secret")
+        || form.get("client_assertion_type").map(String::as_str)
+            != Some("urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+        || form.get("token_type_hint").map(String::as_str) != Some("access_token")
+    {
+        return None;
+    }
+    let assertion = form.get("client_assertion")?;
+    let header = decode_header(assertion).ok()?;
+    if header.alg != Algorithm::RS256 || header.kid.as_deref() != Some("fixture-machine-key") {
+        return None;
+    }
+    let mut validation = Validation::new(Algorithm::RS256);
+    validation.leeway = 0;
+    validation.set_issuer(&[RESOURCE_ID]);
+    validation.sub = Some(RESOURCE_ID.into());
+    validation.set_audience(&[issuer]);
+    validation.set_required_spec_claims(&["iss", "sub", "aud", "exp", "iat", "jti"]);
+    let key = DecodingKey::from_rsa_components(TEST_RSA_N, "AQAB").ok()?;
+    let claims = decode::<Value>(assertion, &key, &validation).ok()?.claims;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let iat = claims.get("iat")?.as_u64()?;
+    let exp = claims.get("exp")?.as_u64()?;
+    let id = claims.get("jti")?.as_str()?;
+    if iat > now || exp <= now || exp.checked_sub(iat)? != 60 || uuid::Uuid::parse_str(id).is_err()
+    {
+        return None;
+    }
+    Some(id.to_owned())
+}
+
 fn introspection_provider(issuer: &str) -> Router {
     use axum::{Form, Json, response::IntoResponse};
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    use std::collections::BTreeMap;
+    use std::{
+        collections::{BTreeMap, HashSet},
+        sync::{Arc, Mutex},
+    };
+    let assertions = Arc::new(Mutex::new(HashSet::<String>::new()));
     let metadata = json!({
         "issuer": issuer, "introspection_endpoint": format!("{issuer}/introspect")
     });
@@ -461,18 +507,12 @@ fn introspection_provider(issuer: &str) -> Router {
             post(
                 move |headers: HeaderMap, Form(form): Form<BTreeMap<String, String>>| {
                     let issuer = issuer.clone();
+                    let assertions = assertions.clone();
                     async move {
-                        let expected = format!(
-                            "Basic {}",
-                            STANDARD.encode("fixture-resource:fixture%2Bsecret+with+space")
-                        );
-                        if headers
-                            .get(header::AUTHORIZATION)
-                            .and_then(|v| v.to_str().ok())
-                            != Some(expected.as_str())
-                            || form.get("token_type_hint").map(String::as_str)
-                                != Some("access_token")
-                        {
+                        let Some(id) = assertion_id(&issuer, &headers, &form) else {
+                            return StatusCode::UNAUTHORIZED.into_response();
+                        };
+                        if !assertions.lock().is_ok_and(|mut seen| seen.insert(id)) {
                             return StatusCode::UNAUTHORIZED.into_response();
                         }
                         let mut value = introspection_response(&issuer, "account-a");
@@ -525,8 +565,7 @@ async fn opaque_access_tokens_reach_real_mcp_tools_through_authenticated_introsp
     let mut auth = McpOAuth::from_resource_settings(
         &config,
         Some("rdc-project"),
-        Some(RESOURCE_ID),
-        Some(RESOURCE_SECRET),
+        Some(&resource_key_json(RESOURCE_ID)),
     )?;
     // A cached valid JWT key must not permit bypass of introspection.
     auth.cache = cached_auth()?.cache;
@@ -602,15 +641,58 @@ async fn opaque_access_tokens_reach_real_mcp_tools_through_authenticated_introsp
 }
 
 #[test]
-fn resource_credentials_are_independent_and_configured_together() -> TestResult {
+fn machine_application_key_is_complete_and_independent() -> TestResult {
     let c = config()?;
-    assert!(McpOAuth::from_resource_settings(&c, None, None, None).is_ok());
-    assert!(McpOAuth::from_resource_settings(&c, None, Some(RESOURCE_ID), None).is_err());
-    assert!(McpOAuth::from_resource_settings(&c, None, None, Some(RESOURCE_SECRET)).is_err());
+    let key = resource_key_json(RESOURCE_ID);
     assert!(
-        McpOAuth::from_resource_settings(&c, None, Some(c.client_id()), Some(RESOURCE_SECRET))
-            .is_err()
+        McpOAuth::from_resource_settings(&c, None, None)?
+            .introspection
+            .is_none()
     );
-    assert!(introspection_auth(&c).is_ok());
+    assert!(McpOAuth::from_resource_settings(&c, Some("rdc-project"), None).is_err());
+    assert!(
+        McpOAuth::from_resource_settings(&c, Some("rdc-project"), Some(&key))?
+            .introspection
+            .is_some()
+    );
+    for id in ["browser-client", "rdc-project", "", "invalid client"] {
+        assert!(
+            McpOAuth::from_resource_settings(&c, Some("rdc-project"), Some(&resource_key_json(id)))
+                .is_err()
+        );
+    }
+    for value in ["", "not-json", "{}", &" ".repeat(32_769)] {
+        assert!(McpOAuth::from_resource_settings(&c, None, Some(value)).is_err());
+    }
+    let valid: Value = serde_json::from_str(&key)?;
+    for (field, invalid) in [
+        ("type", json!("serviceaccount")),
+        ("clientId", json!(null)),
+        ("keyId", json!("")),
+        ("appId", json!("")),
+        ("key", json!("not a private key")),
+        (
+            "key",
+            json!("-----BEGIN RSA PRIVATE KEY-----\nYWJj\n-----END RSA PRIVATE KEY-----"),
+        ),
+    ] {
+        let mut document = valid.clone();
+        document[field] = invalid;
+        assert!(
+            McpOAuth::from_resource_settings(&c, None, Some(&document.to_string())).is_err(),
+            "invalid {field} was accepted"
+        );
+    }
+    for field in ["type", "clientId", "keyId", "key", "appId"] {
+        let mut document = valid.clone();
+        document
+            .as_object_mut()
+            .ok_or("fixture object")?
+            .remove(field);
+        assert!(
+            McpOAuth::from_resource_settings(&c, None, Some(&document.to_string())).is_err(),
+            "missing {field} was accepted"
+        );
+    }
     Ok(())
 }

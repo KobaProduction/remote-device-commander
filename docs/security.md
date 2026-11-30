@@ -32,12 +32,16 @@ of opaque or JWT access tokens. Real-account MCP acceptance remains required.
 Preserve the existing public browser registration and use Authorization
 Code + PKCE S256 (and refresh when supported), with the connecting host's
 exact registered callback. The browser continues to use `OIDC_ISSUER_URL`
-and `OIDC_CLIENT_ID`. The authorized confidential resource client supplies
-`MACHINE_OAUTH_CLIENT_ID` and `MACHINE_OAUTH_CLIENT_SECRET` exclusively to
-the server. Both credentials enable introspection; neither retains the
-JWT-only profile. Partial credentials or reuse of the browser client ID fail
-startup. There is no separate mode variable and no fallback to JWT when
-introspection rejects a token or fails.
+and `OIDC_CLIENT_ID`. The dedicated API application's exported ZITADEL
+key JSON is provided only to the server through
+`MACHINE_OAUTH_CLIENT_KEY_JSON` (protected Shared reference). Its application
+type, client ID, key ID, app ID and RSA private key must be valid; the client
+ID must be distinct from the browser client and target project. The explicit
+project-audience profile requires this key and fails startup without it.
+Without both project audience and machine key, retain the signed-user-JWT
+profile for same-project preregistration. Legacy Basic credentials are not
+accepted. There is no separate mode variable and no fallback to local JWT
+verification when introspection rejects a token or fails.
 
 ZITADEL includes the issuing client's project ID and all its application
 client IDs in the token audience. Dynamic registrations are placed in a
@@ -76,7 +80,14 @@ existing RDC client ID), lifetime and access-token claims. The authorized party 
 `azp` and `client_id` exist they must agree. Access-token-specific `jti` and
 `nbf` are required. ID-token substitution and actor delegation are rejected.
 Introspection uses the issuer's discovered same-origin HTTPS endpoint, a
-bounded response and resource-client Basic authentication. It requires
+bounded response and `private_key_jwt` client authentication. The server
+signs a fresh RS256 assertion per provider request, with the key's `kid`,
+the machine client ID as issuer and subject, the configured ZITADEL issuer
+URL as assertion audience, a 60-second lifetime and a unique JWT ID. The
+assertion is sent as the RFC 7523 form credential; the private key is never
+transmitted. This is separate from the user access token and its audience.
+See [ZITADEL's JWT introspection contract](https://zitadel.com/docs/guides/integrate/token-introspection/private-key-jwt).
+Introspection requires
 `active=true`, Bearer token type and a valid `client_id`; ZITADEL's legitimate
 introspection `auth_time` and `amr` fields are not mistaken for ID tokens.
 Only successful verified principals are cached, keyed by SHA-256 token digest,
