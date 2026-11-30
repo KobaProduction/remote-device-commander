@@ -25,6 +25,10 @@ pub struct TerminalSnapshot {
     pub output_end: u64,
     /// Observed process exit code.
     pub exit_code: Option<i32>,
+    /// Last successfully delivered ordered input.
+    pub input_sequence: u64,
+    /// Reaped child and fully drained output reader.
+    pub output_complete: bool,
 }
 /// One explicit retained byte range. Decoders retain UTF8 state across chunks.
 #[derive(Clone, Debug, Eq, PartialEq)]

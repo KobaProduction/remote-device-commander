@@ -30,6 +30,10 @@ pub struct TerminalSession {
     pub output_end: u64,
     /// Available only after process exit.
     pub exit_code: Option<i32>,
+    /// Last acknowledged input sequence; older clients do not expose it.
+    pub input_sequence: Option<u64>,
+    /// Whether all terminal output has been collected; absent on older clients.
+    pub output_complete: Option<bool>,
 }
 
 /// Typed errors for terminal observations.
@@ -43,6 +47,19 @@ pub enum TerminalError {
     DeviceUnavailable,
     /// Current negotiated terminal capability is disabled.
     CapabilityDisabled,
+    /// The addressed session is no longer available on this device.
+    SessionNotFound,
+    /// The device's bounded terminal resources are occupied.
+    ResourceExhausted,
+    /// The requested output cursor precedes retained output.
+    CursorGap {
+        /// Earliest retained byte position.
+        retained_base: u64,
+        /// Exclusive produced byte position.
+        output_end: u64,
+    },
+    /// A conflicting ordered operation was rejected.
+    OperationConflict,
     /// A sent request lost its final outcome.
     OutcomeIndeterminate,
     /// Infrastructure, transport or an invalid result is unavailable.

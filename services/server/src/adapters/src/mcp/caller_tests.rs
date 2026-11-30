@@ -168,14 +168,14 @@ async fn each_request_sees_only_its_verified_callers_granted_devices() -> TestRe
         let inventory: Value = serde_json::from_str(text)?;
         let devices = inventory["devices"].as_array().ok_or("missing devices")?;
         assert_eq!(devices.len(), 1);
-        assert_eq!(devices[0]["device_uuid"], device);
+        assert_eq!(devices[0]["device_id"], device);
         assert_eq!(devices[0]["online"], false);
     }
     let (status, offline) = call(
         app.clone(),
         Some(TOKEN_A),
         "start_process",
-        json!({"device_uuid":DEVICE_A,"command":"must-not-run-offline"}),
+        json!({"device_id":DEVICE_A,"command":"must-not-run-offline"}),
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
@@ -199,32 +199,37 @@ async fn every_device_tool_rejects_another_accounts_device() -> TestResult {
     let calls = [
         (
             "start_process",
-            json!({"device_uuid":DEVICE_A,"command":"must-not-run"}),
+            json!({"device_id":DEVICE_A,"command":"must-not-run"}),
         ),
         (
             "read_process_output",
-            json!({"device_uuid":DEVICE_A,"terminal_session_uuid":session}),
+            json!({"device_id":DEVICE_A,"sid":session}),
         ),
         (
             "force_terminate",
-            json!({"device_uuid":DEVICE_A,"terminal_session_uuid":session}),
+            json!({"device_id":DEVICE_A,"sid":session}),
         ),
         (
+            "interact_with_process",
+            json!({"device_id":DEVICE_A,"sid":session,"input":"must-not-run\n"}),
+        ),
+        ("list_sessions", json!({"device_id":DEVICE_A})),
+        (
             "download_file",
-            json!({"device_uuid":DEVICE_A,"path":"fixture.txt"}),
+            json!({"device_id":DEVICE_A,"path":"fixture.txt"}),
         ),
         (
             "upload_file",
-            json!({"device_uuid":DEVICE_A,"path":"fixture.txt","data_base64":"Zml4dHVyZQ=="}),
+            json!({"device_id":DEVICE_A,"path":"fixture.txt","data_base64":"Zml4dHVyZQ=="}),
         ),
-        ("proxy_open", json!({"device_uuid":DEVICE_A,"port":8080})),
+        ("proxy_open", json!({"device_id":DEVICE_A,"port":8080})),
         (
             "proxy_request",
-            json!({"device_uuid":DEVICE_A,"proxy_session_uuid":session,"method":"GET","path":"/"}),
+            json!({"device_id":DEVICE_A,"proxy_session_uuid":session,"method":"GET","path":"/"}),
         ),
         (
             "proxy_close",
-            json!({"device_uuid":DEVICE_A,"proxy_session_uuid":session}),
+            json!({"device_id":DEVICE_A,"proxy_session_uuid":session}),
         ),
     ];
     for (name, arguments) in calls {

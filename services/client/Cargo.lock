@@ -946,6 +946,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "nix",
  "portable-pty",
  "prost",
  "protoc-bin-vendored",

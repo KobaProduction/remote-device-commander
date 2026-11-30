@@ -36,6 +36,7 @@ struct DeviceRoute {
     lease: ConnectionLease,
     outgoing: tokio::sync::mpsc::Sender<v1::Envelope>,
     pending: std::collections::HashMap<uuid::Uuid, tokio::sync::oneshot::Sender<v1::CommandResult>>,
+    input_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Routes commands only to the currently authenticated device connection.
@@ -200,6 +201,7 @@ impl FrameHandler for DeviceCommandGateway {
                     lease,
                     outgoing,
                     pending: std::collections::HashMap::new(),
+                    input_lock: std::sync::Arc::default(),
                 },
             );
             Ok(())
@@ -289,15 +291,16 @@ fn terminal_view(value: &v1::TerminalSession) -> Result<TerminalSession, Termina
         retained_base: value.retained_base,
         output_end: value.output_end,
         exit_code: value.exit_code,
+        input_sequence: value.input_sequence,
+        output_complete: value.output_complete,
     })
 }
 
 fn command_error(error: GatewayIssueError) -> TerminalError {
     match error {
         GatewayIssueError::OutcomeIndeterminate => TerminalError::OutcomeIndeterminate,
-        GatewayIssueError::Unavailable | GatewayIssueError::ResourceExhausted => {
-            TerminalError::DeviceUnavailable
-        }
+        GatewayIssueError::Unavailable => TerminalError::DeviceUnavailable,
+        GatewayIssueError::ResourceExhausted => TerminalError::ResourceExhausted,
     }
 }
 
@@ -306,9 +309,40 @@ fn final_result(result: v1::CommandResult) -> Result<v1::command_result::Result,
         return Err(TerminalError::OutcomeIndeterminate);
     }
     if result.state != i32::from(v1::OperationState::Completed) {
-        return Err(TerminalError::Unavailable);
+        return Err(match result.result {
+            Some(v1::command_result::Result::Failure(failure)) => terminal_failure(&failure),
+            _ => TerminalError::Unavailable,
+        });
     }
     result.result.ok_or(TerminalError::Unavailable)
+}
+
+fn terminal_failure(failure: &v1::Failure) -> TerminalError {
+    use v1::ErrorCode;
+    match ErrorCode::try_from(failure.code) {
+        Ok(ErrorCode::InvalidArgument) => TerminalError::InvalidInput,
+        Ok(ErrorCode::NotFound | ErrorCode::AccessDenied) => TerminalError::NotFound,
+        Ok(ErrorCode::SessionNotFound) => TerminalError::SessionNotFound,
+        Ok(ErrorCode::DeviceUnavailable | ErrorCode::StaleConnection) => {
+            TerminalError::DeviceUnavailable
+        }
+        Ok(ErrorCode::CapabilityDisabled) => TerminalError::CapabilityDisabled,
+        Ok(ErrorCode::ResourceExhausted) => TerminalError::ResourceExhausted,
+        Ok(ErrorCode::OperationConflict) => TerminalError::OperationConflict,
+        Ok(ErrorCode::OutcomeIndeterminate) => TerminalError::OutcomeIndeterminate,
+        Ok(ErrorCode::CursorGap) => match &failure.detail {
+            Some(v1::failure::Detail::CursorGap(gap))
+                if gap.requested < gap.retained_base && gap.retained_base <= gap.end =>
+            {
+                TerminalError::CursorGap {
+                    retained_base: gap.retained_base,
+                    output_end: gap.end,
+                }
+            }
+            _ => TerminalError::Unavailable,
+        },
+        _ => TerminalError::Unavailable,
+    }
 }
 
 impl TerminalCommandPort for DeviceCommandGateway {
@@ -361,8 +395,13 @@ impl TerminalCommandPort for DeviceCommandGateway {
                 v1::command_result::Result::TerminalOutput(output)
                     if output.terminal_session_uuid.as_ref()
                         == Some(&wire_uuid(session.value()))
-                        && output.offset <= output.output_end
-                        && output.retained_base <= output.output_end =>
+                        && output.offset == cursor
+                        && output.retained_base <= output.offset
+                        && output.data.len() <= max_bytes as usize
+                        && output
+                            .offset
+                            .checked_add(output.data.len() as u64)
+                            .is_some_and(|end| end <= output.output_end) =>
                 {
                     Ok(OutputSnapshot {
                         offset: output.offset,
@@ -375,6 +414,58 @@ impl TerminalCommandPort for DeviceCommandGateway {
             }
         })
     }
+    fn write<'a>(
+        &'a self,
+        route: ConnectionLease,
+        session: TerminalSessionUuid,
+        input: &'a [u8],
+    ) -> TerminalFuture<'a, ()> {
+        Box::pin(async move {
+            let input_lock = {
+                let routes = self.routes.lock().map_err(|_| TerminalError::Unavailable)?;
+                routes
+                    .get(&route.device_uuid.value())
+                    .filter(|value| value.lease == route)
+                    .ok_or(TerminalError::DeviceUnavailable)?
+                    .input_lock
+                    .clone()
+            };
+            // Serialize input selection and delivery on this authenticated route.
+            // Re-read the acknowledged sequence after reconnect or lost replies.
+            let _guard = tokio::time::timeout(std::time::Duration::from_secs(3), input_lock.lock())
+                .await
+                .map_err(|_| TerminalError::ResourceExhausted)?;
+            let current = TerminalReader::list(self, route)
+                .await?
+                .into_iter()
+                .find(|value| value.terminal_session_uuid == session)
+                .ok_or(TerminalError::SessionNotFound)?;
+            if current.state != TerminalState::Running {
+                return Err(TerminalError::SessionNotFound);
+            }
+            let sequence = current
+                .input_sequence
+                .ok_or(TerminalError::CapabilityDisabled)?
+                .checked_add(1)
+                .ok_or(TerminalError::ResourceExhausted)?;
+            let reply = self
+                .issue(
+                    route,
+                    v1::command::Action::WriteTerminal(Box::new(v1::WriteTerminal {
+                        terminal_session_uuid: Some(wire_uuid(session.value())),
+                        input: input.to_vec(),
+                        input_sequence: sequence,
+                    })),
+                )
+                .await
+                .map_err(command_error)?;
+            match final_result(reply)? {
+                v1::command_result::Result::Acknowledged(_) => Ok(()),
+                _ => Err(TerminalError::Unavailable),
+            }
+        })
+    }
+
     fn terminate(
         &self,
         route: ConnectionLease,
@@ -421,10 +512,25 @@ impl TerminalReader for DeviceCommandGateway {
             let Some(v1::command_result::Result::Terminals(list)) = result.result else {
                 return Err(TerminalError::Unavailable);
             };
-            if list.sessions.len() > 4 {
+            // Four live consoles and four retained results; the history does
+            // not consume negotiated active slots.
+            if list.sessions.len() > 8 {
                 return Err(TerminalError::Unavailable);
             }
-            list.sessions.iter().map(terminal_view).collect()
+            let sessions = list
+                .sessions
+                .iter()
+                .map(terminal_view)
+                .collect::<Result<Vec<_>, _>>()?;
+            if sessions
+                .iter()
+                .filter(|session| session.state == TerminalState::Running)
+                .count()
+                > 4
+            {
+                return Err(TerminalError::Unavailable);
+            }
+            Ok(sessions)
         })
     }
 }
@@ -648,6 +754,129 @@ mod tests {
         Ok(())
     }
 
+    async fn reply(
+        gateway: &DeviceCommandGateway,
+        route: ConnectionLease,
+        operation: Option<v1::Uuid>,
+        result: v1::command_result::Result,
+    ) -> Result<(), TransportError> {
+        gateway
+            .received(
+                route,
+                v1::Envelope {
+                    version: Some(v1::ProtocolVersion { major: 1, minor: 0 }),
+                    message_uuid: Some(wire_uuid(Uuid::new_v4())),
+                    fence: Some(route_fence(route)),
+                    operation_uuid: operation,
+                    payload: Some(v1::envelope::Payload::CommandResult(Box::new(
+                        v1::CommandResult {
+                            state: v1::OperationState::Completed.into(),
+                            result: Some(result),
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .await
+    }
+
+    fn running_terminal(
+        sid: TerminalSessionUuid,
+        sequence: Option<u64>,
+    ) -> v1::command_result::Result {
+        v1::command_result::Result::Terminals(v1::TerminalList {
+            sessions: vec![v1::TerminalSession {
+                terminal_session_uuid: Some(wire_uuid(sid.value())),
+                os_pid: 123,
+                state: v1::TerminalState::Running.into(),
+                retained_base: 0,
+                output_end: 0,
+                exit_code: None,
+                input_sequence: sequence,
+                output_complete: Some(false),
+            }],
+        })
+    }
+
+    #[tokio::test]
+    async fn consecutive_identical_inputs_use_device_acknowledged_sequences()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let gateway = std::sync::Arc::new(DeviceCommandGateway::default());
+        let current = lease(2)?;
+        let sid = TerminalSessionUuid::new(Uuid::from_u128(33))?;
+        let (tx, mut rx) = mpsc::channel(4);
+        gateway.attached(current, tx).await?;
+        let task_gateway = gateway.clone();
+        let task = tokio::spawn(async move {
+            TerminalCommandPort::write(&*task_gateway, current, sid, b"fixture\n").await?;
+            TerminalCommandPort::write(&*task_gateway, current, sid, b"fixture\n").await
+        });
+        let wait = std::time::Duration::from_secs(2);
+        for sequence in [7, 8] {
+            let query = tokio::time::timeout(wait, rx.recv())
+                .await?
+                .ok_or("missing list")?;
+            reply(
+                &gateway,
+                current,
+                query.operation_uuid,
+                running_terminal(sid, Some(sequence)),
+            )
+            .await?;
+            let input = tokio::time::timeout(wait, rx.recv())
+                .await?
+                .ok_or("missing input")?;
+            let Some(v1::envelope::Payload::Command(command)) = input.payload else {
+                return Err("expected command".into());
+            };
+            let Some(v1::command::Action::WriteTerminal(write)) = command.action else {
+                return Err("expected terminal input".into());
+            };
+            assert_eq!(write.input_sequence, sequence + 1);
+            assert_eq!(write.input, b"fixture\n");
+            reply(
+                &gateway,
+                current,
+                input.operation_uuid,
+                v1::command_result::Result::Acknowledged(v1::Empty {}),
+            )
+            .await?;
+        }
+        tokio::time::timeout(wait, task).await???;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn older_terminal_peer_without_sequence_rejects_input_before_dispatch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let gateway = std::sync::Arc::new(DeviceCommandGateway::default());
+        let current = lease(1)?;
+        let sid = TerminalSessionUuid::new(Uuid::from_u128(33))?;
+        let (tx, mut rx) = mpsc::channel(2);
+        gateway.attached(current, tx).await?;
+        let task_gateway = gateway.clone();
+        let task = tokio::spawn(async move {
+            TerminalCommandPort::write(&*task_gateway, current, sid, b"fixture\n").await
+        });
+        let wait = std::time::Duration::from_secs(2);
+        let query = tokio::time::timeout(wait, rx.recv())
+            .await?
+            .ok_or("missing list")?;
+        reply(
+            &gateway,
+            current,
+            query.operation_uuid,
+            running_terminal(sid, None),
+        )
+        .await?;
+        assert_eq!(
+            tokio::time::timeout(wait, task).await??,
+            Err(TerminalError::CapabilityDisabled)
+        );
+        assert!(rx.try_recv().is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn typed_terminal_reader_maps_a_final_device_response()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -674,6 +903,8 @@ mod tests {
                             retained_base: 0,
                             output_end: 10,
                             exit_code: Some(0),
+                            input_sequence: None,
+                            output_complete: None,
                         }],
                     })),
                 },

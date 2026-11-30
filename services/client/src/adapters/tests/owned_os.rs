@@ -36,6 +36,31 @@ fn native_pty_runs_and_reaps_owned_short_process() -> Result<(), Error> {
     Ok(())
 }
 #[test]
+fn completed_processes_release_active_slots_but_preserve_recent_output() -> Result<(), Error> {
+    let root = fixture()?;
+    let mut terminals = PortableTerminals::new(1, 65536)?;
+    let first = terminals.start(&echo(root.path()))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while terminals.exit_code(first)?.is_none() {
+        assert!(Instant::now() < deadline, "fixture did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let second = terminals.start(&echo(root.path()))?;
+    assert_ne!(first, second);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if String::from_utf8_lossy(&terminals.read(first, 0, 65536)?)
+            .contains("RDC_OWNED_PTY_FIXTURE")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "completed output was lost");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+#[test]
 fn binary_transfer_roundtrip_checks_duplicates_before_publication() -> Result<(), Error> {
     let root = fixture()?;
     let mut files = Files::open(root.path())?;

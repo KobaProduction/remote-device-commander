@@ -1,6 +1,8 @@
 //! Minimal authenticated MCP tool surface backed by the real device transport.
 //! No server-local shell execution and no service-principal bypass.
 mod oauth;
+mod terminal;
+use terminal::{ReadOptions, session_payload, terminal_failure};
 
 pub use oauth::McpOAuth;
 
@@ -43,36 +45,63 @@ use uuid::Uuid;
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct StartProcessRequest {
     /// UUID of an enrolled device, explicitly selected.
-    device_uuid: String,
+    device_id: String,
     /// Command to run on that device under its client process privileges.
     command: String,
     /// Optional shell program; omit to use the device default.
     shell: Option<String>,
     /// Optional device-local working directory.
     working_directory: Option<String>,
+    /// Wait for initial output, in milliseconds (default 1000, capped at 3000).
+    /// The command continues running if the wait expires.
+    timeout_ms: Option<u32>,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ReadOutputRequest {
     /// UUID of the device that owns the terminal.
-    device_uuid: String,
+    device_id: String,
     /// Explicit UUID returned by `start_process`.
-    terminal_session_uuid: String,
-    /// Absolute byte position of the next requested output (default 0).
+    sid: String,
+    /// Pass `next_cursor` from a previous response unchanged. Omit to read from the beginning.
     cursor: Option<String>,
-    /// Maximum number of bytes in the response, 1 to 8192.
+    /// Read up to this many recent lines instead of a cursor (1 to 1000).
+    tail_lines: Option<u32>,
+    /// Maximum output bytes (4 to 8192, default 4096).
     max_bytes: Option<u32>,
+    /// Bounded wait for output, milliseconds (default 0, capped at 3000).
+    timeout_ms: Option<u32>,
+}
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct InteractRequest {
+    /// Explicit authorized device UUID.
+    device_id: String,
+    /// Full terminal session UUID returned by `start_process`.
+    sid: String,
+    /// Input text, including a newline when the shell should execute a command.
+    input: String,
+    /// Pass `next_cursor` unchanged; omit to read output produced since this input.
+    cursor: Option<String>,
+    /// Maximum output bytes (4 to 8192, default 4096).
+    max_bytes: Option<u32>,
+    /// Wait for new output (default 1000 ms, capped at 3000 ms).
+    timeout_ms: Option<u32>,
+}
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct ListSessionsRequest {
+    /// Explicit authorized device UUID.
+    device_id: String,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct TerminateRequest {
     /// UUID of the device that owns the terminal.
-    device_uuid: String,
+    device_id: String,
     /// Explicit managed terminal UUID, not an OS PID.
-    terminal_session_uuid: String,
+    sid: String,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct DownloadFileRequest {
     /// Enrolled device UUID with a current file-capable WSS connection.
-    device_uuid: String,
+    device_id: String,
     /// File path under the operator-configured device root.
     path: String,
     /// Maximum permitted complete result size in bytes, 1–1048576.
@@ -81,7 +110,7 @@ struct DownloadFileRequest {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct OpenProxyRequest {
     /// An explicitly selected authorized device UUID.
-    device_uuid: String,
+    device_id: String,
     /// Local HTTP port on the RDC Client device.
     port: u16,
     /// Optional local origin path prefix; defaults to /.
@@ -90,7 +119,7 @@ struct OpenProxyRequest {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ProxyHttpRequest {
     /// An enrolled device with local proxy enabled at startup.
-    device_uuid: String,
+    device_id: String,
     /// Explicit route UUID obtained from `proxy_open`.
     proxy_session_uuid: String,
     /// Origin HTTP method, such as GET or POST.
@@ -104,14 +133,14 @@ struct ProxyHttpRequest {
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct CloseProxyRequest {
-    device_uuid: String,
+    device_id: String,
     proxy_session_uuid: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct UploadFileRequest {
     /// Explicit enrolled device UUID with a current file-capable WSS connection.
-    device_uuid: String,
+    device_id: String,
     /// File path relative to the operator-configured device root.
     path: String,
     /// Base64 representation of at most 256 KiB of file content.
@@ -155,12 +184,20 @@ fn parse_terminal(value: &str) -> Result<TerminalSessionUuid, String> {
     let uuid = Uuid::parse_str(value).map_err(|_| "INVALID_ARGUMENT".to_owned())?;
     TerminalSessionUuid::new(uuid).map_err(|_| "INVALID_ARGUMENT".to_owned())
 }
+fn parse_target(device: &str, sid: &str) -> Result<(DeviceUuid, TerminalSessionUuid), String> {
+    Ok((parse_device(device)?, parse_terminal(sid)?))
+}
+
 fn mapped_error(error: TerminalError) -> &'static str {
     match error {
         TerminalError::InvalidInput => "INVALID_ARGUMENT",
         TerminalError::NotFound => "NOT_FOUND",
         TerminalError::DeviceUnavailable => "DEVICE_UNAVAILABLE",
         TerminalError::CapabilityDisabled => "CAPABILITY_DISABLED",
+        TerminalError::SessionNotFound => "SESSION_NOT_FOUND",
+        TerminalError::ResourceExhausted => "RESOURCE_EXHAUSTED",
+        TerminalError::CursorGap { .. } => "CURSOR_GAP",
+        TerminalError::OperationConflict => "OPERATION_CONFLICT",
         TerminalError::OutcomeIndeterminate => "OUTCOME_INDETERMINATE",
         TerminalError::Unavailable => "INTERNAL",
     }
@@ -216,7 +253,7 @@ impl McpTools {
                     .into_iter()
                     .map(|item| {
                         json!({
-                            "device_uuid": item.device_uuid.value(),
+                            "device_id": item.device_uuid.value(),
                             "label": item.label,
                             "online": item.connection.online,
                             "terminal": item.connection.capabilities.terminal,
@@ -233,75 +270,137 @@ impl McpTools {
     }
 
     #[tool(
-        description = "Start a new managed terminal command on an authorized connected device; returns the terminal session UUID"
+        description = "Start a new managed command on a device; returns its sid, state and bounded initial output. A running session can be read or interacted with later."
     )]
     async fn start_process(
         &self,
         caller: McpCaller,
         Parameters(args): Parameters<StartProcessRequest>,
     ) -> CallToolResult {
-        let device = match parse_device(&args.device_uuid) {
+        let device = match parse_device(&args.device_id) {
             Ok(value) => value,
             Err(message) => return failed(message),
+        };
+        let options = match ReadOptions::parse(None, None, None, args.timeout_ms, 1000) {
+            Ok(value) => value,
+            Err(error) => return terminal_failure(error),
         };
         let request = StartRequest {
             command: args.command,
             shell: args.shell.unwrap_or_default(),
             working_directory: args.working_directory.unwrap_or_default(),
         };
-        match self.terminals.start(&caller.0, device, &request).await {
-            Ok(session) => succeeded(&json!({
-                "device_uuid": device.value(),
-                "terminal_session_uuid": session.terminal_session_uuid.value(),
-                "os_pid": session.os_pid.to_string(),
-                "state": format!("{:?}", session.state).to_ascii_lowercase(),
-                "retained_base": session.retained_base.to_string(),
-                "output_end": session.output_end.to_string(),
-                "exit_code": session.exit_code,
-            })),
-            Err(error) => failed(mapped_error(error)),
+        let session = match self.terminals.start(&caller.0, device, &request).await {
+            Ok(value) => value,
+            Err(error) => return terminal_failure(error),
+        };
+        let sid = session.terminal_session_uuid;
+        // A failed output query after a successful launch must never look like
+        // a failed launch: keep the created SID and report the read separately.
+        let mut payload = session_payload(device, &session);
+        match self.terminal_output(&caller.0, device, sid, options).await {
+            Ok(page) => payload = page,
+            Err(error) => {
+                payload["output_error"] = json!(mapped_error(error));
+                payload["next_cursor"] = json!("0");
+            }
         }
+        succeeded(&payload)
     }
 
     #[tool(
-        description = "Read bytes from a managed terminal at an absolute cursor; returns text, lossless base64, and next cursor"
+        description = "Read bounded terminal output and current state. Pass next_cursor unchanged for independent continuation, or request recent tail_lines. Never consumes another reader's output."
     )]
     async fn read_process_output(
         &self,
         caller: McpCaller,
         Parameters(args): Parameters<ReadOutputRequest>,
     ) -> CallToolResult {
-        use base64::Engine as _;
-        let device = match parse_device(&args.device_uuid) {
+        let (device, sid) = match parse_target(&args.device_id, &args.sid) {
             Ok(value) => value,
             Err(message) => return failed(message),
         };
-        let terminal = match parse_terminal(&args.terminal_session_uuid) {
+        let options = match ReadOptions::parse(
+            args.cursor.as_deref(),
+            args.tail_lines,
+            args.max_bytes,
+            args.timeout_ms,
+            0,
+        ) {
+            Ok(value) => value,
+            Err(error) => return terminal_failure(error),
+        };
+        match self.terminal_output(&caller.0, device, sid, options).await {
+            Ok(page) => succeeded(&page),
+            Err(error) => terminal_failure(error),
+        }
+    }
+
+    #[tool(
+        description = "Send input to an existing managed terminal by device_id and sid. Input is delivered in order; include a newline to execute a shell command. Returns bounded new output and next_cursor."
+    )]
+    async fn interact_with_process(
+        &self,
+        caller: McpCaller,
+        Parameters(args): Parameters<InteractRequest>,
+    ) -> CallToolResult {
+        let (device, sid) = match parse_target(&args.device_id, &args.sid) {
             Ok(value) => value,
             Err(message) => return failed(message),
         };
-        let Ok(cursor) = args.cursor.as_deref().unwrap_or("0").parse::<u64>() else {
-            return failed("INVALID_ARGUMENT");
+        let mut options = match ReadOptions::parse(
+            args.cursor.as_deref(),
+            None,
+            args.max_bytes,
+            args.timeout_ms,
+            1000,
+        ) {
+            Ok(value) => value,
+            Err(error) => return terminal_failure(error),
         };
-        let limit = args.max_bytes.unwrap_or(4096);
-        match self
+        if args.cursor.is_none() {
+            match self.terminals.inspect(&caller.0, device, sid).await {
+                Ok(session) => options = options.with_cursor(session.output_end),
+                Err(error) => return terminal_failure(error),
+            }
+        }
+        if let Err(error) = self
             .terminals
-            .read(&caller.0, device, terminal, cursor, limit)
+            .write(&caller.0, device, sid, args.input.as_bytes())
             .await
         {
-            Ok(output) => {
-                let next_cursor = output.offset.saturating_add(output.data.len() as u64);
-                succeeded(&json!({
-                    "terminal_session_uuid": terminal.value(),
-                    "offset": output.offset.to_string(),
-                    "next_cursor": next_cursor.to_string(),
-                    "retained_base": output.retained_base.to_string(),
-                    "output_end": output.output_end.to_string(),
-                    "text": String::from_utf8_lossy(&output.data),
-                    "data_base64": base64::engine::general_purpose::STANDARD.encode(&output.data),
-                }))
-            }
-            Err(error) => failed(mapped_error(error)),
+            return terminal_failure(error);
+        }
+        let mut payload = match self.terminal_output(&caller.0, device, sid, options).await {
+            Ok(page) => page,
+            Err(error) => json!({
+                "device_id": device.value(),
+                "sid": sid.value(),
+                "output_error": mapped_error(error),
+            }),
+        };
+        payload["input_accepted"] = json!(true);
+        succeeded(&payload)
+    }
+
+    #[tool(
+        description = "List live and recently completed managed terminal sessions on an authorized device, including their sid, lifecycle and exit code. Listing does not keep sessions alive."
+    )]
+    async fn list_sessions(
+        &self,
+        caller: McpCaller,
+        Parameters(args): Parameters<ListSessionsRequest>,
+    ) -> CallToolResult {
+        let device = match parse_device(&args.device_id) {
+            Ok(value) => value,
+            Err(message) => return failed(message),
+        };
+        match self.terminals.list(&caller.0, device).await {
+            Ok(sessions) => succeeded(&json!({
+                "device_id": device.value(),
+                "sessions": sessions.iter().map(|session| session_payload(device, session)).collect::<Vec<_>>(),
+            })),
+            Err(error) => terminal_failure(error),
         }
     }
 
@@ -314,7 +413,7 @@ impl McpTools {
         Parameters(args): Parameters<DownloadFileRequest>,
     ) -> CallToolResult {
         use base64::Engine as _;
-        let device = match parse_device(&args.device_uuid) {
+        let device = match parse_device(&args.device_id) {
             Ok(device) => device,
             Err(message) => return failed(message),
         };
@@ -331,7 +430,7 @@ impl McpTools {
                     let _ = write!(&mut digest, "{byte:02x}");
                 }
                 succeeded(&json!({
-                    "device_uuid": device.value(),
+                    "device_id": device.value(),
                     "size_bytes": result.data.len(),
                     "sha256_hex": digest,
                     "data_base64": base64::engine::general_purpose::STANDARD.encode(&result.data),
@@ -350,7 +449,7 @@ impl McpTools {
         Parameters(args): Parameters<UploadFileRequest>,
     ) -> CallToolResult {
         use base64::Engine as _;
-        let device = match parse_device(&args.device_uuid) {
+        let device = match parse_device(&args.device_id) {
             Ok(device) => device,
             Err(message) => return failed(message),
         };
@@ -381,7 +480,7 @@ impl McpTools {
                     let _ = write!(&mut digest, "{byte:02x}");
                 }
                 succeeded(&json!({
-                    "device_uuid": device.value(),
+                    "device_id": device.value(),
                     "size_bytes": file.size.to_string(),
                     "sha256_hex": digest,
                     "published": true,
@@ -399,7 +498,7 @@ impl McpTools {
         caller: McpCaller,
         Parameters(args): Parameters<OpenProxyRequest>,
     ) -> CallToolResult {
-        let device = match parse_device(&args.device_uuid) {
+        let device = match parse_device(&args.device_id) {
             Ok(device) => device,
             Err(message) => return failed(message),
         };
@@ -410,7 +509,7 @@ impl McpTools {
             .await
         {
             Ok(session) => succeeded(&json!({
-                "device_uuid": device.value(),
+                "device_id": device.value(),
                 "proxy_session_uuid": session.value(),
                 "port": args.port,
                 "base_path": base_path,
@@ -428,7 +527,7 @@ impl McpTools {
         Parameters(args): Parameters<ProxyHttpRequest>,
     ) -> CallToolResult {
         use base64::Engine as _;
-        let device = match parse_device(&args.device_uuid) {
+        let device = match parse_device(&args.device_id) {
             Ok(device) => device,
             Err(message) => return failed(message),
         };
@@ -478,7 +577,7 @@ impl McpTools {
         caller: McpCaller,
         Parameters(args): Parameters<CloseProxyRequest>,
     ) -> CallToolResult {
-        let device = match parse_device(&args.device_uuid) {
+        let device = match parse_device(&args.device_id) {
             Ok(device) => device,
             Err(message) => return failed(message),
         };
@@ -500,19 +599,19 @@ impl McpTools {
         caller: McpCaller,
         Parameters(args): Parameters<TerminateRequest>,
     ) -> CallToolResult {
-        let device = match parse_device(&args.device_uuid) {
+        let device = match parse_device(&args.device_id) {
             Ok(value) => value,
             Err(message) => return failed(message),
         };
-        let terminal = match parse_terminal(&args.terminal_session_uuid) {
+        let terminal = match parse_terminal(&args.sid) {
             Ok(value) => value,
             Err(message) => return failed(message),
         };
         match self.terminals.terminate(&caller.0, device, terminal).await {
-            Ok(()) => {
-                succeeded(&json!({ "terminated": true, "terminal_session_uuid": terminal.value() }))
-            }
-            Err(error) => failed(mapped_error(error)),
+            Ok(()) => succeeded(
+                &json!({ "device_id": device.value(), "terminated": true, "sid": terminal.value() }),
+            ),
+            Err(error) => terminal_failure(error),
         }
     }
 }

@@ -50,6 +50,9 @@ grpc = ["dep:tonic", "dep:tonic-prost", "dep:tokio-rustls", "dep:hyper-util", "d
 wss = ["dep:tokio-tungstenite"]
 http-proxy = ["wss", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes"]
 
+[target.'cfg(unix)'.dependencies]
+nix = { version = "=0.28.0", default-features = false, features = ["signal", "process"] }
+
 [build-dependencies]
 tonic-prost-build = "=0.14.9"
 protoc-bin-vendored = "=3.2.0"

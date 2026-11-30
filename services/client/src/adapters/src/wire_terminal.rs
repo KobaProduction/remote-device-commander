@@ -60,6 +60,8 @@ fn snapshot(value: &TerminalSnapshot) -> wire::TerminalSession {
         retained_base: value.retained_base,
         output_end: value.output_end,
         exit_code: value.exit_code,
+        input_sequence: Some(value.input_sequence),
+        output_complete: Some(value.output_complete),
     }
 }
 

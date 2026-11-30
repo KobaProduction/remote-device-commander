@@ -230,6 +230,10 @@ message TerminalSession {
   uint64 retained_base = 4;
   uint64 output_end = 5;
   optional sint32 exit_code = 6;
+  // Last acknowledged input sequence; absent on older clients.
+  optional uint64 input_sequence = 7;
+  // True only when the child is reaped and the PTY output reader is finished.
+  optional bool output_complete = 8;
 }
 enum OutputChannel {
   OUTPUT_CHANNEL_UNSPECIFIED = 0;

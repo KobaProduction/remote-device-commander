@@ -48,6 +48,8 @@ impl TerminalReader for TestReader {
                 retained_base: 0,
                 output_end: 11,
                 exit_code: Some(0),
+                input_sequence: None,
+                output_complete: None,
             }])
         })
     }

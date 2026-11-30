@@ -287,7 +287,7 @@ async fn signed_user_access_tokens_reach_real_mcp_tools_with_disjoint_device_gra
             .as_array()
             .ok_or("missing device list")?;
         assert_eq!(devices.len(), 1);
-        assert_eq!(devices[0]["device_uuid"], device);
+        assert_eq!(devices[0]["device_id"], device);
     }
     let token = signed(&access_claims("account-b")?)?;
     let (status, response) = mcp_call(
@@ -295,7 +295,7 @@ async fn signed_user_access_tokens_reach_real_mcp_tools_with_disjoint_device_gra
         &token,
         "start_process",
         json!({
-            "device_uuid":"00000000-0000-0000-0000-000000000001","command":"must-not-run"
+            "device_id":"00000000-0000-0000-0000-000000000001","command":"must-not-run"
         }),
     )
     .await?;
@@ -601,7 +601,7 @@ async fn opaque_access_tokens_reach_real_mcp_tools_through_authenticated_introsp
             .as_array()
             .ok_or("missing device list")?;
         assert_eq!(devices.len(), 1);
-        assert_eq!(devices[0]["device_uuid"], device);
+        assert_eq!(devices[0]["device_id"], device);
     }
     for token in [
         "inactive",
@@ -631,7 +631,7 @@ async fn opaque_access_tokens_reach_real_mcp_tools_through_authenticated_introsp
         app,
         "opaque-dcr-account-b",
         "start_process",
-        json!({"device_uuid":"00000000-0000-0000-0000-000000000001","command":"must-not-run"}),
+        json!({"device_id":"00000000-0000-0000-0000-000000000001","command":"must-not-run"}),
     )
     .await?;
     assert_eq!(status, StatusCode::OK);

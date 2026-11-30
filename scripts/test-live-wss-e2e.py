@@ -79,13 +79,91 @@ def fetch(url,token=None,method='GET',data=None,extra=None,timeout=8):
         headers['Content-Type']='application/json'
         headers['Accept']='application/json, text/event-stream'
         headers['MCP-Protocol-Version']='2026-07-28'
-        headers['Mcp-Method']='tools/list'
+        headers.setdefault('Mcp-Method','tools/list')
     req=urllib.request.Request(url,headers=headers,data=data,method=method)
     try:
         with urllib.request.urlopen(req,timeout=timeout) as resp:
             return resp.status,resp.read(1_200_000),dict(resp.headers)
     except urllib.error.HTTPError as e:
         return e.code,e.read(100_000),dict(e.headers)
+
+def terminal_call(name, **args):
+    message={'jsonrpc':'2.0','id':42,'method':'tools/call',
+             'params':{'name':name,'arguments':{'device_id':DEV,**args},
+                       '_meta':{'io.modelcontextprotocol/protocolVersion':'2026-07-28',
+                                'io.modelcontextprotocol/clientCapabilities':{}}}}
+    status,body,_=fetch(f'http://127.0.0.1:{MGMT}/mcp',GATEWAY_TOKEN,
+                        'POST',json.dumps(message).encode(),
+                        extra={'Mcp-Method':'tools/call','Mcp-Name':name},timeout=12)
+    assert status==200,(name,status,body[:300])
+    response=json.loads(body)
+    result=response['result']
+    assert not result.get('isError'),(name,result)
+    return json.loads(result['content'][0]['text'])
+
+def finish_terminal(page):
+    output=page.get('text','')
+    limit=time.monotonic()+8
+    while time.monotonic()<limit:
+        if page.get('output_complete') is True and not page.get('more_output'):
+            return page,output
+        page=terminal_call('read_process_output',sid=page['sid'],
+                           cursor=page['next_cursor'],timeout_ms=500)
+        output+=page.get('text','')
+    raise AssertionError('terminal did not finish and drain output')
+
+def terminal_checks():
+    # Bound the waiting command even if the fixture fails before sending input.
+    page=terminal_call('start_process',command="timeout --foreground 8 /bin/sh -c 'printf READY; read line; printf \"RESULT:%s\\n\" \"$line\"; exit 7'",
+                       timeout_ms=1000)
+    sid=page['sid']
+    assert page['device_id']==DEV and page['state']=='running',page
+    page=terminal_call('interact_with_process',sid=sid,input='fixture-message\n',
+                       cursor=page['next_cursor'],timeout_ms=1000)
+    assert page['input_accepted'] is True,page
+    page,output=finish_terminal(page)
+    assert page['exit_code']==7 and 'RESULT:fixture-message' in output,(page,output)
+    assert not Path('/proc',page['os_pid']).exists(),'interactive child was not reaped'
+    print('PASS native MCP interactive input, output continuation and exit code over signed WSS',flush=True)
+
+    for number in range(6):
+        page,output=finish_terminal(terminal_call('start_process',command=f'printf RDC_SLOT_{number}',timeout_ms=500))
+        assert page['exit_code']==0 and output==f'RDC_SLOT_{number}',(page,output)
+        assert not Path('/proc',page['os_pid']).exists(),'completed child was not reaped'
+    print('PASS six sequential commands reuse four active terminal slots without zombie children',flush=True)
+
+    page=terminal_call('start_process',command="printf 'Привет\\nвторая строка\\n'",timeout_ms=500)
+    page,_=finish_terminal(page)
+    sid=page['sid']
+    args={'sid':sid,'cursor':'0','max_bytes':5}
+    first=terminal_call('read_process_output',**args)
+    assert first==terminal_call('read_process_output',**args),'reader consumed shared cursor'
+    text=first['text']
+    page=first
+    while page['more_output']:
+        previous=page['next_cursor']
+        page=terminal_call('read_process_output',sid=sid,cursor=previous,max_bytes=5)
+        assert page['next_cursor']!=previous,page
+        text+=page['text']
+    assert text.replace('\r','')=='Привет\nвторая строка\n',text
+    tail=terminal_call('read_process_output',sid=sid,tail_lines=1)
+    assert tail['text'].replace('\r','')=='вторая строка\n',tail
+    print('PASS independent readers, UTF-8 continuation and bounded tail output',flush=True)
+
+    first=terminal_call('start_process',command='exec sleep 8',timeout_ms=0)
+    second=terminal_call('start_process',command='exec sleep 8',timeout_ms=0)
+    assert first['sid']!=second['sid']
+    terminal_call('force_terminate',sid=first['sid'])
+    first_done,_=finish_terminal(terminal_call('read_process_output',sid=first['sid']))
+    assert first_done['state']=='terminated',first_done
+    other=terminal_call('read_process_output',sid=second['sid'])
+    assert other['state']=='running',other
+    terminal_call('force_terminate',sid=second['sid'])
+    second_done,_=finish_terminal(terminal_call('read_process_output',sid=second['sid']))
+    assert second_done['state']=='terminated',second_done
+    sessions=terminal_call('list_sessions')['sessions']
+    assert len(sessions)<=8 and all(s['state']!='running' for s in sessions),sessions
+    print('PASS isolated parallel sessions, explicit termination and bounded history',flush=True)
 
 def wait_started(url,token,deadline=30):
     limit=time.monotonic()+deadline
@@ -149,6 +227,7 @@ try:
         time.sleep(0.3)
     else:raise RuntimeError('registered RDC client never became online')
     assert 'connected http_proxy=on' in (P/'rdc-client.log').read_text(), 'client startup log incorrectly reports opt-out despite proxy opt-in'
+    terminal_checks()
     base=f'http://127.0.0.1:{MGMT}/devices/{DEV}'
     result,body,_=fetch(f'{base}/{SSE}/http/health',GATEWAY_TOKEN,timeout=13)
     assert result==200 and body==b'rdc-e2e-http-ok',(result,body[:1500])

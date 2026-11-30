@@ -56,7 +56,7 @@ These initial numeric budgets are analyst proposals, not approved production set
 | Proxy warm idle / auxiliary handshake | **300 s** / **15 s** candidates, configurable |
 | Expired upload temporary-state cleanup retention | 15 min candidate, distinct from active-transfer stall |
 
-Temporary disconnect does not itself kill client-owned children. The proposed lifecycle default keeps them under bounded resources while disconnected and kills/reaps them on orderly client shutdown; a configurable disconnected retention window (initial candidate 15 min) needs explicit lifecycle acceptance. Embedded measurements may require smaller bounds. The shared contract owner and client/server reviewers close the encoding, fencing and lifecycle decisions before real routing/adapters; pure-domain/build work is independent of those adapter gates.
+Temporary disconnect does not itself kill client-owned children. The native terminal host maintains sessions locally, independently of WSS connectivity. It checks lifecycle state every 250 ms, reaps naturally exited managed children, and requests termination after 15 min without a successful terminal read, input, or resize. Listing/inspection and connection heartbeats do not renew the idle interval. Orderly shutdown closes owned sessions. The active limit is negotiated (at most four); up to four additional completed sessions retain output for at most five minutes after exit when the output reader has drained. Capacity pressure may evict drained history earlier. The total stored-resource cap is eight, including completed sessions whose readers have not finished. Unix termination targets the verified owned child's process group while its leader remains unreaped; a process that deliberately escapes that group is not covered. Non-Unix whole-tree termination and escaped-descendant handling require separate acceptance. The bounded operation replay ledger and output ring remain in force.
 
 The client reconnects with bounded exponential backoff and jitter. Persist identity separately from connection identity. Resume only operations whose local state is known; a new connection does not imply a new terminal or a repeated command.
 
@@ -68,18 +68,24 @@ Use bounded output queues, chunk limits, concurrent terminal/transfer/proxy sess
 
 ## MCP terminal surface
 
-The compatibility adapter should preserve familiar Remote Desktop Commander names and parameter behavior where verified, while mapping control actions to explicit terminal session IDs:
+The implemented native MCP profile (`rdc-native-v1`) uses familiar tool names and explicit, full UUID strings. The owner-approved public fields are `device_id` for all device-scoped tools and `sid` for terminal sessions. These replace the old native JSON fields `device_uuid` and `terminal_session_uuid`; the internal domain/wire UUID fields and HTTP API remain unchanged. No implicit default device, PID-based addressing, or legacy alias is provided.
 
-| Tool | Purpose |
-| --- | --- |
-| `list_devices` | List only devices visible to the caller, including availability/capabilities |
-| `start_process` | Start a command in an allowed shell and return initial output/session handle |
-| `interact_with_process` | Write input to a specific session and optionally wait for output |
-| `read_process_output` | Read incremental output or an explicit range/tail |
-| `list_sessions` | List authorized sessions and their lifecycle state |
-| `force_terminate` | Terminate the selected process tree/session and reap resources |
+| Tool | Required arguments | Optional arguments |
+| --- | --- | --- |
+| `list_devices` | None | None |
+| `start_process` | `device_id`, `command` | `shell`, `working_directory`, `timeout_ms` |
+| `interact_with_process` | `device_id`, `sid`, `input` | `cursor`, `max_bytes`, `timeout_ms` |
+| `read_process_output` | `device_id`, `sid` | `cursor` or `tail_lines`, `max_bytes`, `timeout_ms` |
+| `list_sessions` | `device_id` | None |
+| `force_terminate` | `device_id`, `sid` | None |
 
-Preserve external `deviceId`, `pid`, shell, timeout, and output offset semantics through explicit translation, not by leaking those names into internal domain identity. Internal actions always use `terminal_session_uuid`; compatibility `pid` can only identify a unique authorized existing session, not any OS PID or implicit default. Omit `deviceId` only when one eligible device is unambiguous; otherwise return a selection error. Exact schemas require compatibility fixtures against the reference surface before claiming drop-in compatibility. The implementation does not depend on the reference service's infrastructure.
+Launch, interaction and output responses identify the session, report `state` (`running`, `exited`, `terminated`), observed `exit_code`, and output completion when known. A successful launch/input whose subsequent output query fails remains a successful mutation with its SID and a separate output error; do not retry an uncertain command automatically. Send a newline in input when required by the terminal program. Input is serialized on the authenticated device route using the client's last acknowledged sequence.
+
+Output is text-first, with an explicit decimal-string `next_cursor` to pass unchanged to the next read. An omitted cursor on a read starts at zero; on interaction it selects the output position observed before input. Readers do not consume shared state. Partial UTF-8 characters are kept for the next page; invalid complete byte sequences include lossless Base64 and a lossiness flag. `tail_lines` selects 1–1000 recent lines within the byte budget and cannot be combined with a cursor. Reads default to 4096 bytes (range 4–8192); bounded tail truncation is explicit. Cursor eviction returns `CURSOR_GAP` with the retained base and output end. Output wait defaults to 1000 ms for launch/interaction and zero for read, capped at 3000 ms; the transport request budget is separate, and waiting never imposes a command execution deadline.
+
+`TerminalSession` adds optional wire fields `input_sequence` (7) and `output_complete` (8). Older peers may omit both; listing/reading still works with unknown completion, but interactive input is rejected before dispatch when the acknowledged sequence is absent. New peers report completion only after the managed child is reaped and the PTY output reader has finished. The internal `terminal_session_uuid` and existing action field numbers are preserved.
+
+A separately verified legacy compatibility profile may translate external `deviceId`, `pid`, timeout, and line-offset semantics to these resources. It is not implemented by silently treating native field names as aliases. Exact reference schemas and runtime fixtures remain prerequisites for drop-in compatibility.
 
 Windows uses an appropriate ConPTY adapter; Linux uses PTY/process-group adapters where available. Minimal environments without PTY support must advertise that limitation. Commands run with the client process's OS privileges; the service does not create a privilege boundary by itself.
 
@@ -158,7 +164,7 @@ adapter responsibilities. A structurally valid message grants no authority.
 | CommandAccepted | Accepted or Running only. This is acceptance/progress, not execution completion. |
 | OperationStatus | Accepted/Running/Completed have no Failure. Failed requires a valid Failure other than Cancelled or OutcomeIndeterminate. Cancelled requires Failure(Cancelled); Indeterminate requires Failure(OutcomeIndeterminate, Never). |
 | CommandResult | Final operation states only. Completed carries a non-Failure result; other final states carry the corresponding Failure. A successful query may return a Running terminal, Active/Failed/Expired transfer or Failed search snapshot. `acknowledged` is a void completion, not CommandAccepted. |
-| TerminalSession | Running has no exit code; Exited has an observed code; Terminated may have one. |
+| TerminalSession | Running has no exit code and cannot claim complete output; Exited has an observed code; Terminated may have one. Optional input sequence and output completion remain unknown when omitted by older peers. |
 | TerminalEvent | Outer/nested terminal IDs agree. Exited carries Exited or Terminated only. Retained Output remains readable after process exit. |
 | TransferStatus | Acknowledged offset does not exceed declared size. Completed has equal offset/size and a 32-byte digest. `resumable` is current eligibility and can be true only while Active; it is never evidence of a verified matching-content checkpoint. |
 | TransferEvent | Active/Completed/Cancelled have no Failure. Failed requires a valid Failure excluding Cancelled/OutcomeIndeterminate. Expired requires DeadlineExceeded. Unknown publication outcome belongs to the operation's Indeterminate state. |

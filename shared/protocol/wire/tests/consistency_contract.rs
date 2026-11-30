@@ -55,6 +55,8 @@ fn terminal(state: v1::TerminalState) -> v1::TerminalSession {
         } else {
             None
         },
+        input_sequence: None,
+        output_complete: None,
     }
 }
 

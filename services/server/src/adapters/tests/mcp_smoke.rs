@@ -134,6 +134,8 @@ async fn tool_discovery_and_denial_are_real_mcp_messages() -> Result<(), Box<dyn
         "list_devices",
         "start_process",
         "read_process_output",
+        "interact_with_process",
+        "list_sessions",
         "force_terminate",
         "download_file",
         "upload_file",
@@ -150,7 +152,7 @@ async fn tool_discovery_and_denial_are_real_mcp_messages() -> Result<(), Box<dyn
             "params":{
                 "name":"start_process",
                 "arguments":{
-                    "device_uuid":"00000000-0000-0000-0000-000000000001",
+                    "device_id":"00000000-0000-0000-0000-000000000001",
                     "command":"printf should-not-run"
                 }
             }
@@ -464,7 +466,7 @@ mod sdk_gateway {
         // Real SDK tools/call also traverses Gateway. The remote MCP server
         // does not grant any device, so the command must not run.
         let args = serde_json::json!({
-            "device_uuid": DEVICE,
+            "device_id": DEVICE,
             "command": "printf this-command-must-not-run",
         });
         let called = tokio::time::timeout(
@@ -580,7 +582,7 @@ mod sdk_gateway {
         assert!(tools.tools.iter().any(|tool| tool.name == "start_process"));
         assert!(tools.tools.iter().any(|tool| tool.name == "proxy_open"));
         let args = serde_json::json!({
-            "device_uuid": DEVICE,
+            "device_id": DEVICE,
             "command": "printf must-not-run",
         });
         let denied = tokio::time::timeout(

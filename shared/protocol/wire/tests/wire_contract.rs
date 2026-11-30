@@ -265,6 +265,8 @@ fn malformed_terminal_event_cannot_alias_nested_resource() {
         retained_base: 0,
         output_end: 0,
         exit_code: Some(0),
+        input_sequence: None,
+        output_complete: None,
     });
     for event in [output, exited] {
         let frame = routed(v1::envelope::Payload::TerminalEvent(v1::TerminalEvent {

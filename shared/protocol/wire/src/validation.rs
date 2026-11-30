@@ -531,7 +531,8 @@ fn terminal_session(value: &v1::TerminalSession) -> Result<(), WireViolation> {
     if value.os_pid == 0
         || value.retained_base > value.output_end
         || state == v1::TerminalState::Unspecified
-        || (state == v1::TerminalState::Running && value.exit_code.is_some())
+        || (state == v1::TerminalState::Running
+            && (value.exit_code.is_some() || value.output_complete == Some(true)))
         || (state == v1::TerminalState::Exited && value.exit_code.is_none())
     {
         return Err(WireViolation::InvalidValue);

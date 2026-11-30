@@ -2,7 +2,9 @@
 use crate::{
     Inventory,
     routing::ConnectionLease,
-    terminals::{CurrentTerminalRoute, TerminalError, TerminalFuture, TerminalSession},
+    terminals::{
+        CurrentTerminalRoute, TerminalError, TerminalFuture, TerminalReader, TerminalSession,
+    },
 };
 use rdc_server_domain::{DeviceUuid, PrincipalRef, route::TerminalSessionUuid};
 use std::sync::Arc;
@@ -32,7 +34,7 @@ pub struct OutputSnapshot {
 }
 
 /// Outbound port for native terminal operations over an authenticated device route.
-pub trait TerminalCommandPort: Send + Sync {
+pub trait TerminalCommandPort: TerminalReader + Send + Sync {
     /// Start one new command invocation.
     fn start<'a>(
         &'a self,
@@ -47,6 +49,13 @@ pub trait TerminalCommandPort: Send + Sync {
         cursor: u64,
         max_bytes: u32,
     ) -> TerminalFuture<'_, OutputSnapshot>;
+    /// Send input to an explicitly selected managed terminal.
+    fn write<'a>(
+        &'a self,
+        route: ConnectionLease,
+        session: TerminalSessionUuid,
+        input: &'a [u8],
+    ) -> TerminalFuture<'a, ()>;
     /// Terminate an explicitly selected managed terminal.
     fn terminate(
         &self,
@@ -138,6 +147,51 @@ impl TerminalControl {
         let route = self.authorized_route(caller, device).await?;
         self.commands.read(route, session, cursor, max_bytes).await
     }
+    /// List current and retained sessions on an authorized device.
+    /// # Errors
+    /// Rejects inaccessible devices or absent authenticated routes.
+    pub async fn list(
+        &self,
+        caller: &PrincipalRef,
+        device: DeviceUuid,
+    ) -> Result<Vec<TerminalSession>, TerminalError> {
+        let route = self.authorized_route(caller, device).await?;
+        self.commands.list(route).await
+    }
+
+    /// Inspect one authorized session without renewing its idle lease.
+    /// # Errors
+    /// Rejects inaccessible devices and missing sessions.
+    pub async fn inspect(
+        &self,
+        caller: &PrincipalRef,
+        device: DeviceUuid,
+        session: TerminalSessionUuid,
+    ) -> Result<TerminalSession, TerminalError> {
+        self.list(caller, device)
+            .await?
+            .into_iter()
+            .find(|value| value.terminal_session_uuid == session)
+            .ok_or(TerminalError::SessionNotFound)
+    }
+
+    /// Send one explicit input invocation without reusing an uncertain operation.
+    /// # Errors
+    /// Rejects missing or denied sessions, invalid input and indeterminate delivery.
+    pub async fn write(
+        &self,
+        caller: &PrincipalRef,
+        device: DeviceUuid,
+        session: TerminalSessionUuid,
+        input: &[u8],
+    ) -> Result<(), TerminalError> {
+        if input.is_empty() || input.len() > 8192 {
+            return Err(TerminalError::InvalidInput);
+        }
+        let route = self.authorized_route(caller, device).await?;
+        self.commands.write(route, session, input).await
+    }
+
     /// Terminate one caller-authorized managed session; never arbitrary OS PIDs.
     ///
     /// # Errors

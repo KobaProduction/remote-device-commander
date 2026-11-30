@@ -395,8 +395,7 @@ impl From<UseCaseError> for ApiError {
 impl From<TerminalError> for ApiError {
     fn from(error: TerminalError) -> Self {
         match error {
-            TerminalError::InvalidInput => Self::invalid(),
-            TerminalError::NotFound => Self::new(
+            TerminalError::NotFound | TerminalError::SessionNotFound => Self::new(
                 StatusCode::NOT_FOUND,
                 ErrorCode::NotFound,
                 "Resource not found",
@@ -414,7 +413,12 @@ impl From<TerminalError> for ApiError {
                 "Device result cannot be established",
                 RetryDto::Never,
             ),
-            TerminalError::DeviceUnavailable | TerminalError::Unavailable => Self::unavailable(),
+            TerminalError::InvalidInput
+            | TerminalError::CursorGap { .. }
+            | TerminalError::OperationConflict => Self::invalid(),
+            TerminalError::DeviceUnavailable
+            | TerminalError::ResourceExhausted
+            | TerminalError::Unavailable => Self::unavailable(),
         }
     }
 }
