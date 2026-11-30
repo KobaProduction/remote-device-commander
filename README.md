@@ -55,7 +55,7 @@ Once the account-scoped MCP integration has passed acceptance:
    The alternative is a public MCP client preregistered in the target project.
    For the project-audience profile, register RDC's own API application
    with JWT authentication and configure its exported application key JSON
-   through the protected `MACHINE_OAUTH_CLIENT_KEY_JSON` reference. This
+   through the protected `MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL` reference. This
    single credential includes the client ID and key ID. The server signs
    fresh short-lived client assertions for RFC 7662 introspection of opaque
    or JWT access tokens. Never reuse another project's key. Without a project

@@ -218,13 +218,13 @@ impl McpOAuth {
     /// settings without the public OIDC configuration are rejected.
     pub fn from_environment(config: Option<&OidcConfig>) -> Result<Option<Self>, &'static str> {
         let project_audience = optional_resource_setting("OIDC_AUDIENCE")?;
-        let machine_key = optional_resource_setting("MACHINE_OAUTH_CLIENT_KEY_JSON")?;
+        let machine_key = optional_resource_setting("MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL")?;
         // Never silently downgrade a stale Basic deployment to JWT-only mode.
         if optional_resource_setting("MACHINE_OAUTH_CLIENT_ID")?.is_some()
             || optional_resource_setting("MACHINE_OAUTH_CLIENT_SECRET")?.is_some()
         {
             return Err(
-                "legacy Machine OAuth credentials must be replaced with MACHINE_OAUTH_CLIENT_KEY_JSON",
+                "legacy Machine OAuth credentials must be replaced with MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL",
             );
         }
         let Some(config) = config else {
@@ -264,7 +264,7 @@ impl McpOAuth {
         // An explicitly configured project audience selects the deployed DCR
         // profile, which must not lose introspection on a missed secret migration.
         if project_audience.is_some() && machine_key.is_none() {
-            return Err("MCP project audience requires MACHINE_OAUTH_CLIENT_KEY_JSON");
+            return Err("MCP project audience requires MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL");
         }
         if let Some(key_json) = machine_key {
             let verifier = IntrospectionVerifier::new(key_json, &auth.issuer)?;

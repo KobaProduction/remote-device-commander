@@ -34,7 +34,7 @@ Code + PKCE S256 (and refresh when supported), with the connecting host's
 exact registered callback. The browser continues to use `OIDC_ISSUER_URL`
 and `OIDC_CLIENT_ID`. The dedicated API application's exported ZITADEL
 key JSON is provided only to the server through
-`MACHINE_OAUTH_CLIENT_KEY_JSON` (protected Shared reference). Its application
+`MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL` (protected Shared reference). Its application
 type, client ID, key ID, app ID and RSA private key must be valid; the client
 ID must be distinct from the browser client and target project. The explicit
 project-audience profile requires this key and fails startup without it.

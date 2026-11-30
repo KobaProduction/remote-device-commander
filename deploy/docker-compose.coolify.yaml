@@ -21,7 +21,7 @@ services:
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
       # Dedicated application key JSON; required by the DCR project profile.
       # Coolify supplies a protected Shared reference, never a build argument.
-      MACHINE_OAUTH_CLIENT_KEY_JSON: ${MACHINE_OAUTH_CLIENT_KEY_JSON:-}
+      MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL: ${MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL:-}
       # Managed Coolify route, never guessed from an untrusted Host header.
       SERVICE_URL_SERVER: ${SERVICE_URL_SERVER:-}
       SERVICE_URL_SERVER_8080: /
