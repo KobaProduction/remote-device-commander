@@ -121,10 +121,9 @@ and configure only the resource reference
 `{{project.REMOTE_DEVICE_COMMANDER_MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL}}` as
 `MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL`. Keep Runtime enabled and Buildtime disabled;
 preserve JSON and its escaped PEM line breaks exactly. Do not copy the JSON
-to source files, ChatGPT, browser-visible configuration or logs. Stage the
-new key/reference and correct project ID before publishing the replacement
-release. Remove the obsolete resource Basic credential settings after cutover;
-do not revoke or modify Briareus's registration. See the
+to source files, ChatGPT, browser-visible configuration or logs. The hosted
+ChatGPT integration uses automatic DCR, without manual MCP client registration
+or a client secret. Do not revoke or modify Briareus's registration. See the
 [connection instructions](../README.md#connect-an-mcp-client) and
 [security contract](../docs/security.md#public-mcp-authorization). There is **no** ZITADEL administrative
 token in the normal login path. `RDC_ENCRYPTION_KEY` encrypts RDC metadata and
@@ -145,8 +144,9 @@ registration/provisioning command, token file, `identity.json`, new IdP containe
 or extra schema migration is required. The separate introspection client is
 operator-managed.
 
-Browser sign-in has been accepted against the deployed provider. Public MCP
-OAuth still requires provider registration and end-to-end live acceptance. The
+Browser sign-in and public MCP OAuth with automatic ChatGPT registration
+and an authenticated device inventory call have passed deployed acceptance.
+Physical-device MCP execution remains open. The
 session is limited to 30-minute idle, eight-hour absolute lifetime and ID
 token expiry. Browser calls to the device HTTP Gateway require exact Origin
 and session-bound CSRF, even for GET; the server still checks explicit

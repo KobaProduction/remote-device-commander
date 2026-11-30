@@ -2,7 +2,7 @@
 
 Remote terminal, file transfer and device-local HTTP proxy for AI agents across Windows, Linux, and embedded Linux devices.
 
-**Status: partial functional runtime, not a deployable complete product.** Isolated tests verify authenticated legacy gRPC terminal execution, P-256 signed-key control/data WSS behind a synthetic TLS-terminating proxy, binary upload/download, bounded multiplexing of file and loopback HTTP streams, late transfer admission and addressable cancellation. These fixtures do **not** establish a complete real-device Windows/Linux deployment. The server now has an authorized device-loopback HTTP Gateway with per-stream credit-backed streaming responses tested through isolated HTTP and data-channel fixtures. An official `rmcp` SDK client using MCP 2026-07-28 has now completed a full **local Linux binary** route through the authenticated Gateway, a separately enrolled RDC Client, and both signed-key control/data WSS connections behind a synthetic HTTPS edge to a local MCP server. Reproducible SQLite/P-256 and SSE tests use generated credentials and random loopback ports; see [live E2E test](scripts/test-live-wss-e2e.py). A physical Windows signed-key WSS pilot and browser OIDC sign-in have passed deployed acceptance. Full physical-device execution, public MCP OAuth, self-service pairing, privileged browser administration and release/security acceptance remain open. Track current deployment evidence in [Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10).
+**Status: partial functional runtime, not a deployable complete product.** Isolated tests verify authenticated legacy gRPC terminal execution, P-256 signed-key control/data WSS behind a synthetic TLS-terminating proxy, binary upload/download, bounded multiplexing of file and loopback HTTP streams, late transfer admission and addressable cancellation. These fixtures do **not** establish a complete real-device Windows/Linux deployment. The server now has an authorized device-loopback HTTP Gateway with per-stream credit-backed streaming responses tested through isolated HTTP and data-channel fixtures. An official `rmcp` SDK client using MCP 2026-07-28 has now completed a full **local Linux binary** route through the authenticated Gateway, a separately enrolled RDC Client, and both signed-key control/data WSS connections behind a synthetic HTTPS edge to a local MCP server. Reproducible SQLite/P-256 and SSE tests use generated credentials and random loopback ports; see [live E2E test](scripts/test-live-wss-e2e.py). A physical Windows signed-key WSS pilot, browser OIDC sign-in and public MCP OAuth with ChatGPT DCR have passed deployed acceptance. The authenticated MCP device inventory call succeeded; full physical-device execution through public MCP, self-service pairing, privileged browser administration and release/security acceptance remain open. Track current deployment evidence in [Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10).
 
 The intended Rust device client will open an outbound connection to a self-hosted Rust server. The server exposes MCP tools through its independently authenticated local API. No Briareus connection is required for the autonomous MVP; later integration is optional.
 
@@ -32,38 +32,29 @@ The [original SVG](services/frontend/public/logo.svg) is the website brand
 asset and the source of the PNG. White terminal marks remain opaque on the
 graphite hexagon in both light and dark themes.
 
-**Availability:** the account-scoped MCP OAuth adapter is implemented in source;
-public provider registration and live acceptance are still required. Self-service
-device pairing is not yet released. Browser OIDC sign-in and the existing
-derived local API Bearer credential are not substitutes for MCP OAuth. Follow the
-[implementation and live-acceptance status in Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10)
-before attempting an authenticated public connection.
+**Availability:** public MCP OAuth with ChatGPT dynamic client registration
+and an authenticated device inventory call have passed hosted acceptance.
+Self-service device pairing and physical-device operations through public MCP
+remain open. Browser OIDC sign-in and the independent derived local API Bearer
+credential are not substitutes for MCP OAuth. Follow the
+[implementation and live-acceptance status in Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10).
 
-Once the account-scoped MCP integration has passed acceptance:
+Connect the hosted instance as follows:
 
 1. In ChatGPT, open Plugins, choose the option to add a custom MCP server,
    and enter the name, description, HTTPS MCP endpoint and icon (if offered).
    In the legacy interface, use the custom app creation screen.
-2. Select OAuth. Use the external issuer's supported Authorization Code + PKCE
-   S256 flow, with the exact callback URI supplied by ChatGPT and refresh
-   support. Preserve the existing browser registration. For dynamic client
-   registration, configure `OIDC_AUDIENCE` on RDC Server with its own
-   ZITADEL project ID, distinct from Briareus. RDC advertises the standard
-   ChatGPT OIDC scopes (`openid profile email offline_access`) and the
-   corresponding reserved project audience scope, so a client registered
-   in the separate DCR project can request a token for the intended resource.
-   The alternative is a public MCP client preregistered in the target project.
-   For the project-audience profile, register RDC's own API application
-   with JWT authentication and configure its exported application key JSON
-   through the protected `MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL` reference. This
-   single credential includes the client ID and key ID. The server signs
-   fresh short-lived client assertions for RFC 7662 introspection of opaque
-   or JWT access tokens. Never reuse another project's key. Without a project
-   audience and machine key, only signed JWT access tokens for the existing
-   public client are supported. The resource metadata supplies the external
-   issuer and required scopes.
+2. Select OAuth and leave OAuth Client ID and Client Secret empty. ChatGPT
+   discovers the external issuer and required scopes, registers its own public
+   client dynamically, and uses Authorization Code + PKCE S256 and refresh.
+   No manually preregistered MCP client is needed. If a previously created
+   connector continues to request outdated scopes after discovery changes,
+   remove its definition and create a fresh connector; reconnecting alone
+   did not update the stored scopes during hosted acceptance.
    Sign in as the same human account that owns or has access to the intended
-   RDC devices. See [deployment settings](deploy/README.md#external-oidc-sign-in).
+   RDC devices. The operator configures the independent RDC project audience
+   and protected machine JWT credential as described in
+   [deployment settings](deploy/README.md#external-oidc-sign-in).
 3. Review the discovered tools and their permissions. Confirm the connection,
    then use the device inventory tool to check that only your authorized
    devices are visible. Test a harmless operation on a device you control.
@@ -85,7 +76,7 @@ and the [RDC security contract](docs/security.md).
 - Device-local HTTP/MCP reverse proxy over lazy auxiliary WSS, **disabled by default**. `rdc-client --enable-http-proxy` is supported for WSS clients built with the HTTP proxy feature; when enabled, `proxy_session_uuid` identifies a device-local route. A bounded autonomous local-API-authenticated Gateway accepts MCP on `/devices/{device_uuid}/{port}/mcp` and ordinary HTTP on `/devices/{device_uuid}/{port}/http/{path...}`. Callers can explicitly provide independent Basic/Bearer credentials for a local target; persistent secret profiles, third-party OAuth login and full MCP host interoperability remain unfinished. SSE response streaming has bounded byte credit and stream-scoped cancellation; two simultaneous HTTP streams have been verified over a real local Data WSS, but physically remote device acceptance remains open.
 - Primary **two-WSS** device transport: persistent control and lazy multiplexed data channels with Protobuf; Coolify terminates external TLS and each socket requires a fresh P-256 device-key signature bound to its registered fingerprint. Optional legacy gRPC retains separate mTLS configuration and is not part of the minimal deployment.
 - Device enrollment, approval, normal per-device access, optional shared `AccessSession` as a management context (not a new role/permission layer), and revocation; `DeviceGroup` excluded from MVP.
-- Autonomous MVP: one protected `RDC_ENCRYPTION_KEY` root for independently derived metadata-encryption and local API credentials. Briareus integration remains optional. Public MCP OAuth is implemented at source level, with provider registration and live acceptance pending. Browser OIDC/BFF retains the existing public issuer/client ID settings (`OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`). MCP supports an independent confidential API application key with JWT authentication for introspection; privileged UI administration remains unfinished.
+- Autonomous MVP: one protected `RDC_ENCRYPTION_KEY` root for independently derived metadata-encryption and local API credentials. Briareus integration remains optional. Public MCP OAuth with ChatGPT DCR and an authenticated inventory call has passed hosted acceptance; physical-device operations remain pending. Browser OIDC/BFF retains the existing public issuer/client ID settings (`OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`). MCP supports an independent confidential API application key with JWT authentication for introspection; privileged UI administration remains unfinished.
 - Required OpenTelemetry traces, metrics, and logs with configurable OTLP export and cross-process correlation.
 
 Later desktop builds may add screenshots, input, and clipboard. These capabilities require explicit operator enablement and are excluded from the minimal build.

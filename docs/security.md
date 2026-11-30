@@ -1,6 +1,6 @@
 # Identity and access
 
-Security requirements and current boundary: the Rust server implements autonomous, locally derived Bearer authentication for HTTP/MCP (independent from its metadata-encryption subkey), approved P-256 device-key proofs over Coolify-terminated HTTPS/WSS and per-device access grants. A conditional browser BFF now provides authorization-code login with PKCE/nonce/state, verified OIDC ID tokens, opaque server-held sessions, and per-device grants on management reads. Browser sign-in has been accepted against the deployed provider; the public MCP OAuth adapter is implemented in source, with real MCP registration and live acceptance still required. Provider-role administration and complete security acceptance remain separate work. Never treat the current service credential as an OAuth-issued access token.
+Security requirements and current boundary: the Rust server implements autonomous, locally derived Bearer authentication for HTTP/MCP (independent from its metadata-encryption subkey), approved P-256 device-key proofs over Coolify-terminated HTTPS/WSS and per-device access grants. A conditional browser BFF now provides authorization-code login with PKCE/nonce/state, verified OIDC ID tokens, opaque server-held sessions, and per-device grants on management reads. Browser sign-in and public MCP OAuth through ChatGPT DCR have passed deployed acceptance, including an authenticated device inventory call. Provider-role administration and complete security acceptance remain separate work. Never treat the current service credential as an OAuth-issued access token.
 
 The [conceptual model](system-model.md) proposes explicit identities for external principals, device enrollment/credentials, agent incarnations and scoped grants. It does not replace this document's trust boundaries or authorize a new authentication scheme. MCP protocol authorization must be checked against the currently applicable [MCP authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) when implementing.
 
@@ -27,7 +27,9 @@ Follow the applicable MCP authorization specification for discovery and protecte
 The source-level OAuth resource adapter follows the direct external-provider
 pattern used by Briareus, without a Briareus runtime dependency. Its ZITADEL
 profile supports RS256 JWT verification and authenticated RFC 7662 introspection
-of opaque or JWT access tokens. Real-account MCP acceptance remains required.
+of opaque or JWT access tokens. ChatGPT DCR and an authenticated device
+inventory call passed hosted acceptance; physical-device authorization and
+execution acceptance remain separate.
 
 Preserve the existing public browser registration and use Authorization
 Code + PKCE S256 (and refresh when supported), with the connecting host's
@@ -39,9 +41,9 @@ type, client ID, key ID, app ID and RSA private key must be valid; the client
 ID must be distinct from the browser client and target project. The explicit
 project-audience profile requires this key and fails startup without it.
 Without both project audience and machine key, retain the signed-user-JWT
-profile for same-project preregistration. Legacy Basic credentials are not
-accepted. There is no separate mode variable and no fallback to local JWT
-verification when introspection rejects a token or fails.
+profile for deployments with the exact public-client audience. There is no
+separate mode variable and no fallback to local JWT verification when
+introspection rejects a token or fails.
 
 ZITADEL includes the issuing client's project ID and all its application
 client IDs in the token audience. Dynamic registrations are placed in a
@@ -57,6 +59,11 @@ audience, not the DCR project ID. With no independent project ID configured, ret
 the prior exact public-client audience policy for same-project preregistration.
 The project ID is a non-secret resource identifier, not a credential or
 scope-list override. Only the connecting host manages its MCP client ID.
+For ChatGPT, leave the OAuth client ID and secret empty and use DCR. If the
+connector retains outdated scopes after metadata changes, recreate its
+definition and verify the actual provider authorization scopes and audience.
+A renewed login alone did not refresh the original connector's scope set
+during hosted acceptance.
 RDC and Briareus must have separate ZITADEL projects and separate confidential
 API applications; using another application's project ID or verifier credentials
 is invalid deployment configuration. Dynamic ChatGPT clients may remain in

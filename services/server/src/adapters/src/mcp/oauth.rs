@@ -214,19 +214,11 @@ impl McpOAuth {
     /// Select the resource verification path from its independent credentials.
     ///
     /// # Errors
-    /// Invalid machine application keys, legacy Basic credentials, or resource
-    /// settings without the public OIDC configuration are rejected.
+    /// Invalid machine application keys or resource settings without the public
+    /// OIDC configuration are rejected.
     pub fn from_environment(config: Option<&OidcConfig>) -> Result<Option<Self>, &'static str> {
         let project_audience = optional_resource_setting("OIDC_AUDIENCE")?;
         let machine_key = optional_resource_setting("MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL")?;
-        // Never silently downgrade a stale Basic deployment to JWT-only mode.
-        if optional_resource_setting("MACHINE_OAUTH_CLIENT_ID")?.is_some()
-            || optional_resource_setting("MACHINE_OAUTH_CLIENT_SECRET")?.is_some()
-        {
-            return Err(
-                "legacy Machine OAuth credentials must be replaced with MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL",
-            );
-        }
         let Some(config) = config else {
             if project_audience.is_some() || machine_key.is_some() {
                 return Err(
