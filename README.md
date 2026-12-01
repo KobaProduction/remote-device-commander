@@ -163,6 +163,22 @@ Install Rust through rustup. The server and client pin their toolchains independ
 
 The current binaries include authenticated device connection, enrollment, limited terminal/MCP usage and an isolated, P-256 proof-authenticated auxiliary WSS data path for file and opt-in loopback HTTP operations. Running these binaries requires explicit configuration and valid device authorization; build/version smoke checks alone do **not** establish end-to-end deployment or the unfinished public HTTP/MCP gateway.
 
+## Run or package the native client
+
+Once an approved device profile exists, run `rdc-client` from PATH or
+`./rdc-client --portable` directly (on Windows,
+`rdc-client.exe --portable`). Use `--data-dir PATH` for explicitly selected
+state. The client never installs itself. Separate native packaging scripts
+consume the same built executable; the opt-in Linux service reads the
+externally provisioned profile. First-run browser pairing is not yet
+implemented. See the [startup and external packaging contract](docs/platforms.md#native-client-startup-and-packaging).
+
+The manually dispatched **Client release candidates** workflow builds the
+target matrix and checks the package payloads and native installer paths.
+Candidate workflow artifacts are not public releases or a guarantee of
+support on an untested device. See the platform contract for the currently
+verified scope and remaining release gates.
+
 ## License
 
 [MIT](LICENSE), copyright Arthur Koba.

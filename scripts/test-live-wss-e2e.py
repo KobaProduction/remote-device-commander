@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Local Coolify-TLS relay + signed device WSS proof, SQLite, HTTP/MCP/SSE."""
-import json, os, secrets, signal, socket, socketserver, ssl, select, subprocess, sys, tempfile, threading, time, urllib.request, urllib.error
+import json, os, secrets, shutil, signal, socket, socketserver, ssl, select, subprocess, sys, tempfile, threading, time, urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -213,8 +213,16 @@ try:
     wait_started(f'http://127.0.0.1:{MGMT}/api/v1/devices',GATEWAY_TOKEN)
     wait_started(f'http://127.0.0.1:{MCP}/api/v1/devices',UPSTREAM_TOKEN)
     print('PASS both actual RDC server HTTP listeners + local HTTP/SSE fixture',flush=True)
-    (P/'files').mkdir()
-    cli=spawned('rdc-client',[str(CLIENT),'--server',f'wss://localhost:{TLS_PROXY}/device/v1/connect','--transport','wss','--device-uuid',DEV,'--ca-cert',str(P/'ca.pem'),'--client-key',str(P/'device.key'),'--file-root',str(P/'files'),'--enable-http-proxy'],env)
+    profile_home=P/'user-state'
+    profile=profile_home/'rdc-client'
+    profile.mkdir(mode=0o700,parents=True)
+    (P/'device.key').rename(profile/'device.key')
+    (profile/'device.key').chmod(0o600)
+    (profile/'files').mkdir(mode=0o700)
+    (profile/'device.env').write_text(f'RDC_SERVER=wss://localhost:{TLS_PROXY}/device/v1/connect\nRDC_DEVICE_UUID={DEV}\n')
+    client_env=os.environ.copy()
+    client_env.update({'XDG_DATA_HOME':str(profile_home),'PATH':str(CLIENT.resolve().parent)+os.pathsep+client_env.get('PATH','')})
+    cli=spawned('rdc-client',['rdc-client','--ca-cert',str(P/'ca.pem'),'--enable-http-proxy'],client_env)
     deadline=time.monotonic()+27
     while time.monotonic()<deadline:
         _,body,_=fetch(f'http://127.0.0.1:{MGMT}/api/v1/devices',token=GATEWAY_TOKEN)
@@ -227,6 +235,9 @@ try:
         time.sleep(0.3)
     else:raise RuntimeError('registered RDC client never became online')
     assert 'connected http_proxy=on' in (P/'rdc-client.log').read_text(), 'client startup log incorrectly reports opt-out despite proxy opt-in'
+    duplicate=subprocess.run([str(CLIENT),'--data-dir',str(profile),'--ca-cert',str(P/'ca.pem'),'--once'],env=client_env,cwd=ROOT,capture_output=True,text=True,timeout=5)
+    assert duplicate.returncode!=0 and 'ResourceExhausted' in duplicate.stderr, 'concurrent profile was not rejected'
+    print('PASS default user profile starts via PATH and concurrent profile is rejected',flush=True)
     terminal_checks()
     base=f'http://127.0.0.1:{MGMT}/devices/{DEV}'
     result,body,_=fetch(f'{base}/{SSE}/http/health',GATEWAY_TOKEN,timeout=13)
@@ -275,12 +286,14 @@ try:
     # control connection without it must disable every proxy route.
     os.killpg(cli.pid,signal.SIGTERM)
     cli.wait(timeout=6)
+    portable=P/'portable'
+    portable.mkdir(mode=0o700)
+    shutil.copy2(CLIENT,portable/'rdc-client')
+    # Explicit migration of an isolated fixture, not duplication of a live identity.
+    profile.rename(portable/'rdc-data')
     off=spawned('rdc-client-proxy-disabled',[
-        str(CLIENT),'--server',f'wss://localhost:{TLS_PROXY}/device/v1/connect',
-        '--transport','wss','--device-uuid',DEV,
-        '--ca-cert',str(P/'ca.pem'),
-        '--client-key',str(P/'device.key'),'--file-root',str(P/'files'),
-    ],env)
+        str(portable/'rdc-client'),'--portable','--ca-cert',str(P/'ca.pem'),
+    ],client_env)
     deadline=time.monotonic()+22
     while time.monotonic()<deadline:
         _,body,_=fetch(f'http://127.0.0.1:{MGMT}/api/v1/devices',token=GATEWAY_TOKEN)
@@ -294,6 +307,7 @@ try:
     assert 'connected http_proxy=off' in (P/'rdc-client-proxy-disabled.log').read_text(), 'client opt-out startup log is incorrect'
     code,body,_=fetch(f'{base}/{SSE}/http/health',GATEWAY_TOKEN,timeout=8)
     assert code==409,(code,body[:100])
+    print('PASS same client executable connects in portable mode after explicit profile move',flush=True)
     print('PASS proxy disabled after client restart without opt-in; server rejects HTTP Gateway with 409',flush=True)
     cmd('revoke registered device public key',[str(SERVER),'revoke-device','--device-uuid',DEV],env)
     deadline=time.monotonic()+15

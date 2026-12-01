@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+fi
+# Never silently remove device keys, configuration, local files or the account.

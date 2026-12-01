@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Remote Device Commander"
+           Manufacturer="Remote Device Commander"
+           Version="$(var.RdcVersion)"
+           UpgradeCode="E5F07739-30A2-4F26-819B-102098297CB0"
+           Scope="perUser" InstallerVersion="500">
+    <MajorUpgrade DowngradeErrorMessage="A newer Remote Device Commander client is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <!-- Install only the executable. Account-protected runtime state is
+         separate; neither uninstall nor an upgrade deletes device identity. -->
+    <StandardDirectory Id="PerUserProgramFilesFolder">
+      <Directory Id="INSTALLDIR" Name="Remote Device Commander">
+        <Component Id="ClientExecutable" Guid="$(var.RdcComponentGuid)">
+          <File Id="RdcClient" Name="rdc-client.exe" Source="$(var.RdcBinary)" />
+          <RegistryValue Root="HKCU" Key="Software\RemoteDeviceCommander\Installer"
+                         Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+          <Environment Id="ClientPath" Name="PATH" Value="[INSTALLDIR]"
+                       Action="set" Part="last" Permanent="no" System="no" />
+          <RemoveFolder Id="RemoveInstallDir" On="uninstall" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Client" Title="Remote Device Commander" Level="1">
+      <ComponentRef Id="ClientExecutable" />
+    </Feature>
+  </Package>
+</Wix>

@@ -27,6 +27,93 @@ Record an artifact's complete target triple, minimum runtime requirements, enabl
 
 The [stack decision](stack.md) selects mainstream Rust TLS/network adapter libraries, with platform-sensitive providers and features still subject to validation. Measure executable size, control-only idle RSS, incremental auxiliary WSS/TLS memory, active multiplexed-stream RSS, CPU use, control-command latency under data-channel saturation, reconnect cost and dependency footprint on representative small targets before certifying a minimal profile. [Auxiliary channel contract](data-channel.md) owns wake/sleep, timeouts and bounds. The minimal client must not depend on Axum, MCP, SeaORM, or server database drivers. Device-side HTTP proxying uses a narrowly scoped HTTP client adapter behind application ports rather than an HTTP/MCP server on the device.
 
+## Native client startup and packaging
+
+The portable executable and native installer payload for each target/profile
+are the **same compiled client**. Installation, uninstallation, PATH changes,
+account/directory preparation and service registration belong exclusively to
+external package recipes. The client does not install itself, invoke package
+managers, elevate itself or register OS services.
+
+Configured WSS startup reuses an already approved identity. A bare
+`rdc-client` loads the per-user profile from
+`$XDG_DATA_HOME/rdc-client` (absolute XDG path) or
+`$HOME/.local/share/rdc-client` on Unix, and
+`%LOCALAPPDATA%/rdc-client` on Windows. The executable launched with
+`--portable` instead selects `rdc-data` beside its actual executable
+path, not the current directory. Alternatively use `--data-dir PATH`.
+The two directory selectors are mutually exclusive.
+
+The profile contains:
+
+- `device.env`: bounded, literal UTF-8 data with exactly
+  `RDC_SERVER=wss://host/device/v1/connect` and
+  `RDC_DEVICE_UUID=<approved UUID>`. Blank lines and comments are allowed.
+  No shell evaluation, secret values or persistent HTTP proxy switch.
+- `device.key`: operator-provisioned approved P-256 PKCS#8 private key.
+- `files/`: the explicit local transfer root.
+- `runtime.lock`: an OS-locked file maintained by the runtime. Never delete
+  it to recover a lock; it is released on exit. This prevents simultaneous
+  configured launches of the **same profile**, not copies of an identity
+  placed in different profiles.
+
+`--config FILE` selects an explicit separately provisioned configuration
+file. The Linux service recipe uses
+`rdc-client --data-dir /var/lib/rdc-client --config /etc/rdc-client/device.env`.
+The current full explicit CLI identity flags remain supported for existing
+operator automation and legacy gRPC; mixing those flags with profile
+selection is rejected. Explicit CA trust input remains supported for test
+environments. Proxy I/O is still disabled unless the operator supplies
+`--enable-http-proxy` at startup.
+
+Profile loading rejects linked/reparse-point leaf objects, malformed or
+oversized config, and on Unix state/key permissions accessible to other
+users or writable shared configuration/root metadata. Existing Windows
+profiles require operator/installer-protected OS ACLs; native ACL validation
+and Windows profile acceptance remain open. No missing key is silently
+generated or enrolled by this startup path. Self-service browser pairing
+and explicit identity migration remain separate work. The Linux local WSS
+E2E exercises launch through PATH, competing profile rejection, and the same
+executable in portable mode after moving an isolated test profile.
+
+### External release candidates
+
+`scripts/package-client-linux.sh TARGET VERSION BINARY OUT [portable|deb|rpm|all]`
+validates ELF architecture, endian/class, loader/library requirements and
+absence of builder RPATH/RUNPATH. Static musl candidates must have no
+interpreter or dynamic dependencies. The DEB/RPM recipes share external
+preparation/removal scriptlets and use an optional, non-enabled systemd
+unit. Installation does not start or approve a device; an active service
+requires a deliberate restart after quiescing its sessions. Ordinary
+removal preserves device identity/configuration and user files. RPM is
+targeted at Fedora/RHEL-family systemd distributions, not every RPM-based
+distribution. Package extraction must reproduce the portable executable
+byte-for-byte.
+
+`scripts/package-client-windows.ps1` validates PE architecture and packages
+the existing executable into a portable EXE and a separate per-user MSI.
+The candidate MSI owns executable placement and user PATH registration,
+not enrollment or system-service installation. Its removal preserves
+runtime state. The recipe uses externally supplied WiX; the candidate build
+pins the MS-RL-licensed WiX 5.0.2 tool as a build-only dependency. No WiX or
+.NET runtime dependency enters the client. A release must have an immutable
+MSI-compatible numeric version; commit-suffixed candidate builds are not
+same-version upgrade acceptance.
+
+The manually dispatched `.github/workflows/client-artifacts.yml` builds
+native candidates for Linux x86-64/AArch64 musl and Windows x86-64/ARM64
+MSVC. It builds each executable once with WSS and optional-at-runtime
+HTTP proxy support, checks native execution, packages identical bytes,
+and records actual target/build checks and SHA-256 files. Linux jobs
+exercise DEB install/repeat/remove and RPM payload extraction; Windows jobs
+exercise MSI payload extraction, installation, PATH and uninstall. These
+are **candidate gates**, not an assertion that the matrix has passed.
+RPM native install/upgrade acceptance on a matching distribution, real
+Windows runtime/ACL and service acceptance, ARMv7 builds, Alpine APK,
+specific embedded targets, artifact signing and the public download
+catalog are additional release boundaries. Candidate artifact upload is
+not public release publication or production server deployment.
+
 ## System curl
 
 System `curl` may assist enrollment diagnostics or ordinary HTTP downloads. It is not a mandatory subprocess for continuous terminal transport. A future system-libcurl WSS adapter is possible only when the target's libcurl version/build exposes the required bidirectional WebSocket API. CLI curl and linked libcurl are different interfaces; existing embedded curl installations are not proof of compatibility.
@@ -35,4 +122,4 @@ System `curl` may assist enrollment diagnostics or ordinary HTTP downloads. It i
 
 Start with one server service, SQLite on a local persistent volume, TLS ingress, and outbound device connections. No separate database container is required by default. An installation can select external PostgreSQL through the persistence adapter when needed. Container deployment is optional for server hosts and not required on targets. Do not mount the host Docker socket or toolchain directories into devices by default. Environment identity, network, public endpoint, access policy, and retention are operator configuration.
 
-Deployment manifests, container images, release signing, and architecture release matrices will be added with runnable services. No placeholder deployment is included that claims this bootstrap can serve traffic.
+Client artifact build, package and deployment evidence are recorded separately. A verified local x86-64 GNU binary and DEB do not establish native support for the other candidate targets. Release signing and public distribution must be accepted before advertising verified downloadable releases.

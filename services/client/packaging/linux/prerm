@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+
+if [ "${1:-}" = remove ] && [ -d /run/systemd/system ]; then
+    systemctl disable --now rdc-client.service
+fi
+# Device identity and local files are retained for deliberate recovery/reinstall.

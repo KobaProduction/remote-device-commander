@@ -111,6 +111,8 @@ struct ClientResources {
     proxies: Arc<Mutex<ProxyRoutes>>,
 }
 
+mod profile;
+
 struct Settings {
     server: String,
     transport: TransportKind,
@@ -121,73 +123,145 @@ struct Settings {
     root: PathBuf,
     once: bool,
     enable_http_proxy: bool,
+    _profile_lock: Option<profile::ProfileLock>,
 }
-impl Settings {
-    fn parse(arguments: &[String]) -> Result<Self, Error> {
-        let mut values = BTreeMap::new();
-        let mut once = false;
-        let mut enable_http_proxy = false;
-        let mut index = 0;
-        while index < arguments.len() {
-            let key = arguments[index].as_str();
-            if key == "--once" {
-                once = true;
-                index += 1;
-                continue;
-            }
-            if key == "--enable-http-proxy" {
-                if enable_http_proxy {
+
+#[derive(Default)]
+struct LaunchArguments<'a> {
+    values: BTreeMap<&'a str, &'a str>,
+    once: bool,
+    enable_http_proxy: bool,
+    portable: bool,
+}
+
+impl<'a> LaunchArguments<'a> {
+    fn parse(arguments: &'a [String]) -> Result<Self, Error> {
+        let mut parsed = Self::default();
+        let mut iter = arguments.iter();
+        while let Some(argument) = iter.next() {
+            let key = argument.as_str();
+            let switch = match key {
+                "--once" => Some(&mut parsed.once),
+                "--enable-http-proxy" => Some(&mut parsed.enable_http_proxy),
+                "--portable" => Some(&mut parsed.portable),
+                _ => None,
+            };
+            if let Some(flag) = switch {
+                if std::mem::replace(flag, true) {
                     return Err(Error::InvalidArgument);
                 }
-                enable_http_proxy = true;
-                index += 1;
                 continue;
             }
-            if ![
-                "--server",
-                "--transport",
-                "--device-uuid",
-                "--ca-cert",
-                "--client-cert",
-                "--client-key",
-                "--file-root",
-            ]
-            .contains(&key)
+            if !matches!(
+                key,
+                "--server"
+                    | "--transport"
+                    | "--device-uuid"
+                    | "--ca-cert"
+                    | "--client-cert"
+                    | "--client-key"
+                    | "--file-root"
+                    | "--data-dir"
+                    | "--config"
+            ) {
+                return Err(Error::InvalidArgument);
+            }
+            let value = iter.next().ok_or(Error::InvalidArgument)?;
+            if value.is_empty()
+                || value.starts_with("--")
+                || parsed.values.insert(key, value).is_some()
             {
                 return Err(Error::InvalidArgument);
             }
-            let value = arguments.get(index + 1).ok_or(Error::InvalidArgument)?;
-            if values.insert(key, value.as_str()).is_some() {
+        }
+        Ok(parsed)
+    }
+
+    fn get(&self, key: &str) -> Option<&'a str> {
+        self.values.get(key).copied()
+    }
+
+    fn required(&self, key: &str) -> Result<&'a str, Error> {
+        self.get(key).ok_or(Error::InvalidArgument)
+    }
+
+    fn uses_explicit_identity(&self) -> bool {
+        self.values.keys().any(|key| {
+            matches!(
+                *key,
+                "--server"
+                    | "--transport"
+                    | "--device-uuid"
+                    | "--client-cert"
+                    | "--client-key"
+                    | "--file-root"
+            )
+        })
+    }
+
+    fn selects_profile(&self) -> bool {
+        self.portable || self.get("--data-dir").is_some() || self.get("--config").is_some()
+    }
+}
+
+impl Settings {
+    fn parse(arguments: &[String]) -> Result<Self, Error> {
+        let args = LaunchArguments::parse(arguments)?;
+        let settings = if args.uses_explicit_identity() {
+            if args.selects_profile() {
                 return Err(Error::InvalidArgument);
             }
-            index += 2;
+            Self::explicit(&args)?
+        } else {
+            Self::configured(&args)?
+        };
+        transport::validate_endpoint(settings.transport, &settings.server)?;
+        if settings.enable_http_proxy
+            && (settings.transport != TransportKind::Wss || !cfg!(feature = "http-proxy"))
+        {
+            return Err(Error::CapabilityDisabled);
         }
-        let get = |key| values.get(key).copied().ok_or(Error::InvalidArgument);
-        let transport = match get("--transport")? {
+        Ok(settings)
+    }
+
+    fn explicit(args: &LaunchArguments<'_>) -> Result<Self, Error> {
+        let transport = match args.required("--transport")? {
             "grpc" => TransportKind::Grpc,
             "wss" => TransportKind::Wss,
             _ => return Err(Error::InvalidArgument),
         };
-        let server = get("--server")?.to_owned();
-        transport::validate_endpoint(transport, &server)?;
-        if enable_http_proxy && (transport != TransportKind::Wss || !cfg!(feature = "http-proxy")) {
-            return Err(Error::CapabilityDisabled);
-        }
-        let root =
-            std::fs::canonicalize(get("--file-root")?).map_err(|_| Error::InvalidArgument)?;
+        let root = std::fs::canonicalize(args.required("--file-root")?)
+            .map_err(|_| Error::InvalidArgument)?;
         if !root.is_dir() {
             return Err(Error::InvalidArgument);
         }
         Ok(Self {
-            server,
+            server: args.required("--server")?.to_owned(),
             transport,
-            device: wire_terminal::parse_device_uuid(get("--device-uuid")?)?,
-            ca: values.get("--ca-cert").map(PathBuf::from),
-            certificate: values.get("--client-cert").map(PathBuf::from),
-            key: get("--client-key")?.into(),
+            device: wire_terminal::parse_device_uuid(args.required("--device-uuid")?)?,
+            ca: args.get("--ca-cert").map(PathBuf::from),
+            certificate: args.get("--client-cert").map(PathBuf::from),
+            key: args.required("--client-key")?.into(),
             root,
-            once,
-            enable_http_proxy,
+            once: args.once,
+            enable_http_proxy: args.enable_http_proxy,
+            _profile_lock: None,
+        })
+    }
+
+    fn configured(args: &LaunchArguments<'_>) -> Result<Self, Error> {
+        let profile = profile::load(args.portable, args.get("--data-dir"), args.get("--config"))?;
+        Ok(Self {
+            server: profile.server,
+            transport: TransportKind::Wss,
+            device: wire_terminal::parse_device_uuid(&profile.device_uuid)?,
+            ca: args.get("--ca-cert").map(PathBuf::from),
+            certificate: None,
+            key: profile.key,
+            root: profile.root,
+            once: args.once,
+            enable_http_proxy: args.enable_http_proxy,
+            _profile_lock: Some(profile.lock),
         })
     }
 }
@@ -524,7 +598,9 @@ async fn connected(
 }
 
 pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
-    let settings = Settings::parse(arguments)?;
+    let settings = Settings::parse(arguments).inspect_err(|_| {
+        eprintln!("Invalid, unavailable or busy client profile. Use --help for the required approved identity and launch options.");
+    })?;
     let credentials = Arc::new(match settings.transport {
         TransportKind::Wss => {
             if settings.certificate.is_some() {

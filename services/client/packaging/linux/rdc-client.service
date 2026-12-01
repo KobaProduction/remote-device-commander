@@ -1,0 +1,22 @@
+[Unit]
+Description=Remote Device Commander client
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/rdc-client/device.env
+ConditionPathExists=/var/lib/rdc-client/device.key
+
+[Service]
+Type=simple
+User=rdc-client
+Group=rdc-client
+WorkingDirectory=/var/lib/rdc-client
+ExecStart=/usr/bin/rdc-client --data-dir /var/lib/rdc-client --config /etc/rdc-client/device.env
+UMask=0077
+NoNewPrivileges=true
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGINT
+TimeoutStopSec=20s
+
+[Install]
+WantedBy=multi-user.target

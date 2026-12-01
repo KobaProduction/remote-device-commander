@@ -3,6 +3,92 @@ use super::*;
 use rdc_client_application::{StartTerminal, terminal::TerminalSnapshot};
 use rdc_client_domain::{ConnectionUuid, OperationUuid, ServerEpochUuid};
 
+#[cfg(unix)]
+#[test]
+fn provisioned_profile_launches_without_repeating_identity_flags() -> Result<(), Error> {
+    use std::fs;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let id = wire_terminal::new_message_uuid().value;
+    let suffix = id.iter().fold(String::new(), |mut value, byte| {
+        use std::fmt::Write as _;
+        let _ = write!(value, "{byte:02x}");
+        value
+    });
+    let directory = std::env::temp_dir().join(format!("rdc-startup-{suffix}"));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .map_err(|_| Error::Io)?;
+    let fixture = Fixture(directory);
+    fs::write(
+        fixture.0.join("device.env"),
+        concat!(
+            "RDC_SERVER=wss://fixture.invalid/device/v1/connect\n",
+            "RDC_DEVICE_UUID=01010101-0101-4101-8101-010101010101\n"
+        ),
+    )
+    .map_err(|_| Error::Io)?;
+    let key = fixture.0.join("device.key");
+    fs::write(&key, b"parser-only fixture, no real key").map_err(|_| Error::Io)?;
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).map_err(|_| Error::Io)?;
+    fs::create_dir(fixture.0.join("files")).map_err(|_| Error::Io)?;
+    let args = [
+        "--data-dir".to_owned(),
+        fixture.0.to_string_lossy().into_owned(),
+        "--once".to_owned(),
+    ];
+    let settings = Settings::parse(&args)?;
+    assert_eq!(settings.server, "wss://fixture.invalid/device/v1/connect");
+    assert_eq!(settings.transport, TransportKind::Wss);
+    assert_eq!(settings.key, fs::canonicalize(&key).map_err(|_| Error::Io)?);
+    assert_eq!(
+        settings.root,
+        fs::canonicalize(fixture.0.join("files")).map_err(|_| Error::Io)?
+    );
+    assert!(settings.once);
+    assert!(!settings.enable_http_proxy);
+    assert!(matches!(
+        Settings::parse(&args),
+        Err(Error::ResourceExhausted)
+    ));
+    drop(settings);
+    drop(Settings::parse(&args)?);
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).map_err(|_| Error::Io)?;
+    assert!(matches!(
+        Settings::parse(&args),
+        Err(Error::Unauthenticated)
+    ));
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).map_err(|_| Error::Io)?;
+    let mut conflicting = args.to_vec();
+    conflicting.extend([
+        "--server".into(),
+        "wss://other.invalid/device/v1/connect".into(),
+    ]);
+    assert!(matches!(
+        Settings::parse(&conflicting),
+        Err(Error::InvalidArgument)
+    ));
+
+    let external = fixture.0.join("external.env");
+    fs::rename(fixture.0.join("device.env"), &external).map_err(|_| Error::Io)?;
+    let mut service = args.to_vec();
+    service.extend(["--config".into(), external.to_string_lossy().into_owned()]);
+    drop(Settings::parse(&service)?);
+    let linked = fixture.0.join("device.env");
+    std::os::unix::fs::symlink(&external, &linked).map_err(|_| Error::Io)?;
+    assert!(matches!(
+        Settings::parse(&args),
+        Err(Error::InvalidArgument)
+    ));
+    Ok(())
+}
+
 fn route() -> Result<RouteFence, Error> {
     Ok(RouteFence {
         device_uuid: DeviceUuid::new([1; 16])?,

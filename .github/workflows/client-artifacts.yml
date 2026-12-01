@@ -1,0 +1,210 @@
+name: Client release candidates
+
+# Explicit artifact builds; never deploy or publish a public release automatically.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_BUILD_JOBS: "2"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Provision isolated build and packaging tools
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools rpm cpio
+          cd services/client
+          rustup target add "$TARGET"
+      - name: Build once and validate the native executable
+        shell: bash
+        working-directory: services/client
+        run: |
+          cargo build --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
+          cargo test --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
+          "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" --self-check
+      - name: Package portable, DEB and RPM from identical bytes
+        shell: bash
+        run: |
+          version=$(cd services/client && cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="rdc-client"))')
+          version="$version+$(git rev-parse --short=12 HEAD)"
+          out="$GITHUB_WORKSPACE/dist/$TARGET"
+          bash scripts/package-client-linux.sh "$TARGET" "$version" "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" "$out" all
+          (cd "$out" && sha256sum -c "rdc-client-$TARGET.sha256")
+      - name: Verify native DEB install, repeat install and removal
+        shell: bash
+        run: |
+          out="$GITHUB_WORKSPACE/dist/$TARGET"
+          package="$out/rdc-client-$TARGET.deb"
+          test ! -e /usr/bin/rdc-client
+          test ! -e /var/lib/rdc-client
+          sudo dpkg -i "$package"
+          test "$(command -v rdc-client)" = /usr/bin/rdc-client
+          cmp -s "/usr/bin/rdc-client" "$out/rdc-client-$TARGET"
+          rdc-client --self-check
+          sudo test ! -e /etc/rdc-client/device.env
+          sudo test ! -e /var/lib/rdc-client/device.key
+          if systemctl is-active --quiet rdc-client.service || systemctl is-enabled --quiet rdc-client.service; then
+            echo "Installation must not enable or start remote execution" >&2
+            exit 1
+          fi
+          sudo -u rdc-client sh -c 'umask 077; printf installer-fixture > /var/lib/rdc-client/device.key'
+          sudo dpkg -i "$package"
+          test "$(sudo cat /var/lib/rdc-client/device.key)" = installer-fixture
+          sudo dpkg -r rdc-client
+          test ! -e /usr/bin/rdc-client
+          test "$(sudo cat /var/lib/rdc-client/device.key)" = installer-fixture
+      - name: Record actual build and acceptance evidence
+        shell: bash
+        run: |
+          cd "dist/$TARGET"
+          name="rdc-client-$TARGET"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "features=wss,http-proxy"
+            echo "native_self_check=passed"
+            echo "native_deb_install_repeat_remove=passed"
+            echo "rpm_payload_identity=passed"
+            echo "rpm_native_install=not_run"
+            rustc +1.95.0 -vV
+            dpkg-query -W musl-tools rpm cpio
+          } > "$name.build-info"
+          sha256sum "$name.build-info" >> "$name.sha256"
+          sha256sum -c "$name.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rdc-client-${{ matrix.target }}-${{ github.sha }}
+          path: dist/${{ matrix.target }}/
+          if-no-files-found: error
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_BUILD_JOBS: "2"
+      RUSTFLAGS: "-C target-feature=+crt-static"
+      # WiX 5.0.2 is a build-only MS-RL tool. Run its .NET tool on a
+      # supported installed runtime; no .NET dependency enters RDC Client.
+      DOTNET_ROLL_FORWARD: Major
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build once and validate the native executable
+        shell: pwsh
+        working-directory: services/client
+        run: |
+          rustup target add $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw "Rust target unavailable" }
+          cargo build --locked --release --target $env:TARGET -p rdc-client --no-default-features --features wss,http-proxy
+          if ($LASTEXITCODE -ne 0) { throw "Client build failed" }
+          cargo test --locked --release --target $env:TARGET -p rdc-client --no-default-features --features wss,http-proxy
+          if ($LASTEXITCODE -ne 0) { throw "Client tests failed" }
+          & "$env:CARGO_TARGET_DIR/$env:TARGET/release/rdc-client.exe" --self-check
+          if ($LASTEXITCODE -ne 0) { throw "Native self-check failed" }
+      - name: Build external MSI and verify its payload
+        shell: pwsh
+        run: |
+          $toolDir = Join-Path $env:RUNNER_TEMP "rdc-wix"
+          dotnet tool install --tool-path $toolDir wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw "WiX build tool unavailable" }
+          $metadata = cargo metadata --manifest-path services/client/Cargo.toml --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "Cargo metadata failed" }
+          $version = ($metadata.packages | Where-Object name -eq "rdc-client").version
+          $version += "+" + (git rev-parse --short=12 HEAD)
+          ./scripts/package-client-windows.ps1 -Target $env:TARGET -Version $version -Binary "$env:CARGO_TARGET_DIR/$env:TARGET/release/rdc-client.exe" -OutputDirectory "dist/$env:TARGET" -WixExe (Join-Path $toolDir "wix.exe")
+      - name: Verify native MSI install, PATH and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $out = (Resolve-Path "dist/$env:TARGET").Path
+          $name = "rdc-client-$env:TARGET"
+          $msi = Join-Path $out "$name.msi"
+          $portable = Join-Path $out "$name.exe"
+          $before = [Environment]::GetEnvironmentVariable("Path", "User")
+          $profile = Join-Path $env:LOCALAPPDATA "rdc-client"
+          if (Test-Path -LiteralPath $profile) { throw "Unexpected preexisting client state" }
+          New-Item -ItemType Directory -Path $profile | Out-Null
+          $marker = Join-Path $profile "installer-fixture"
+          Set-Content -LiteralPath $marker -Value "preserve-runtime-state"
+          $install = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "MSI installation failed: $($install.ExitCode)" }
+          try {
+              $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+              $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + $userPath
+              $installed = (Get-Command rdc-client.exe -CommandType Application).Source
+              if ((Get-FileHash $installed).Hash -ne (Get-FileHash $portable).Hash) {
+                  throw "Installed executable differs from portable"
+              }
+              & $installed --self-check
+              if ($LASTEXITCODE -ne 0) { throw "Installed client self-check failed" }
+          } finally {
+              $remove = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -Wait -PassThru
+              if ($remove.ExitCode -ne 0) { throw "MSI removal failed: $($remove.ExitCode)" }
+          }
+          if (Test-Path -LiteralPath $installed) { throw "Installed executable was not removed" }
+          $after = [Environment]::GetEnvironmentVariable("Path", "User")
+          $afterEntries = @($after -split ";" | Where-Object { $_ })
+          $normalized = @($afterEntries | ForEach-Object { $_.TrimEnd('\') })
+          if ($normalized -contains (Split-Path -Parent $installed).TrimEnd('\')) {
+              throw "Installer PATH entry was not removed"
+          }
+          foreach ($entry in @($before -split ";" | Where-Object { $_ })) {
+              if ($afterEntries -notcontains $entry) { throw "Unrelated PATH entry was removed" }
+          }
+          if ((Get-Content -LiteralPath $marker -Raw).Trim() -ne "preserve-runtime-state") {
+              throw "Uninstall removed runtime state"
+          }
+      - name: Record actual build and acceptance evidence
+        shell: pwsh
+        run: |
+          $name = "rdc-client-$env:TARGET"
+          Set-Location "dist/$env:TARGET"
+          $info = "$name.build-info"
+          @("commit=$env:GITHUB_SHA", "features=wss,http-proxy", "native_self_check=passed", "native_msi_install_path_remove=passed", "wix=5.0.2", (rustc +1.95.0 -vV), (dotnet --version)) |
+              Set-Content -LiteralPath $info -Encoding utf8NoBOM
+          $digest = (Get-FileHash -LiteralPath $info -Algorithm SHA256).Hash.ToLowerInvariant()
+          Add-Content -LiteralPath "$name.sha256" -Value "$digest  $info" -Encoding utf8NoBOM
+          foreach ($line in Get-Content -LiteralPath "$name.sha256") {
+              $parts = $line -split "  ", 2
+              if ((Get-FileHash -LiteralPath $parts[1] -Algorithm SHA256).Hash.ToLowerInvariant() -ne $parts[0]) {
+                  throw "Artifact checksum verification failed"
+              }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rdc-client-${{ matrix.target }}-${{ github.sha }}
+          path: dist/${{ matrix.target }}/
+          if-no-files-found: error

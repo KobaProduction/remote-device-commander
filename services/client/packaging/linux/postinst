@@ -1,0 +1,43 @@
+#!/bin/sh
+set -eu
+
+prepare_directory() {
+    directory=$1
+    owner=$2
+    group=$3
+    mode=$4
+    [ ! -L "$directory" ]
+    if [ ! -e "$directory" ]; then
+        install -d -m "$mode" -o "$owner" -g "$group" "$directory"
+    else
+        [ -d "$directory" ]
+        [ "$(stat -c '%U:%G' "$directory")" = "$owner:$group" ]
+        [ "$(stat -c '%a' "$directory")" = "${mode#0}" ]
+    fi
+}
+
+if [ "${1:-}" = configure ]; then
+    # shadow-utils (RPM) / passwd (DEB): the same external preparation.
+    nologin=/usr/sbin/nologin
+    [ -x "$nologin" ] || nologin=/sbin/nologin
+    [ -x "$nologin" ]
+    if ! getent passwd rdc-client >/dev/null; then
+        useradd --system --user-group --home-dir /var/lib/rdc-client \
+            --no-create-home --shell "$nologin" rdc-client
+    fi
+    # Never repurpose an unrelated or privileged existing account.
+    [ "$(id -u rdc-client)" -ne 0 ]
+    [ "$(id -gn rdc-client)" = rdc-client ]
+    [ "$(getent passwd rdc-client | cut -d: -f6)" = /var/lib/rdc-client ]
+    shell=$(getent passwd rdc-client | cut -d: -f7)
+    [ -n "$shell" ]
+    [ "$(readlink -f -- "$shell")" = "$(readlink -f -- "$nologin")" ]
+    prepare_directory /var/lib/rdc-client rdc-client rdc-client 0700
+    prepare_directory /var/lib/rdc-client/files rdc-client rdc-client 0700
+    prepare_directory /etc/rdc-client root rdc-client 0750
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+    fi
+fi
+# Installation is not enrollment or consent to remote execution.
+# Start/enable explicitly after the device has been approved.

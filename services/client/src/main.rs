@@ -12,7 +12,7 @@ async fn main() -> ExitCode {
     }
     if args.as_slice() == ["--help"] {
         println!(
-            "rdc-client --version | --self-check\nrdc-client --server wss://host/device/v1/connect --transport wss --device-uuid UUID --client-key PKCS8_PATH --file-root PATH [--ca-cert TEST_CA] [--once]\nWSS uses Coolify HTTPS and a registered P-256 device key. --client-cert is only for legacy gRPC; HTTP proxy is off by default."
+            "rdc-client [--portable | --data-dir PATH] [--config FILE] [--ca-cert TEST_CA] [--once] [--enable-http-proxy]\nrdc-client --server wss://host/device/v1/connect --transport wss --device-uuid UUID --client-key PKCS8_PATH --file-root PATH [--ca-cert TEST_CA] [--once]\nrdc-client --version | --self-check\nConfigured mode uses device.env, device.key and files/ in the selected profile directory. --portable selects rdc-data beside the executable. --config selects an externally provisioned device.env. Explicit identity flags cannot be mixed with profile selection. First-run browser pairing is not yet available; provision an approved device identity first. HTTP proxy is off unless explicitly enabled at launch."
         );
         return ExitCode::SUCCESS;
     }
