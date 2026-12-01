@@ -36,6 +36,7 @@ jobs:
       EXECUTION: ${{ matrix.execution }}
       PACKAGE_FORMAT: ${{ matrix.formats }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      RDC_PROTO_ROOT: ${{ github.workspace }}/shared/protocol/proto
       CARGO_BUILD_JOBS: "2"
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
@@ -145,6 +146,8 @@ jobs:
             --mount "type=bind,source=$fixture,target=/predecessor" \
             "$ALPINE_TEST_IMAGE" /bin/sh -eu -c '
               apk add --no-cache abuild build-base coreutils bash openssl
+              # abuild installs its dependencies through the cached package index.
+              apk update
               umask 077
               openssl genrsa -out /tmp/rdc-candidate.rsa 2048
               openssl rsa -in /tmp/rdc-candidate.rsa -pubout -out /tmp/rdc-candidate.rsa.pub
@@ -269,27 +272,23 @@ jobs:
           $marker = Join-Path $profile "installer-fixture"
           Set-Content -LiteralPath $marker -Value "preserve-runtime-state"
           $predecessor = Join-Path "$env:RUNNER_TEMP/rdc-msi-predecessor" "$name.msi"
-          function Get-RdcProduct {
-              @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
-                  Where-Object { $_.DisplayName -eq "Remote Device Commander" })
-          }
-          if (@(Get-RdcProduct).Count -ne 0) { throw "Unexpected preexisting MSI registration" }
+          $expectedInstall = Join-Path $env:LOCALAPPDATA "Remote Device Commander\rdc-client.exe"
+          if (Test-Path -LiteralPath $expectedInstall) { throw "Unexpected preexisting executable" }
           $activeMsi = $predecessor
           $install = Start-Process msiexec.exe -ArgumentList "/i `"$predecessor`" /qn /norestart" -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "Predecessor MSI installation failed: $($install.ExitCode)" }
           try {
-              $products = @(Get-RdcProduct)
-              if ($products.Count -ne 1 -or $products[0].DisplayVersion -ne "0.0.0") {
-                  throw "Predecessor MSI registration mismatch"
+              if ((Get-FileHash -LiteralPath $expectedInstall).Hash -ne (Get-FileHash $portable).Hash) {
+                  throw "Predecessor payload mismatch"
               }
               $upgrade = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru
               if ($upgrade.ExitCode -ne 0) { throw "MSI upgrade failed: $($upgrade.ExitCode)" }
               $activeMsi = $msi
-              $products = @(Get-RdcProduct)
-              $expectedVersion = ((Get-Content -LiteralPath (Join-Path $out "$name.manifest") |
-                  Where-Object { $_ -like "version=*" }) -replace '^version=', '') -replace '\+.*$', ''
-              if ($products.Count -ne 1 -or $products[0].DisplayVersion -ne $expectedVersion) {
-                  throw "MSI upgrade did not replace the predecessor"
+              # Windows Installer itself must report that the old product is
+              # absent. Registry display entries vary with installation context.
+              $oldProduct = Start-Process msiexec.exe -ArgumentList "/x `"$predecessor`" /qn /norestart" -Wait -PassThru
+              if ($oldProduct.ExitCode -ne 1605) {
+                  throw "MSI upgrade did not retire predecessor: $($oldProduct.ExitCode)"
               }
               if ((Get-Content -LiteralPath $marker -Raw).Trim() -ne "preserve-runtime-state") {
                   throw "MSI upgrade modified runtime state"
@@ -297,7 +296,8 @@ jobs:
               $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
               $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + $userPath
               $installed = (Get-Command rdc-client.exe -CommandType Application).Source
-              $expectedInstall = Join-Path $env:LOCALAPPDATA "Remote Device Commander\rdc-client.exe"
+              $entries = @($userPath -split ";" | Where-Object { $_ -and $_.TrimEnd('\') -eq (Split-Path -Parent $expectedInstall) })
+              if ($entries.Count -ne 1) { throw "MSI upgrade must preserve exactly one user PATH entry" }
               if ($installed -ne $expectedInstall) {
                   throw "Client must be installed in its per-user executable directory"
               }
@@ -310,7 +310,6 @@ jobs:
               $remove = Start-Process msiexec.exe -ArgumentList "/x `"$activeMsi`" /qn /norestart" -Wait -PassThru
               if ($remove.ExitCode -ne 0) { throw "MSI removal failed: $($remove.ExitCode)" }
           }
-          if (@(Get-RdcProduct).Count -ne 0) { throw "MSI product registration was not removed" }
           if (Test-Path -LiteralPath $installed) { throw "Installed executable was not removed" }
           $after = [Environment]::GetEnvironmentVariable("Path", "User")
           $afterEntries = @($after -split ";" | Where-Object { $_ })
@@ -344,4 +343,29 @@ jobs:
         with:
           name: rdc-client-${{ matrix.target }}-${{ github.sha }}
           path: dist/${{ matrix.target }}/
+          if-no-files-found: error
+
+  bundle:
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rdc-client-*-${{ github.sha }}
+          path: candidates
+          merge-multiple: false
+      - name: Validate full candidate set and stage static download catalog
+        shell: bash
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-stage-client-release.py
+          python3 scripts/stage-client-release.py candidates release "$GITHUB_SHA"
+          (cd release && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rdc-client-bundle-${{ github.sha }}
+          path: release/
           if-no-files-found: error

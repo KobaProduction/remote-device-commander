@@ -141,7 +141,12 @@ Rootfs tests do not establish booted systemd/OpenRC operation.
 
 These are **candidate gates**, not an assertion that the matrix has
 passed. Each job records actual target/build checks, package evidence
-and SHA-256 files. Physical Windows/Linux WSS, Windows native profile
+and SHA-256 files. The final bundle job requires all five target jobs
+to pass, verifies their exact commit, version, target set, acceptance
+metadata and every checksum, then creates a complete static download
+catalog and global SHA256SUMS. The result is one authenticated CI
+artifact, explicitly labelled candidate; a missing target, corrupted
+file or failed gate prevents bundling. Physical Windows/Linux WSS, Windows native profile
 ACL, optional Windows service integration, booted Linux services,
 specific embedded targets, release trust and the public download
 catalog are additional release boundaries. Candidate artifact upload is

@@ -4,3 +4,5 @@ image = "ghcr.io/cross-rs/armv7-unknown-linux-musleabihf@sha256:b4f481f30ceca347
 
 [build.env]
 passthrough = ["CARGO_BUILD_JOBS"]
+# Cargo discovers the wire crate, but not its sibling non-Cargo proto sources.
+volumes = ["RDC_PROTO_ROOT"]
