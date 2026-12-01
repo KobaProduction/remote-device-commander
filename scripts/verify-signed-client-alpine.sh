@@ -9,6 +9,9 @@ fi
 source_dir=$(realpath -- "$1")
 signed=$(realpath -- "$2")
 image=$3
+# Resolve the pinned index to distinct platform manifests. Pulling different
+# architectures under one digest reference collides in Docker’s local store.
+index=$(docker buildx imagetools inspect --raw "$image")
 public="$signed/rdc-alpine-apk-release.rsa.pub"
 fingerprint=$(openssl pkey -pubin -in "$public" -outform DER | sha256sum | cut -d ' ' -f1)
 commit=$(jq -er .commit "$source_dir/catalog.json")
@@ -24,13 +27,26 @@ for spec in \
     armv7-unknown-linux-musleabihf:linux/arm/v7; do
     target=${spec%%:*}
     platform=${spec#*:}
+    architecture=${platform#linux/}
+    variant=""
+    if [[ "$architecture" == */* ]]; then
+        variant=${architecture#*/}
+        architecture=${architecture%%/*}
+    fi
+    digest=$(jq -er --arg arch "$architecture" --arg variant "$variant" '
+        [.manifests[] | select(.platform.os == "linux" and
+            .platform.architecture == $arch and
+            ($variant == "" or .platform.variant == $variant)) | .digest]
+        | select(length == 1) | .[0] | select(test("^sha256:[0-9a-f]{64}$"))
+    ' <<< "$index")
+    platform_image="${image%@*}@$digest"
     name="rdc-client-$target"
     grep -Fx "apk_version=${version%%+*}-r0" "$signed/$target/$name.apk-info"
     docker run --rm --platform "$platform" \
         --mount "type=bind,source=$source_dir/$target,target=/candidate,readonly" \
         --mount "type=bind,source=$signed/$target,target=/signed,readonly" \
         --mount "type=bind,source=$public,target=/release-key.pub,readonly" \
-        "$image" /bin/sh -eu -c '
+        "$platform_image" /bin/sh -eu -c '
             package="/signed/$1.apk"
             if apk verify "$package"; then
                 echo "Package unexpectedly accepted without the release key" >&2
