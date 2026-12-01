@@ -27,6 +27,8 @@ jobs:
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
       CC_x86_64_unknown_linux_musl: musl-gcc
       CC_aarch64_unknown_linux_musl: musl-gcc
+      # Native-ISA RPM test rootfs; no container runtime required on devices.
+      RPM_TEST_IMAGE: registry.fedoraproject.org/fedora@sha256:07cb91e052b0e5ba34b0080aeb069d5cb9973b38d15f47d17a87b84d24a1db70
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,29 +55,29 @@ jobs:
           out="$GITHUB_WORKSPACE/dist/$TARGET"
           bash scripts/package-client-linux.sh "$TARGET" "$version" "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" "$out" all
           (cd "$out" && sha256sum -c "rdc-client-$TARGET.sha256")
-      - name: Verify native DEB install, repeat install and removal
+      - name: Build lower-version package fixtures
         shell: bash
         run: |
+          fixture="$RUNNER_TEMP/rdc-package-predecessor/$TARGET"
+          bash scripts/package-client-linux.sh "$TARGET" 0.0.0 "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" "$fixture" all
+      - name: Verify native DEB lifecycle
+        shell: bash
+        run: |
+          name="rdc-client-$TARGET"
           out="$GITHUB_WORKSPACE/dist/$TARGET"
-          package="$out/rdc-client-$TARGET.deb"
-          test ! -e /usr/bin/rdc-client
-          test ! -e /var/lib/rdc-client
-          sudo dpkg -i "$package"
-          test "$(command -v rdc-client)" = /usr/bin/rdc-client
-          cmp -s "/usr/bin/rdc-client" "$out/rdc-client-$TARGET"
-          rdc-client --self-check
-          sudo test ! -e /etc/rdc-client/device.env
-          sudo test ! -e /var/lib/rdc-client/device.key
-          if systemctl is-active --quiet rdc-client.service || systemctl is-enabled --quiet rdc-client.service; then
-            echo "Installation must not enable or start remote execution" >&2
-            exit 1
-          fi
-          sudo -u rdc-client sh -c 'umask 077; printf installer-fixture > /var/lib/rdc-client/device.key'
-          sudo dpkg -i "$package"
-          test "$(sudo cat /var/lib/rdc-client/device.key)" = installer-fixture
-          sudo dpkg -r rdc-client
-          test ! -e /usr/bin/rdc-client
-          test "$(sudo cat /var/lib/rdc-client/device.key)" = installer-fixture
+          fixture="$RUNNER_TEMP/rdc-package-predecessor/$TARGET"
+          sudo bash scripts/test-client-linux-package.sh deb "$fixture/$name.deb" "$out/$name.deb" "$out/$name"
+      - name: Verify native Fedora RPM lifecycle in isolated rootfs
+        shell: bash
+        run: |
+          name="rdc-client-$TARGET"
+          out="$GITHUB_WORKSPACE/dist/$TARGET"
+          fixture="$RUNNER_TEMP/rdc-package-predecessor/$TARGET"
+          docker run --rm \
+            --mount "type=bind,source=$out,target=/candidate,readonly" \
+            --mount "type=bind,source=$fixture,target=/predecessor,readonly" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/test-client-linux-package.sh,target=/package-test.sh,readonly" \
+            "$RPM_TEST_IMAGE" /bin/bash /package-test.sh rpm "/predecessor/$name.rpm" "/candidate/$name.rpm" "/candidate/$name"
       - name: Record actual build and acceptance evidence
         shell: bash
         run: |
@@ -85,9 +87,12 @@ jobs:
             echo "commit=$GITHUB_SHA"
             echo "features=wss,http-proxy"
             echo "native_self_check=passed"
-            echo "native_deb_install_repeat_remove=passed"
+            echo "native_deb_install_upgrade_repeat_remove=passed"
             echo "rpm_payload_identity=passed"
-            echo "rpm_native_install=not_run"
+            echo "rpm_native_install_upgrade_repeat_remove=fedora44_container_passed"
+            echo "rpm_test_image=$RPM_TEST_IMAGE"
+            echo "rpm_systemd_runtime=not_run"
+            echo "package_upgrade_fixture=same_executable_lower_version"
             rustc +1.95.0 -vV
             dpkg-query -W musl-tools rpm cpio
           } > "$name.build-info"

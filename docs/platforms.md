@@ -106,12 +106,19 @@ The manually dispatched `.github/workflows/client-artifacts.yml` builds
 native candidates for Linux x86-64/AArch64 musl and Windows x86-64/ARM64
 MSVC. It builds each executable once with WSS and optional-at-runtime
 HTTP proxy support, checks native execution, packages identical bytes,
-and records actual target/build checks and SHA-256 files. Linux jobs
-exercise DEB install/repeat/remove and RPM payload extraction; Windows jobs
-exercise MSI payload extraction, installation, PATH and uninstall. These
-are **candidate gates**, not an assertion that the matrix has passed.
-RPM native install/upgrade acceptance on a matching distribution, real
-Windows runtime/ACL and service acceptance, ARMv7 builds, Alpine APK,
+and records actual target/build checks and SHA-256 files. Linux jobs share
+a native package lifecycle fixture: install a synthetic lower package
+version, upgrade to the candidate, repeat installation, and remove while
+preserving the service account, protected key, configuration and local
+files. The predecessor contains the identical executable, so this tests
+package lifecycle rather than compatibility with an older client runtime.
+DEB runs on the Ubuntu runner; RPM runs in a digest-pinned Fedora 44
+rootfs on the matching native ISA. The Fedora check exercises actual RPM
+installation but not a booted systemd host. Windows jobs exercise MSI
+payload extraction, installation, PATH and uninstall. These are
+**candidate gates**, not an assertion that the matrix has passed.
+RPM service lifecycle on a booted distribution, real Windows runtime/ACL,
+Windows service and version-upgrade acceptance, ARMv7 builds, Alpine APK,
 specific embedded targets, artifact signing and the public download
 catalog are additional release boundaries. Candidate artifact upload is
 not public release publication or production server deployment.

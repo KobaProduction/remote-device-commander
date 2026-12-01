@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Run only in a fresh disposable native CI environment, not on a configured device.
+set -euo pipefail
+
+if [[ $# != 4 ]]; then
+    echo "usage: $0 deb|rpm PREDECESSOR CANDIDATE PORTABLE" >&2
+    exit 2
+fi
+format=$1
+predecessor=$(realpath -- "$2")
+candidate=$(realpath -- "$3")
+portable=$(realpath -- "$4")
+[[ $EUID == 0 ]]
+for path in /usr/bin/rdc-client /var/lib/rdc-client /etc/rdc-client \
+    /usr/lib/systemd/system/rdc-client.service; do
+    if [[ -e "$path" || -L "$path" ]]; then
+        echo "refusing to alter existing client state: $path" >&2
+        exit 1
+    fi
+done
+if getent passwd rdc-client >/dev/null || getent group rdc-client >/dev/null; then
+    echo "refusing to alter an existing client account" >&2
+    exit 1
+fi
+
+package_version() {
+    case "$format" in
+        deb) dpkg-deb -f "$1" Version ;;
+        rpm) rpm -qp --queryformat '%{VERSION}-%{RELEASE}' "$1" ;;
+    esac
+}
+
+installed_version() {
+    case "$format" in
+        deb) dpkg-query -W -f='${Version}' rdc-client ;;
+        rpm) rpm -q --queryformat '%{VERSION}-%{RELEASE}' rdc-client ;;
+    esac
+}
+
+install_first() {
+    case "$format" in
+        deb) dpkg -i "$predecessor" ;;
+        rpm) dnf -y install "$predecessor" ;;
+    esac
+}
+
+install_candidate() {
+    case "$format" in
+        deb) dpkg -i "$candidate" ;;
+        rpm) rpm -U --replacepkgs "$candidate" ;;
+    esac
+}
+
+remove_package() {
+    case "$format" in
+        deb) dpkg -r rdc-client ;;
+        rpm) rpm -e rdc-client ;;
+    esac
+}
+
+check_installed() {
+    [[ "$(command -v rdc-client)" == /usr/bin/rdc-client ]]
+    cmp -s /usr/bin/rdc-client "$portable"
+    rdc-client --self-check
+    [[ "$(id -u rdc-client)" != 0 ]]
+    [[ "$(stat -c '%U:%G:%a' /var/lib/rdc-client)" == rdc-client:rdc-client:700 ]]
+    [[ "$(stat -c '%U:%G:%a' /var/lib/rdc-client/files)" == rdc-client:rdc-client:700 ]]
+    [[ "$(stat -c '%U:%G:%a' /etc/rdc-client)" == root:rdc-client:750 ]]
+    [[ -f /usr/lib/systemd/system/rdc-client.service ]]
+    if systemctl is-enabled --quiet rdc-client.service; then
+        echo "installation enabled remote execution" >&2
+        exit 1
+    fi
+    if [[ -d /run/systemd/system ]] && systemctl is-active --quiet rdc-client.service; then
+        echo "installation started remote execution" >&2
+        exit 1
+    fi
+}
+
+check_fixture() {
+    [[ "$(cat /var/lib/rdc-client/device.key)" == installer-fixture ]]
+    [[ "$(stat -c '%U:%G:%a' /var/lib/rdc-client/device.key)" == rdc-client:rdc-client:600 ]]
+    [[ "$(cat /etc/rdc-client/device.env)" == installer-config-fixture ]]
+    [[ "$(stat -c '%U:%G:%a' /etc/rdc-client/device.env)" == root:rdc-client:640 ]]
+    [[ "$(cat /var/lib/rdc-client/files/installer-fixture)" == installer-file-fixture ]]
+    [[ "$(id -u rdc-client)" == "$original_uid" ]]
+}
+
+case "$format" in
+    deb|rpm) ;;
+    *) echo "unsupported test format: $format" >&2; exit 2 ;;
+esac
+if installed_version >/dev/null 2>&1; then
+    echo "refusing to alter an existing package registration" >&2
+    exit 1
+fi
+old_version=$(package_version "$predecessor")
+new_version=$(package_version "$candidate")
+[[ "$old_version" != "$new_version" ]]
+if [[ "$format" == deb ]]; then
+    dpkg --compare-versions "$old_version" lt "$new_version"
+fi
+install_first
+[[ "$(installed_version)" == "$old_version" ]]
+check_installed
+[[ ! -e /etc/rdc-client/device.env && ! -e /var/lib/rdc-client/device.key ]]
+original_uid=$(id -u rdc-client)
+
+# Deliberately invalid fixture data; never enroll or connect to a real device.
+install -m600 -o rdc-client -g rdc-client /dev/null /var/lib/rdc-client/device.key
+printf installer-fixture > /var/lib/rdc-client/device.key
+install -m640 -o root -g rdc-client /dev/null /etc/rdc-client/device.env
+printf installer-config-fixture > /etc/rdc-client/device.env
+install -m600 -o rdc-client -g rdc-client /dev/null /var/lib/rdc-client/files/installer-fixture
+printf installer-file-fixture > /var/lib/rdc-client/files/installer-fixture
+
+# The predecessor has a synthetic lower package version but the same executable.
+# This checks package lifecycle/state preservation, not compatibility with old code.
+install_candidate
+[[ "$(installed_version)" == "$new_version" ]]
+check_installed
+check_fixture
+install_candidate
+[[ "$(installed_version)" == "$new_version" ]]
+check_installed
+check_fixture
+remove_package
+[[ ! -e /usr/bin/rdc-client && ! -e /usr/lib/systemd/system/rdc-client.service ]]
+check_fixture
+echo "$format install, version upgrade, repeat install and removal passed"
