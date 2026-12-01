@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Independent package admission and installation check; no private key input.
+set -euo pipefail
+
+if [[ $# != 3 ]]; then
+    echo "usage: $0 VALIDATED_CANDIDATES SIGNED ALPINE_IMAGE" >&2
+    exit 2
+fi
+source_dir=$(realpath -- "$1")
+signed=$(realpath -- "$2")
+image=$3
+public="$signed/rdc-alpine-apk-release.rsa.pub"
+fingerprint=$(openssl pkey -pubin -in "$public" -outform DER | sha256sum | cut -d ' ' -f1)
+commit=$(jq -er .commit "$source_dir/catalog.json")
+version=$(jq -er .version "$source_dir/catalog.json")
+grep -Fx "public_key_sha256=$fingerprint" "$signed/signing-info"
+grep -Fx "commit=$commit" "$signed/signing-info"
+grep -Fx "version=$version" "$signed/signing-info"
+files=(rdc-alpine-apk-release.rsa.pub signing-info)
+
+for spec in \
+    x86_64-unknown-linux-musl:linux/amd64 \
+    aarch64-unknown-linux-musl:linux/arm64 \
+    armv7-unknown-linux-musleabihf:linux/arm/v7; do
+    target=${spec%%:*}
+    platform=${spec#*:}
+    name="rdc-client-$target"
+    grep -Fx "apk_version=${version%%+*}-r0" "$signed/$target/$name.apk-info"
+    docker run --rm --platform "$platform" \
+        --mount "type=bind,source=$source_dir/$target,target=/candidate,readonly" \
+        --mount "type=bind,source=$signed/$target,target=/signed,readonly" \
+        --mount "type=bind,source=$public,target=/release-key.pub,readonly" \
+        "$image" /bin/sh -eu -c '
+            package="/signed/$1.apk"
+            if apk verify "$package"; then
+                echo "Package unexpectedly accepted without the release key" >&2
+                exit 1
+            fi
+            install -m644 /release-key.pub /etc/apk/keys/rdc-alpine-apk-release.rsa.pub
+            apk verify "$package"
+            apk add --no-cache "$package"
+            test "$(command -v rdc-client)" = /usr/bin/rdc-client
+            cmp -s /usr/bin/rdc-client "/candidate/$1"
+            rdc-client --self-check
+            test "$(id -u rdc-client)" != 0
+            test "$(stat -c "%U:%G:%a" /var/lib/rdc-client)" = rdc-client:rdc-client:700
+            test "$(stat -c "%U:%G:%a" /etc/rdc-client)" = root:rdc-client:750
+            test ! -e /var/lib/rdc-client/device.key
+            test ! -e /etc/rdc-client/device.env
+            test ! -e /run/openrc/started/rdc-client
+            for entry in /etc/runlevels/*/rdc-client; do
+                test ! -e "$entry" && test ! -L "$entry" || exit 1
+            done
+            install -m600 -o rdc-client -g rdc-client /dev/null /var/lib/rdc-client/device.key
+            printf synthetic-signing-fixture > /var/lib/rdc-client/device.key
+            apk del rdc-client
+            test ! -e /usr/bin/rdc-client
+            test "$(cat /var/lib/rdc-client/device.key)" = synthetic-signing-fixture
+        ' sh "$name"
+    printf 'Verified signature, install, exact payload, self-check and removal: %s\n' "$target"
+    files+=("$target/$name.apk" "$target/$name.apk-info")
+done
+
+printf 'signature_verification=passed\nunknown_key_rejection=passed\ninstalled_payload_identity=passed\ninstall_self_check_remove=passed\nx86_64_execution=native\narm64_execution=emulated\narmv7_execution=emulated\n' > "$signed/verification-info"
+files+=(verification-info)
+(
+    cd "$signed"
+    sha256sum "${files[@]}" > SHA256SUMS
+    sha256sum -c SHA256SUMS
+    # Fail on any extra file, including accidentally staged private material.
+    [[ "$(find . -type f | wc -l)" -eq "$((${#files[@]} + 1))" ]]
+    [[ -z "$(find . -type l -print -quit)" ]]
+)

@@ -2,10 +2,15 @@
 # Run with abuild/build-base in an isolated Alpine rootfs of the target ISA.
 # The caller supplies its signing key; never generate or export a release key here.
 set -eu
-if [ "$#" != 5 ]; then
-    echo "usage: $0 TARGET VERSION BINARY OUT SIGNING_KEY" >&2
+if [ "$#" != 5 ] && [ "$#" != 6 ]; then
+    echo "usage: $0 TARGET VERSION BINARY OUT SIGNING_KEY [--offline]" >&2
     exit 2
 fi
+case "${6:-}" in
+    "") install_dependencies=yes ;;
+    --offline) install_dependencies=no ;;
+    *) echo "unsupported packaging option" >&2; exit 2 ;;
+esac
 target=$1
 version=$2
 binary=$(realpath "$3")
@@ -50,7 +55,12 @@ export PACKAGER="Remote Device Commander"
 (
     cd "$recipe"
     abuild -F -P "$stage/packages" -s "$stage/distfiles" checksum
-    abuild -F -P "$stage/packages" -s "$stage/distfiles" -r
+    if [ "$install_dependencies" = yes ]; then
+        abuild -F -P "$stage/packages" -s "$stage/distfiles" -r
+    else
+        # All dependencies must already be present in the offline signing image.
+        abuild -F -P "$stage/packages" -s "$stage/distfiles"
+    fi
 )
 package=$(find "$stage/packages" -type f -name "rdc-client-$pkgver-r0.apk")
 [ -f "$package" ]

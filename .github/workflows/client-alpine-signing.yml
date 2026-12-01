@@ -1,0 +1,99 @@
+name: Sign Alpine client packages
+
+# Deliberate promotion of an already accepted candidate. No public publication.
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run_id:
+        description: Successful Client release candidates workflow run ID
+        required: true
+        type: string
+      expected_public_key_sha256:
+        description: SHA256 of DER public key (empty only for initial key verification)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    env:
+      ALPINE_TEST_IMAGE: alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Admit exact successful candidate run
+        id: candidate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.candidate_run_id }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          sha=$(jq -er --arg repo "$GITHUB_REPOSITORY" '
+            select(.head_repository.full_name == $repo and
+              .path == ".github/workflows/client-artifacts.yml" and
+              .head_branch == "main" and .event == "workflow_dispatch" and
+              .status == "completed" and .conclusion == "success")
+            | .head_sha | select(test("^[0-9a-f]{40}$"))
+          ' <<< "$run")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          pattern: rdc-client-*-linux-*-${{ steps.candidate.outputs.sha }}
+          path: candidates
+          merge-multiple: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          pattern: rdc-client-*-windows-*-${{ steps.candidate.outputs.sha }}
+          path: candidates
+          merge-multiple: false
+      - name: Revalidate candidate set and prepare isolated builders
+        shell: bash
+        env:
+          CANDIDATE_SHA: ${{ steps.candidate.outputs.sha }}
+        run: |
+          python3 scripts/stage-client-release.py candidates validated "$CANDIDATE_SHA"
+          (cd validated && sha256sum -c SHA256SUMS)
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static binfmt-support
+          for emulator in qemu-arm qemu-aarch64; do
+            sudo update-binfmts --enable "$emulator"
+            grep -q '^enabled$' "/proc/sys/fs/binfmt_misc/$emulator"
+            grep -Eq '^flags:.*F' "/proc/sys/fs/binfmt_misc/$emulator"
+          done
+          for spec in amd64:linux/amd64 arm64:linux/arm64 armv7:linux/arm/v7; do
+            docker build --platform "${spec#*:}" --build-arg "BASE=$ALPINE_TEST_IMAGE" -t "rdc-apk-signing:${spec%%:*}" - <<'DOCKERFILE'
+          ARG BASE
+          FROM ${BASE}
+          RUN apk add --no-cache abuild build-base coreutils bash openssl shadow musl-utils openrc cmd:nologin && apk update
+          DOCKERFILE
+          done
+      - name: Sign all Alpine packages with the protected release key
+        shell: bash
+        env:
+          RDC_ALPINE_APK_SIGNING_KEY: ${{ secrets.RDC_ALPINE_APK_SIGNING_KEY }}
+          EXPECTED_PUBLIC_KEY_SHA256: ${{ inputs.expected_public_key_sha256 }}
+        run: |
+          bash scripts/sign-client-alpine.sh validated signed
+      - name: Verify signed packages without the private key
+        shell: bash
+        run: |
+          bash scripts/verify-signed-client-alpine.sh validated signed "$ALPINE_TEST_IMAGE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rdc-alpine-signed-${{ steps.candidate.outputs.sha }}
+          path: signed/
+          if-no-files-found: error

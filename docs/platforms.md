@@ -146,7 +146,38 @@ to pass, verifies their exact commit, version, target set, acceptance
 metadata and every checksum, then creates a complete static download
 catalog and global SHA256SUMS. The result is one authenticated CI
 artifact, explicitly labelled candidate; a missing target, corrupted
-file or failed gate prevents bundling. Physical Windows/Linux WSS, Windows native profile
+file or failed gate prevents bundling.
+
+### Protected Alpine package signing
+
+The separate manually dispatched `client-alpine-signing.yml` workflow
+promotes an exact successful `client-artifacts.yml` run from `main`.
+It downloads the five per-target candidates, repeats the staging and
+checksum gates in the `release` GitHub Environment, and prepares isolated
+Alpine builders before using the private key. Only the signing step receives the owner-
+provisioned `RDC_ALPINE_APK_SIGNING_KEY` secret. The existing packager's
+`--offline` mode requires preinstalled dependencies and is run in a
+container without networking. The key stays in an owner-only temporary
+runner directory, mounted read-only and removed after signing; it is
+not a build argument, runtime variable or release artifact.
+
+The protected step validates RSA-4096, derives the common public key
+`rdc-alpine-apk-release.rsa.pub`, and signs APKs around the already
+accepted portable executable bytes. Supply `expected_public_key_sha256`
+(the SHA-256 of DER SubjectPublicKeyInfo) to reject a different key.
+An empty fingerprint is allowed only as a bootstrap candidate; its
+metadata explicitly records that independent owner matching is not yet
+confirmed. Before public distribution, confirm and pin that trust root.
+A clean Alpine rootfs rejects the package without the public key, then
+verifies its signature, installation, payload identity, self-check and
+state-preserving removal with the public key only. ARM64 and ARMv7
+signing/installation checks in this job are emulated. The resulting
+signed Alpine candidate archive includes only three APKs, the public
+key, checksums and signing/verification evidence. This does not sign
+Android APKs, Windows binaries/MSIs, RPM/DEB files or the global
+release manifest, and does not publish to the production site.
+
+Physical Windows/Linux WSS, Windows native profile
 ACL, optional Windows service integration, booted Linux services,
 specific embedded targets, release trust and the public download
 catalog are additional release boundaries. Candidate artifact upload is
