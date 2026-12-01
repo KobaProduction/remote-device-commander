@@ -1,18 +1,25 @@
 #!/bin/sh
 set -eu
 
+fail() {
+    printf 'rdc-client postinst: %s\n' "$*" >&2
+    exit 1
+}
+
 prepare_directory() {
     directory=$1
     owner=$2
     group=$3
     mode=$4
-    [ ! -L "$directory" ]
+    [ ! -L "$directory" ] || fail "refusing linked directory: $directory"
     if [ ! -e "$directory" ]; then
         install -d -m "$mode" -o "$owner" -g "$group" "$directory"
     else
-        [ -d "$directory" ]
-        [ "$(stat -c '%U:%G' "$directory")" = "$owner:$group" ]
-        [ "$(stat -c '%a' "$directory")" = "${mode#0}" ]
+        [ -d "$directory" ] || fail "expected directory: $directory"
+        [ "$(stat -c '%U:%G' "$directory")" = "$owner:$group" ] ||
+            fail "unexpected directory owner: $directory"
+        [ "$(stat -c '%a' "$directory")" = "${mode#0}" ] ||
+            fail "unexpected directory permissions: $directory"
     fi
 }
 
@@ -20,18 +27,20 @@ if [ "${1:-}" = configure ]; then
     # shadow-utils (RPM) / passwd (DEB): the same external preparation.
     nologin=/usr/sbin/nologin
     [ -x "$nologin" ] || nologin=/sbin/nologin
-    [ -x "$nologin" ]
+    [ -x "$nologin" ] || fail "required nologin executable is missing"
     if ! getent passwd rdc-client >/dev/null; then
         useradd --system --user-group --home-dir /var/lib/rdc-client \
             --no-create-home --shell "$nologin" rdc-client
     fi
     # Never repurpose an unrelated or privileged existing account.
-    [ "$(id -u rdc-client)" -ne 0 ]
-    [ "$(id -gn rdc-client)" = rdc-client ]
-    [ "$(getent passwd rdc-client | cut -d: -f6)" = /var/lib/rdc-client ]
+    [ "$(id -u rdc-client)" -ne 0 ] || fail "refusing privileged client account"
+    [ "$(id -gn rdc-client)" = rdc-client ] || fail "unexpected client primary group"
+    [ "$(getent passwd rdc-client | cut -d: -f6)" = /var/lib/rdc-client ] ||
+        fail "unexpected client home directory"
     shell=$(getent passwd rdc-client | cut -d: -f7)
-    [ -n "$shell" ]
-    [ "$(readlink -f -- "$shell")" = "$(readlink -f -- "$nologin")" ]
+    [ -n "$shell" ] || fail "missing client account shell"
+    [ "$(readlink -f -- "$shell")" = "$(readlink -f -- "$nologin")" ] ||
+        fail "unexpected client account shell"
     prepare_directory /var/lib/rdc-client rdc-client rdc-client 0700
     prepare_directory /var/lib/rdc-client/files rdc-client rdc-client 0700
     prepare_directory /etc/rdc-client root rdc-client 0750

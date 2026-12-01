@@ -1,6 +1,9 @@
-//! Runtime regression fixtures use only owned short echo processes.
+//! Runtime regression fixtures use only owned test processes.
 use super::*;
-use rdc_client_application::{StartTerminal, terminal::TerminalSnapshot};
+use rdc_client_application::{
+    StartTerminal,
+    terminal::{TerminalSnapshot, TerminalState},
+};
 use rdc_client_domain::{ConnectionUuid, OperationUuid, ServerEpochUuid};
 
 #[cfg(unix)]
@@ -123,8 +126,15 @@ fn capabilities() -> wire::Capabilities {
     }
 }
 fn terminal_request() -> StartTerminal {
+    // Keep the terminal alive until the test releases its owned device.
+    // An echo process can exit before the capacity assertion on fast hosts.
     StartTerminal {
-        command: "echo RDC_CAPACITY_OWNED_FIXTURE".into(),
+        command: if cfg!(windows) {
+            "set /p RDC_CAPACITY_INPUT="
+        } else {
+            "IFS= read -r rdc_capacity_input"
+        }
+        .into(),
         shell: if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.into(),
         working_directory: std::env::temp_dir().to_string_lossy().into_owned(),
     }
@@ -206,6 +216,7 @@ async fn retransmitted_launch_reconciles_even_at_current_capacity() -> Result<()
         .ok_or(Error::Internal)?
         .terminals(route)?;
     assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].state, TerminalState::Running);
     Ok(())
 }
 
@@ -236,6 +247,14 @@ async fn authenticated_reconnect_lowers_the_actual_terminal_port_limit() -> Resu
         }),
     };
     install(Arc::clone(&device), new, &welcome).await?;
+    let sessions = device
+        .lock()
+        .map_err(|_| Error::Internal)?
+        .as_mut()
+        .ok_or(Error::Internal)?
+        .terminals(new)?;
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].state, TerminalState::Running);
     assert_eq!(
         device
             .lock()

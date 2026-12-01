@@ -85,7 +85,7 @@ if grep -Eq '\((RPATH|RUNPATH)\)' <<<"$dynamic"; then
 fi
 
 deb_depends='passwd, libc-bin, systemd'
-rpm_depends='shadow-utils, coreutils, glibc-common, systemd'
+rpm_depends='shadow-utils, coreutils, glibc-common, systemd, util-linux'
 glibc=''
 case "$target" in
     *-musl|*-musleabihf)
