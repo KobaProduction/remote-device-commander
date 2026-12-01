@@ -1,0 +1,16 @@
+#!/sbin/openrc-run
+# Optional service; package installation never enables or starts it.
+description="Remote Device Commander client"
+command="/usr/bin/rdc-client"
+command_args="--data-dir /var/lib/rdc-client --config /etc/rdc-client/device.env"
+command_user="rdc-client:rdc-client"
+directory="/var/lib/rdc-client"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=0
+retry="SIGINT/20/SIGKILL/5"
+umask=0077
+required_files="/etc/rdc-client/device.env /var/lib/rdc-client/device.key"
+depend() {
+    need net
+}

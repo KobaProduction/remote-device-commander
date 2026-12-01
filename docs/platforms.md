@@ -102,24 +102,48 @@ pins the MS-RL-licensed WiX 5.0.2 tool as a build-only dependency. No WiX or
 MSI-compatible numeric version; commit-suffixed candidate builds are not
 same-version upgrade acceptance.
 
-The manually dispatched `.github/workflows/client-artifacts.yml` builds
-native candidates for Linux x86-64/AArch64 musl and Windows x86-64/ARM64
-MSVC. It builds each executable once with WSS and optional-at-runtime
-HTTP proxy support, checks native execution, packages identical bytes,
-and records actual target/build checks and SHA-256 files. Linux jobs share
-a native package lifecycle fixture: install a synthetic lower package
-version, upgrade to the candidate, repeat installation, and remove while
-preserving the service account, protected key, configuration and local
-files. The predecessor contains the identical executable, so this tests
-package lifecycle rather than compatibility with an older client runtime.
-DEB runs on the Ubuntu runner; RPM runs in a digest-pinned Fedora 44
-rootfs on the matching native ISA. The Fedora check exercises actual RPM
-installation but not a booted systemd host. Windows jobs exercise MSI
-payload extraction, installation, PATH and uninstall. These are
-**candidate gates**, not an assertion that the matrix has passed.
-RPM service lifecycle on a booted distribution, real Windows runtime/ACL,
-Windows service and version-upgrade acceptance, ARMv7 builds, Alpine APK,
-specific embedded targets, artifact signing and the public download
+`scripts/package-client-alpine.sh TARGET VERSION BINARY OUT SIGNING_KEY`
+builds a native APK v2 package using Alpine abuild on the matching ISA
+and reuses the ELF admission checks. It installs the same static musl
+executable as the portable/DEB/RPM variants, prepares the same protected
+state, and ships an optional, non-enabled OpenRC service. APK version
+fields are numeric like MSI; the build commit is separate metadata.
+The caller supplies the signing key and only its public key accompanies
+the package. CI uses an ephemeral candidate key, not a public release
+trust root.
+
+The manually dispatched `.github/workflows/client-artifacts.yml` defines
+the following candidate matrix. Each target is compiled once with WSS
+and optional-at-runtime HTTP proxy support:
+
+| Target | Portable | External packages | Execution check |
+| --- | --- | --- | --- |
+| Linux x86_64 musl | ELF | DEB, RPM, APK | Native |
+| Linux AArch64 musl | ELF | DEB, RPM, APK | Native |
+| Linux ARMv7 hard-float musl | ELF | DEB, APK | QEMU user-mode |
+| Windows x86_64 MSVC | EXE | MSI | Native |
+| Windows ARM64 MSVC | EXE | MSI | Native |
+
+ARMv7 uses a pinned cross compiler; the matching Debian 13 armhf and
+Alpine 3.22 armv7 rootfs images run under emulation. No ARMv7 RPM support
+is claimed for Fedora 44, which does not provide that architecture.
+The Linux jobs share a package lifecycle fixture: install a synthetic
+lower package version, upgrade to the candidate, repeat installation,
+and remove while preserving the service account, protected key,
+configuration and local files. APK also verifies signatures and
+reinstalls after removal. Windows checks MSI extraction, per-user
+installation, numeric version upgrade, PATH and uninstall. The
+predecessors contain identical executable bytes, so these checks test
+package lifecycle rather than compatibility with an older runtime.
+Native DEB checks use Ubuntu; native RPM checks use digest-pinned
+Fedora 44; Alpine APK checks use a separate clean Alpine 3.22 rootfs.
+Rootfs tests do not establish booted systemd/OpenRC operation.
+
+These are **candidate gates**, not an assertion that the matrix has
+passed. Each job records actual target/build checks, package evidence
+and SHA-256 files. Physical Windows/Linux WSS, Windows native profile
+ACL, optional Windows service integration, booted Linux services,
+specific embedded targets, release trust and the public download
 catalog are additional release boundaries. Candidate artifact upload is
 not public release publication or production server deployment.
 

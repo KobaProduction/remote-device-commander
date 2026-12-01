@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+# An inactive rootfs has no running OpenRC service to stop.
+if [ -d /run/openrc/started ] && [ -e /run/openrc/started/rdc-client ]; then
+    rc-service rdc-client stop
+fi
+# Remove only this package's service from any explicitly selected runlevel.
+for entry in /etc/runlevels/*/rdc-client; do
+    [ -L "$entry" ] || continue
+    level=${entry%/rdc-client}
+    rc-update del rdc-client "${level##*/}"
+done
+# Preserve the account, device configuration, private key and local files.

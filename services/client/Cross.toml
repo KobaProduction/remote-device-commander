@@ -1,0 +1,6 @@
+# Build-only ARMv7 hard-float musl compiler and QEMU runner.
+[target.armv7-unknown-linux-musleabihf]
+image = "ghcr.io/cross-rs/armv7-unknown-linux-musleabihf@sha256:b4f481f30ceca34730a5723f717396d762d94f6eddd7e1cf7c7862d1377ff98c"
+
+[build.env]
+passthrough = ["CARGO_BUILD_JOBS"]

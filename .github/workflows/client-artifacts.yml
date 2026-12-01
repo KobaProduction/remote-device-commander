@@ -15,20 +15,36 @@ jobs:
         include:
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-musl
+            platform: linux/amd64
+            execution: native
+            formats: all
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
+            platform: linux/arm64
+            execution: native
+            formats: all
+          - runner: ubuntu-24.04
+            target: armv7-unknown-linux-musleabihf
+            platform: linux/arm/v7
+            execution: emulated
+            formats: deb
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       TARGET: ${{ matrix.target }}
+      TEST_PLATFORM: ${{ matrix.platform }}
+      EXECUTION: ${{ matrix.execution }}
+      PACKAGE_FORMAT: ${{ matrix.formats }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_BUILD_JOBS: "2"
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
       CC_x86_64_unknown_linux_musl: musl-gcc
       CC_aarch64_unknown_linux_musl: musl-gcc
-      # Native-ISA RPM test rootfs; no container runtime required on devices.
+      # Isolated package acceptance only; no container runtime on client hosts.
       RPM_TEST_IMAGE: registry.fedoraproject.org/fedora@sha256:07cb91e052b0e5ba34b0080aeb069d5cb9973b38d15f47d17a87b84d24a1db70
+      ALPINE_TEST_IMAGE: alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+      DEBIAN_TEST_IMAGE: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,47 +53,122 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends musl-tools rpm cpio
+          if [[ "$EXECUTION" == native ]]; then
+            sudo apt-get install -y --no-install-recommends musl-tools rpm cpio
+          else
+            sudo apt-get install -y --no-install-recommends qemu-user-static binfmt-support
+            sudo update-binfmts --enable qemu-arm
+            grep -q '^enabled$' /proc/sys/fs/binfmt_misc/qemu-arm
+            grep -Eq '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-arm
+            cargo +1.95.0 install --locked cross --version 0.2.5
+          fi
           cd services/client
           rustup target add "$TARGET"
       - name: Build once and validate the native executable
+        if: matrix.execution == 'native'
         shell: bash
         working-directory: services/client
         run: |
           cargo build --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
           cargo test --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
           "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" --self-check
-      - name: Package portable, DEB and RPM from identical bytes
+      - name: Cross-build ARMv7 and exercise the emulated executable
+        if: matrix.execution == 'emulated'
+        shell: bash
+        working-directory: services/client
+        run: |
+          cross build --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
+          cross test --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
+          qemu-arm-static "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" --self-check
+      - name: Package portable and systemd installers from identical bytes
         shell: bash
         run: |
           version=$(cd services/client && cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="rdc-client"))')
           version="$version+$(git rev-parse --short=12 HEAD)"
           out="$GITHUB_WORKSPACE/dist/$TARGET"
-          bash scripts/package-client-linux.sh "$TARGET" "$version" "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" "$out" all
+          bash scripts/package-client-linux.sh "$TARGET" "$version" "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" "$out" "$PACKAGE_FORMAT"
           (cd "$out" && sha256sum -c "rdc-client-$TARGET.sha256")
       - name: Build lower-version package fixtures
         shell: bash
         run: |
           fixture="$RUNNER_TEMP/rdc-package-predecessor/$TARGET"
-          bash scripts/package-client-linux.sh "$TARGET" 0.0.0 "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" "$fixture" all
+          bash scripts/package-client-linux.sh "$TARGET" 0.0.0 "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" "$fixture" "$PACKAGE_FORMAT"
       - name: Verify native DEB lifecycle
+        if: matrix.execution == 'native'
         shell: bash
         run: |
           name="rdc-client-$TARGET"
           out="$GITHUB_WORKSPACE/dist/$TARGET"
           fixture="$RUNNER_TEMP/rdc-package-predecessor/$TARGET"
           sudo bash scripts/test-client-linux-package.sh deb "$fixture/$name.deb" "$out/$name.deb" "$out/$name"
-      - name: Verify native Fedora RPM lifecycle in isolated rootfs
+      - name: Verify emulated Debian armhf DEB lifecycle
+        if: matrix.execution == 'emulated'
         shell: bash
         run: |
           name="rdc-client-$TARGET"
           out="$GITHUB_WORKSPACE/dist/$TARGET"
           fixture="$RUNNER_TEMP/rdc-package-predecessor/$TARGET"
-          docker run --rm \
+          docker run --rm --platform "$TEST_PLATFORM" \
+            --mount "type=bind,source=$out,target=/candidate,readonly" \
+            --mount "type=bind,source=$fixture,target=/predecessor,readonly" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/test-client-linux-package.sh,target=/package-test.sh,readonly" \
+            "$DEBIAN_TEST_IMAGE" /bin/bash -eu -c '
+              test "$(dpkg --print-architecture)" = armhf
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              bash /package-test.sh deb "/predecessor/$1.deb" "/candidate/$1.deb" "/candidate/$1"
+            ' bash "$name"
+      - name: Verify native Fedora RPM lifecycle in isolated rootfs
+        if: matrix.execution == 'native'
+        shell: bash
+        run: |
+          name="rdc-client-$TARGET"
+          out="$GITHUB_WORKSPACE/dist/$TARGET"
+          fixture="$RUNNER_TEMP/rdc-package-predecessor/$TARGET"
+          docker run --rm --platform "$TEST_PLATFORM" \
             --mount "type=bind,source=$out,target=/candidate,readonly" \
             --mount "type=bind,source=$fixture,target=/predecessor,readonly" \
             --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/test-client-linux-package.sh,target=/package-test.sh,readonly" \
             "$RPM_TEST_IMAGE" /bin/bash /package-test.sh rpm "/predecessor/$name.rpm" "/candidate/$name.rpm" "/candidate/$name"
+      - name: Build Alpine APK from the same portable executable
+        shell: bash
+        run: |
+          name="rdc-client-$TARGET"
+          out="$GITHUB_WORKSPACE/dist/$TARGET"
+          fixture="$RUNNER_TEMP/rdc-package-predecessor/$TARGET"
+          version=$(sed -n 's/^version=//p' "$out/$name.manifest")
+          # The test key exists only inside this disposable builder. Its public
+          # key is shipped with CI candidates, never a production trust root.
+          docker run --rm --platform "$TEST_PLATFORM" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/repo,readonly" \
+            --mount "type=bind,source=$out,target=/candidate" \
+            --mount "type=bind,source=$fixture,target=/predecessor" \
+            "$ALPINE_TEST_IMAGE" /bin/sh -eu -c '
+              apk add --no-cache abuild build-base coreutils bash openssl
+              umask 077
+              openssl genrsa -out /tmp/rdc-candidate.rsa 2048
+              openssl rsa -in /tmp/rdc-candidate.rsa -pubout -out /tmp/rdc-candidate.rsa.pub
+              install -m644 /tmp/rdc-candidate.rsa.pub /etc/apk/keys/rdc-candidate.rsa.pub
+              umask 022
+              sh /repo/scripts/package-client-alpine.sh "$1" "$2" "/candidate/$3" /candidate /tmp/rdc-candidate.rsa
+              sh /repo/scripts/package-client-alpine.sh "$1" 0.0.0 "/candidate/$3" /predecessor /tmp/rdc-candidate.rsa
+            ' sh "$TARGET" "$version" "$name"
+      - name: Verify Alpine APK signatures and lifecycle in clean rootfs
+        shell: bash
+        run: |
+          name="rdc-client-$TARGET"
+          out="$GITHUB_WORKSPACE/dist/$TARGET"
+          fixture="$RUNNER_TEMP/rdc-package-predecessor/$TARGET"
+          docker run --rm --platform "$TEST_PLATFORM" \
+            --mount "type=bind,source=$out,target=/candidate,readonly" \
+            --mount "type=bind,source=$fixture,target=/predecessor,readonly" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/test-client-linux-package.sh,target=/package-test.sh,readonly" \
+            "$ALPINE_TEST_IMAGE" /bin/sh -eu -c '
+              apk add --no-cache bash
+              install -m644 /candidate/rdc-candidate.rsa.pub /etc/apk/keys/rdc-candidate.rsa.pub
+              apk verify "/candidate/$1.apk" "/predecessor/$1.apk"
+              bash /package-test.sh apk "/predecessor/$1.apk" "/candidate/$1.apk" "/candidate/$1"
+            ' sh "$name"
       - name: Record actual build and acceptance evidence
         shell: bash
         run: |
@@ -86,17 +177,29 @@ jobs:
           {
             echo "commit=$GITHUB_SHA"
             echo "features=wss,http-proxy"
-            echo "native_self_check=passed"
-            echo "native_deb_install_upgrade_repeat_remove=passed"
-            echo "rpm_payload_identity=passed"
-            echo "rpm_native_install_upgrade_repeat_remove=fedora44_container_passed"
-            echo "rpm_test_image=$RPM_TEST_IMAGE"
-            echo "rpm_systemd_runtime=not_run"
+            echo "execution=$EXECUTION"
+            echo "target_tests=passed"
+            echo "target_self_check=passed"
+            echo "deb_install_upgrade_repeat_remove=passed"
+            if [[ "$EXECUTION" == native ]]; then
+              echo "rpm_payload_identity=passed"
+              echo "rpm_install_upgrade_repeat_remove=fedora44_container_passed"
+              echo "rpm_test_image=$RPM_TEST_IMAGE"
+              dpkg-query -W musl-tools rpm cpio
+            else
+              echo "rpm=not_built_no_supported_fedora44_armv7"
+              echo "deb_test_image=$DEBIAN_TEST_IMAGE"
+              dpkg-query -W qemu-user-static binfmt-support
+              cross --version
+            fi
+            echo "apk_install_upgrade_repeat_remove=passed"
+            echo "apk_test_image=$ALPINE_TEST_IMAGE"
+            echo "apk_signing=ephemeral_ci_only"
+            echo "booted_service_runtime=not_run"
             echo "package_upgrade_fixture=same_executable_lower_version"
             rustc +1.95.0 -vV
-            dpkg-query -W musl-tools rpm cpio
           } > "$name.build-info"
-          sha256sum "$name.build-info" >> "$name.sha256"
+          sha256sum "$name.build-info" "$name.apk" "$name.apk-info" rdc-candidate.rsa.pub >> "$name.sha256"
           sha256sum -c "$name.sha256"
       - uses: actions/upload-artifact@v4
         with:
@@ -150,7 +253,8 @@ jobs:
           $version = ($metadata.packages | Where-Object name -eq "rdc-client").version
           $version += "+" + (git rev-parse --short=12 HEAD)
           ./scripts/package-client-windows.ps1 -Target $env:TARGET -Version $version -Binary "$env:CARGO_TARGET_DIR/$env:TARGET/release/rdc-client.exe" -OutputDirectory "dist/$env:TARGET" -WixExe (Join-Path $toolDir "wix.exe")
-      - name: Verify native MSI install, PATH and uninstall
+          ./scripts/package-client-windows.ps1 -Target $env:TARGET -Version "0.0.0" -Binary "$env:CARGO_TARGET_DIR/$env:TARGET/release/rdc-client.exe" -OutputDirectory "$env:RUNNER_TEMP/rdc-msi-predecessor" -WixExe (Join-Path $toolDir "wix.exe")
+      - name: Verify native MSI install, version upgrade, PATH and uninstall
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -164,9 +268,32 @@ jobs:
           New-Item -ItemType Directory -Path $profile | Out-Null
           $marker = Join-Path $profile "installer-fixture"
           Set-Content -LiteralPath $marker -Value "preserve-runtime-state"
-          $install = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru
-          if ($install.ExitCode -ne 0) { throw "MSI installation failed: $($install.ExitCode)" }
+          $predecessor = Join-Path "$env:RUNNER_TEMP/rdc-msi-predecessor" "$name.msi"
+          function Get-RdcProduct {
+              @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+                  Where-Object { $_.DisplayName -eq "Remote Device Commander" })
+          }
+          if (@(Get-RdcProduct).Count -ne 0) { throw "Unexpected preexisting MSI registration" }
+          $activeMsi = $predecessor
+          $install = Start-Process msiexec.exe -ArgumentList "/i `"$predecessor`" /qn /norestart" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Predecessor MSI installation failed: $($install.ExitCode)" }
           try {
+              $products = @(Get-RdcProduct)
+              if ($products.Count -ne 1 -or $products[0].DisplayVersion -ne "0.0.0") {
+                  throw "Predecessor MSI registration mismatch"
+              }
+              $upgrade = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru
+              if ($upgrade.ExitCode -ne 0) { throw "MSI upgrade failed: $($upgrade.ExitCode)" }
+              $activeMsi = $msi
+              $products = @(Get-RdcProduct)
+              $expectedVersion = ((Get-Content -LiteralPath (Join-Path $out "$name.manifest") |
+                  Where-Object { $_ -like "version=*" }) -replace '^version=', '') -replace '\+.*$', ''
+              if ($products.Count -ne 1 -or $products[0].DisplayVersion -ne $expectedVersion) {
+                  throw "MSI upgrade did not replace the predecessor"
+              }
+              if ((Get-Content -LiteralPath $marker -Raw).Trim() -ne "preserve-runtime-state") {
+                  throw "MSI upgrade modified runtime state"
+              }
               $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
               $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + $userPath
               $installed = (Get-Command rdc-client.exe -CommandType Application).Source
@@ -180,9 +307,10 @@ jobs:
               & $installed --self-check
               if ($LASTEXITCODE -ne 0) { throw "Installed client self-check failed" }
           } finally {
-              $remove = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -Wait -PassThru
+              $remove = Start-Process msiexec.exe -ArgumentList "/x `"$activeMsi`" /qn /norestart" -Wait -PassThru
               if ($remove.ExitCode -ne 0) { throw "MSI removal failed: $($remove.ExitCode)" }
           }
+          if (@(Get-RdcProduct).Count -ne 0) { throw "MSI product registration was not removed" }
           if (Test-Path -LiteralPath $installed) { throw "Installed executable was not removed" }
           $after = [Environment]::GetEnvironmentVariable("Path", "User")
           $afterEntries = @($after -split ";" | Where-Object { $_ })
@@ -202,7 +330,7 @@ jobs:
           $name = "rdc-client-$env:TARGET"
           Set-Location "dist/$env:TARGET"
           $info = "$name.build-info"
-          @("commit=$env:GITHUB_SHA", "features=wss,http-proxy", "native_self_check=passed", "native_msi_install_path_remove=passed", "wix=5.0.2", (rustc +1.95.0 -vV), (dotnet --version)) |
+          @("commit=$env:GITHUB_SHA", "features=wss,http-proxy", "native_self_check=passed", "native_msi_install_upgrade_path_remove=passed", "package_upgrade_fixture=same_executable_lower_version", "wix=5.0.2", (rustc +1.95.0 -vV), (dotnet --version)) |
               Set-Content -LiteralPath $info -Encoding utf8NoBOM
           $digest = (Get-FileHash -LiteralPath $info -Algorithm SHA256).Hash.ToLowerInvariant()
           Add-Content -LiteralPath "$name.sha256" -Value "$digest  $info" -Encoding utf8NoBOM
