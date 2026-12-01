@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
 # Run only in a fresh disposable native or explicitly emulated CI environment.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "package lifecycle assertion failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 if [[ $# != 4 ]]; then
     echo "usage: $0 deb|rpm|apk PREDECESSOR CANDIDATE PORTABLE" >&2
     exit 2
 fi
 format=$1
-predecessor=$(realpath -- "$2")
-candidate=$(realpath -- "$3")
-portable=$(realpath -- "$4")
+# Alpine BusyBox realpath does not recognize the GNU end-of-options marker.
+# CI supplies absolute paths; reject option-like or relative inputs explicitly.
+for input in "$2" "$3" "$4"; do
+    [[ "$input" == /* ]]
+done
+predecessor=$(realpath "$2")
+candidate=$(realpath "$3")
+portable=$(realpath "$4")
 [[ $EUID == 0 ]]
 case "$format" in
     deb|rpm) service=/usr/lib/systemd/system/rdc-client.service ;;
@@ -41,7 +47,7 @@ installed_version() {
         rpm) rpm -q --queryformat '%{VERSION}-%{RELEASE}' rdc-client ;;
         apk)
             apk info -e rdc-client >/dev/null || return 1
-            apk info -v rdc-client | sed -n 's/^rdc-client-//p'
+            apk info -v | sed -n 's/^rdc-client-\([0-9][^[:space:]]*\)$/\1/p'
             ;;
     esac
 }
