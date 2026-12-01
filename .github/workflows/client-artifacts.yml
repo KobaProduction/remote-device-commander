@@ -165,6 +165,10 @@ jobs:
               $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
               $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + $userPath
               $installed = (Get-Command rdc-client.exe -CommandType Application).Source
+              $expectedInstall = Join-Path $env:LOCALAPPDATA "Remote Device Commander\rdc-client.exe"
+              if ($installed -ne $expectedInstall) {
+                  throw "Client must be installed in its per-user executable directory"
+              }
               if ((Get-FileHash $installed).Hash -ne (Get-FileHash $portable).Hash) {
                   throw "Installed executable differs from portable"
               }

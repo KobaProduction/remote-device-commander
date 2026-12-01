@@ -9,7 +9,7 @@
     <MediaTemplate EmbedCab="yes" />
     <!-- Install only the executable. Account-protected runtime state is
          separate; neither uninstall nor an upgrade deletes device identity. -->
-    <StandardDirectory Id="PerUserProgramFilesFolder">
+    <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLDIR" Name="Remote Device Commander">
         <Component Id="ClientExecutable" Guid="$(var.RdcComponentGuid)">
           <File Id="RdcClient" Name="rdc-client.exe" Source="$(var.RdcBinary)" />

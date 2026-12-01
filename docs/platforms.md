@@ -92,9 +92,11 @@ byte-for-byte.
 
 `scripts/package-client-windows.ps1` validates PE architecture and packages
 the existing executable into a portable EXE and a separate per-user MSI.
-The candidate MSI owns executable placement and user PATH registration,
-not enrollment or system-service installation. Its removal preserves
-runtime state. The recipe uses externally supplied WiX; the candidate build
+The candidate MSI installs the executable under
+`%LOCALAPPDATA%/Remote Device Commander/` and registers that directory on
+the user PATH, not enrollment or system-service installation. Its removal
+preserves the separate runtime state in `%LOCALAPPDATA%/rdc-client`.
+The recipe uses externally supplied WiX; the candidate build
 pins the MS-RL-licensed WiX 5.0.2 tool as a build-only dependency. No WiX or
 .NET runtime dependency enters the client. A release must have an immutable
 MSI-compatible numeric version; commit-suffixed candidate builds are not
