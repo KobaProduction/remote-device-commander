@@ -37,6 +37,7 @@ struct DeviceRoute {
     outgoing: tokio::sync::mpsc::Sender<v1::Envelope>,
     pending: std::collections::HashMap<uuid::Uuid, tokio::sync::oneshot::Sender<v1::CommandResult>>,
     input_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    launch_sequence: u64,
 }
 
 /// Routes commands only to the currently authenticated device connection.
@@ -121,7 +122,7 @@ impl DeviceCommandGateway {
     pub async fn issue(
         &self,
         lease: ConnectionLease,
-        action: v1::command::Action,
+        mut action: v1::command::Action,
     ) -> Result<v1::CommandResult, GatewayIssueError> {
         const MAX_PENDING_PER_DEVICE: usize = 64;
         const REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -147,6 +148,15 @@ impl DeviceCommandGateway {
                 .ok_or(GatewayIssueError::Unavailable)?;
             if route.pending.len() >= MAX_PENDING_PER_DEVICE {
                 return Err(GatewayIssueError::ResourceExhausted);
+            }
+            // Allocate under the same lock as outbound admission, so sequence
+            // order is the order observed on the reliable control channel.
+            if let v1::command::Action::StartTerminal(start) = &mut action {
+                route.launch_sequence = route
+                    .launch_sequence
+                    .checked_add(1)
+                    .ok_or(GatewayIssueError::ResourceExhausted)?;
+                start.launch_sequence = route.launch_sequence;
             }
             let (reply, response) = tokio::sync::oneshot::channel();
             route.pending.insert(operation_uuid, reply);
@@ -190,8 +200,9 @@ impl FrameHandler for DeviceCommandGateway {
                 .map_err(|_| TransportError::Unavailable)?;
             let key = lease.device_uuid.value();
             if routes.get(&key).is_some_and(|old| {
-                old.lease.server_epoch_uuid == lease.server_epoch_uuid
-                    && old.lease.generation > lease.generation
+                old.lease == lease
+                    || (old.lease.server_epoch_uuid == lease.server_epoch_uuid
+                        && old.lease.generation >= lease.generation)
             }) {
                 return Err(TransportError::Unauthenticated);
             }
@@ -202,6 +213,7 @@ impl FrameHandler for DeviceCommandGateway {
                     outgoing,
                     pending: std::collections::HashMap::new(),
                     input_lock: std::sync::Arc::default(),
+                    launch_sequence: 0,
                 },
             );
             Ok(())
@@ -360,6 +372,7 @@ impl TerminalCommandPort for DeviceCommandGateway {
                         shell: request.shell.clone(),
                         working_directory: request.working_directory.clone(),
                         initial_wait_ms: 0,
+                        launch_sequence: 0, // Assigned atomically by issue().
                     })),
                 )
                 .await
@@ -624,6 +637,66 @@ mod tests {
             resolved.result,
             Some(v1::command_result::Result::Terminals(_))
         ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn launch_numbers_follow_queue_order_and_cannot_reset_on_same_lease()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let gateway = std::sync::Arc::new(DeviceCommandGateway::default());
+        let current = lease(1)?;
+        let (sender, mut outbound) = mpsc::channel(4);
+        gateway.attached(current, sender.clone()).await?;
+        let mut operations = std::collections::BTreeSet::new();
+        for expected in 1..=4 {
+            let issuing = gateway.clone();
+            let task = tokio::spawn(async move {
+                issuing
+                    .issue(
+                        current,
+                        v1::command::Action::StartTerminal(Box::new(v1::StartTerminal {
+                            command: "echo fixture".into(),
+                            launch_sequence: 999,
+                            ..Default::default()
+                        })),
+                    )
+                    .await
+            });
+            let sent = tokio::time::timeout(std::time::Duration::from_secs(2), outbound.recv())
+                .await?
+                .ok_or("missing launch")?;
+            let Some(v1::envelope::Payload::Command(command)) = sent.payload else {
+                return Err("wrong command".into());
+            };
+            let Some(v1::command::Action::StartTerminal(start)) = command.action else {
+                return Err("wrong action".into());
+            };
+            assert_eq!(start.launch_sequence, expected);
+            let operation = sent.operation_uuid.ok_or("missing operation UUID")?;
+            assert!(operations.insert(operation.value.clone()));
+            gateway
+                .received(
+                    current,
+                    v1::Envelope {
+                        version: Some(v1::ProtocolVersion { major: 1, minor: 0 }),
+                        message_uuid: Some(wire_uuid(Uuid::new_v4())),
+                        fence: Some(route_fence(current)),
+                        operation_uuid: Some(operation),
+                        payload: Some(v1::envelope::Payload::CommandResult(Box::new(
+                            v1::CommandResult {
+                                state: v1::OperationState::Completed.into(),
+                                result: Some(v1::command_result::Result::Acknowledged(
+                                    v1::Empty {},
+                                )),
+                            },
+                        ))),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            task.await??;
+            assert!(gateway.attached(current, sender.clone()).await.is_err());
+        }
         Ok(())
     }
 

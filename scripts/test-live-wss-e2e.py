@@ -126,11 +126,11 @@ def terminal_checks():
     assert not Path('/proc',page['os_pid']).exists(),'interactive child was not reaped'
     print('PASS native MCP interactive input, output continuation and exit code over signed WSS',flush=True)
 
-    for number in range(6):
+    for number in range(140):
         page,output=finish_terminal(terminal_call('start_process',command=f'printf RDC_SLOT_{number}',timeout_ms=500))
         assert page['exit_code']==0 and output==f'RDC_SLOT_{number}',(page,output)
         assert not Path('/proc',page['os_pid']).exists(),'completed child was not reaped'
-    print('PASS six sequential commands reuse four active terminal slots without zombie children',flush=True)
+    print('PASS 140 sequential commands exceed replay history capacity without exhaustion or zombie children',flush=True)
 
     page=terminal_call('start_process',command="printf 'Привет\\nвторая строка\\n'",timeout_ms=500)
     page,_=finish_terminal(page)

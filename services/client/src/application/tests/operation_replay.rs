@@ -50,9 +50,9 @@ fn identical_retransmission_returns_recorded_result_without_second_os_call() -> 
         Port::default(),
     );
     let operation = OperationUuid::new([8; 16])?;
-    let first = device.start_terminal_once(route, operation, &command())?;
+    let first = device.start_terminal_once(route, operation, 1, &command())?;
     assert_eq!(
-        device.start_terminal_once(route, operation, &command())?,
+        device.start_terminal_once(route, operation, 1, &command())?,
         first
     );
     let changed = StartTerminal {
@@ -60,7 +60,7 @@ fn identical_retransmission_returns_recorded_result_without_second_os_call() -> 
         ..command()
     };
     assert_eq!(
-        device.start_terminal_once(route, operation, &changed),
+        device.start_terminal_once(route, operation, 1, &changed),
         Err(Error::OperationConflict)
     );
     assert_eq!(device.into_ports().0.calls, 1);
@@ -81,13 +81,79 @@ fn unknown_os_outcome_is_retained_and_never_replayed() -> Result<(), Error> {
     let operation = OperationUuid::new([8; 16])?;
     for _ in 0..2 {
         assert_eq!(
-            device.start_terminal_once(route, operation, &command()),
+            device.start_terminal_once(route, operation, 1, &command()),
             Err(Error::OutcomeIndeterminate)
         );
     }
     assert_eq!(device.into_ports().0.calls, 1);
     Ok(())
 }
+#[test]
+fn more_than_128_launches_do_not_exhaust_the_replay_history() -> Result<(), Error> {
+    let route = route()?;
+    let mut device = Device::new(
+        route,
+        ProxyPolicy::default(),
+        Port::default(),
+        Port::default(),
+    );
+    for number in 1_u64..=512 {
+        let operation = OperationUuid::new(u128::from(number).to_be_bytes())?;
+        device.start_terminal_once(route, operation, number, &command())?;
+    }
+    assert_eq!(
+        device.start_terminal_once(
+            route,
+            OperationUuid::new(1_u128.to_be_bytes())?,
+            1,
+            &command()
+        ),
+        Err(Error::OutcomeIndeterminate)
+    );
+    assert_eq!(device.into_ports().0.calls, 512);
+    Ok(())
+}
+
+#[test]
+fn old_fences_and_missing_sequences_never_launch() -> Result<(), Error> {
+    let old = route()?;
+    let mut device = Device::new(
+        old,
+        ProxyPolicy::default(),
+        Port::default(),
+        Port::default(),
+    );
+    let operation = OperationUuid::new([8; 16])?;
+    assert_eq!(
+        device.start_terminal_once(old, operation, 0, &command()),
+        Err(Error::InvalidArgument)
+    );
+    device.start_terminal_once(old, operation, 2, &command())?;
+    device.accept_authenticated_welcome(old)?;
+    device.start_terminal_once(old, operation, 2, &command())?;
+    assert_eq!(
+        device.start_terminal_once(old, OperationUuid::new([9; 16])?, 1, &command()),
+        Err(Error::OutcomeIndeterminate)
+    );
+    assert_eq!(
+        device.start_terminal_once(old, operation, 3, &command()),
+        Err(Error::OperationConflict)
+    );
+    let replacement = RouteFence {
+        connection_uuid: ConnectionUuid::new([6; 16])?,
+        generation: 2,
+        ..old
+    };
+    device.accept_authenticated_welcome(replacement)?;
+    assert_eq!(
+        device.start_terminal_once(old, operation, 2, &command()),
+        Err(Error::StaleConnection)
+    );
+    device.start_terminal_once(replacement, OperationUuid::new([10; 16])?, 1, &command())?;
+    assert_eq!(device.into_ports().0.calls, 2);
+    Ok(())
+}
+
 #[test]
 fn separate_identical_invocations_remain_separate() -> Result<(), Error> {
     let route = route()?;
@@ -97,8 +163,8 @@ fn separate_identical_invocations_remain_separate() -> Result<(), Error> {
         Port::default(),
         Port::default(),
     );
-    for byte in [8, 9] {
-        device.start_terminal_once(route, OperationUuid::new([byte; 16])?, &command())?;
+    for (sequence, byte) in [(1, 8), (2, 9)] {
+        device.start_terminal_once(route, OperationUuid::new([byte; 16])?, sequence, &command())?;
     }
     assert_eq!(device.into_ports().0.calls, 2);
     Ok(())

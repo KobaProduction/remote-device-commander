@@ -73,6 +73,7 @@ fn evicted_cursor_has_required_gap_detail_and_future_cursor_is_invalid() -> Resu
     let session = device.start_terminal_once(
         route,
         OperationUuid::new([6; 16])?,
+        1,
         &StartTerminal {
             command: "echo RDC_GAP_OWNED_012345678901234567890".into(),
             shell: if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.into(),

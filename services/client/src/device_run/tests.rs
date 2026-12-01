@@ -58,6 +58,7 @@ fn start(route: RouteFence) -> wire::Envelope {
                     shell: request.shell,
                     working_directory: request.working_directory,
                     initial_wait_ms: 0,
+                    launch_sequence: 1,
                 },
             ))),
         }))),
@@ -131,7 +132,7 @@ async fn authenticated_reconnect_lowers_the_actual_terminal_port_limit() -> Resu
         .map_err(|_| Error::Internal)?
         .as_mut()
         .ok_or(Error::Internal)?
-        .start_terminal_once(old, OperationUuid::new([8; 16])?, &terminal_request())?;
+        .start_terminal_once(old, OperationUuid::new([8; 16])?, 1, &terminal_request())?;
     let new = RouteFence {
         connection_uuid: ConnectionUuid::new([9; 16])?,
         generation: 2,
@@ -155,7 +156,7 @@ async fn authenticated_reconnect_lowers_the_actual_terminal_port_limit() -> Resu
             .map_err(|_| Error::Internal)?
             .as_mut()
             .ok_or(Error::Internal)?
-            .start_terminal_once(new, OperationUuid::new([7; 16])?, &terminal_request()),
+            .start_terminal_once(new, OperationUuid::new([7; 16])?, 1, &terminal_request()),
         Err(Error::ResourceExhausted)
     );
     Ok(())

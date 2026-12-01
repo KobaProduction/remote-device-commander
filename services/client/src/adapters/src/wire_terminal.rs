@@ -103,6 +103,7 @@ fn execute(
     let operation = OperationUuid::new(super::bytes(envelope.operation_uuid.clone())?)?;
     match command.action.ok_or(Error::InvalidArgument)? {
         Action::StartTerminal(request) => {
+            let sequence = request.launch_sequence;
             let request = StartTerminal {
                 command: request.command,
                 shell: if request.shell.is_empty() {
@@ -116,7 +117,7 @@ fn execute(
                     request.working_directory
                 },
             };
-            let session = device.start_terminal_once(route, operation, &request)?;
+            let session = device.start_terminal_once(route, operation, sequence, &request)?;
             Ok(Output::Terminal(snapshot(
                 &device.terminal(route, session)?,
             )))

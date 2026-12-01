@@ -1,6 +1,8 @@
 //! Typed device use cases. No wire, network SDK or OS implementation lives here.
+mod launches;
 pub mod reconnect;
 pub mod terminal;
+use launches::{Admission, LaunchJournal};
 use terminal::{TerminalOutput, TerminalSnapshot};
 
 use rdc_client_domain::{
@@ -78,18 +80,13 @@ pub trait LoopbackPort {
     fn open(&mut self, target: LoopbackTarget) -> Result<(), Error>;
 }
 
-struct LaunchRecord {
-    request: StartTerminal,
-    result: Result<TerminalSessionUuid, Error>,
-}
-
 /// Composition of route and immutable capability checks around device effects.
 pub struct Device<T, H> {
     active_route: RouteFence,
     proxy: ProxyPolicy,
     terminals: T,
     loopback: H,
-    launches: std::collections::BTreeMap<OperationUuid, LaunchRecord>,
+    launches: LaunchJournal,
     retired_epochs: std::collections::BTreeSet<rdc_client_domain::ServerEpochUuid>,
 }
 
@@ -107,7 +104,7 @@ impl<T: TerminalPort, H: LoopbackPort> Device<T, H> {
             proxy,
             terminals,
             loopback,
-            launches: std::collections::BTreeMap::new(),
+            launches: LaunchJournal::new(),
             retired_epochs: std::collections::BTreeSet::new(),
         }
     }
@@ -132,44 +129,26 @@ impl<T: TerminalPort, H: LoopbackPort> Device<T, H> {
         self.proxy.authorize()?;
         self.loopback.open(target)
     }
-    /// Execute an explicit operation identity without replaying an uncertain launch.
+    /// Execute a sequenced operation on the current authenticated route.
     ///
     /// # Errors
-    /// Rejects stale routes, changed retransmissions, bounded ledger exhaustion or OS failure.
+    /// Rejects stale routes, missing sequences, changed retransmissions,
+    /// expired outcomes and unsuccessful OS effects without replaying them.
     pub fn start_terminal_once(
         &mut self,
         route: RouteFence,
         operation: OperationUuid,
+        sequence: u64,
         command: &StartTerminal,
     ) -> Result<TerminalSessionUuid, Error> {
         self.active_route.require_current(route)?;
-        if let Some(previous) = self.launches.get(&operation) {
-            return if previous.request == *command {
-                previous.result
-            } else {
-                Err(Error::OperationConflict)
-            };
-        }
-        if self.launches.len() >= 128 {
-            return Err(Error::ResourceExhausted);
-        }
-        if command.command.is_empty()
-            || command.command.len() > 16384
-            || command.shell.len() > 256
-            || command.working_directory.len() > 4096
-            || [&command.command, &command.shell, &command.working_directory]
-                .iter()
-                .any(|part| part.contains('\0'))
+        match self
+            .launches
+            .begin(sequence, operation, command, std::time::Instant::now())?
         {
-            return Err(Error::InvalidArgument);
+            Admission::Replay(result) => return result,
+            Admission::New => {}
         }
-        self.launches.insert(
-            operation,
-            LaunchRecord {
-                request: command.clone(),
-                result: Err(Error::OutcomeIndeterminate),
-            },
-        );
         let result = self.terminals.start(command).map_err(|error| {
             if error == Error::Io {
                 Error::OutcomeIndeterminate
@@ -177,9 +156,8 @@ impl<T: TerminalPort, H: LoopbackPort> Device<T, H> {
                 error
             }
         });
-        if let Some(record) = self.launches.get_mut(&operation) {
-            record.result = result;
-        }
+        self.launches
+            .finish(sequence, result, std::time::Instant::now());
         result
     }
     /// Accept a Welcome only after a fresh authenticated transport handshake.
@@ -210,6 +188,7 @@ impl<T: TerminalPort, H: LoopbackPort> Device<T, H> {
                 .insert(self.active_route.server_epoch_uuid);
         }
         self.active_route = route;
+        self.launches = LaunchJournal::new();
         Ok(())
     }
     /// Apply a negotiated terminal bound after authenticated route acceptance.

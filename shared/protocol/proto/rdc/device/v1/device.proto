@@ -203,6 +203,8 @@ message StartTerminal {
   string shell = 2;
   string working_directory = 3;
   uint32 initial_wait_ms = 4;
+  // Nonzero, strictly increasing launch admission number on the authenticated route.
+  uint64 launch_sequence = 5;
 }
 message ListTerminals {}
 message WriteTerminal { Uuid terminal_session_uuid = 1; bytes input = 2; uint64 input_sequence = 3; }
