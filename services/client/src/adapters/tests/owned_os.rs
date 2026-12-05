@@ -52,6 +52,58 @@ fn transfer_root_can_be_the_launch_directory_without_exposing_nested_identity() 
 }
 
 #[test]
+fn legacy_user_files_remain_accessible_under_a_broader_transfer_root() -> Result<(), Error> {
+    let root = fixture()?;
+    let profile = root.path().join("rdc-data");
+    let work = profile.join("files");
+    std::fs::create_dir_all(&work).map_err(|_| Error::Io)?;
+    std::fs::write(profile.join("device.json"), b"synthetic-private").map_err(|_| Error::Io)?;
+    std::fs::write(profile.join("runtime.lock"), b"").map_err(|_| Error::Io)?;
+    std::fs::write(work.join("keep.txt"), b"legacy-user-data").map_err(|_| Error::Io)?;
+    let mut files = Files::open_with_profile(root.path(), Some(&profile))?;
+    assert_eq!(
+        files.read("rdc-data/files/keep.txt", 0, 100)?,
+        b"legacy-user-data"
+    );
+    let payload = b"new-user-data";
+    let transfer = files.begin_upload(
+        "rdc-data/files/new.txt",
+        payload.len() as u64,
+        Sha256::digest(payload).into(),
+        false,
+    )?;
+    files.write_chunk(transfer, 0, payload)?;
+    files.complete_upload(transfer)?;
+    assert_eq!(files.read("rdc-data/files/new.txt", 0, 100)?, payload);
+    assert_eq!(
+        files.read("rdc-data/device.json", 0, 100),
+        Err(Error::InvalidArgument)
+    );
+    assert!(
+        files
+            .begin_upload("rdc-data/runtime.lock", 0, [0; 32], true)
+            .is_err()
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("../device.json", work.join("identity-alias"))
+            .map_err(|_| Error::Io)?;
+        assert!(
+            files
+                .begin_download("rdc-data/files/identity-alias")
+                .is_err()
+        );
+        std::os::unix::fs::symlink("..", work.join("private-alias")).map_err(|_| Error::Io)?;
+        assert!(
+            files
+                .begin_upload("rdc-data/files/private-alias/device.json", 0, [0; 32], true)
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn native_pty_runs_and_reaps_owned_short_process() -> Result<(), Error> {
     let root = fixture()?;
     let mut terminals = PortableTerminals::new(2, 65536)?;

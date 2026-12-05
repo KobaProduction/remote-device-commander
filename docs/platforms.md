@@ -70,8 +70,10 @@ directory. The default transfer root is also the launch directory;
 `--file-root PATH` chooses an existing directory, persisted when creating a
 profile, and overrides it for the current launch thereafter. A configured
 relative file root is resolved against the profile directory. Ordinary file
-transfers exclude the nested private profile by its direct and resolved
-paths; terminal commands retain the client's OS privileges. Live sessions,
+transfers exclude nested private profile metadata by both direct and resolved
+paths. The reserved legacy `files/` subtree remains accessible as user data
+when it lies within the selected transfer root; it is not created by this
+policy. Terminal commands retain the client's OS privileges. Live sessions,
 tokens, reconnect fences and running-process handles are not restored from
 JSON.
 

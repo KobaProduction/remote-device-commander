@@ -112,7 +112,8 @@ impl Files {
         Self::open_with_profile(root, None)
     }
 
-    /// Open a transfer root while excluding a nested runtime profile from ordinary file operations.
+    /// Open a transfer root while protecting nested runtime identity and metadata.
+    /// The reserved legacy `files/` subtree contains user data, not profile metadata.
     /// This does not sandbox terminal commands, which retain the client's OS privileges.
     ///
     /// # Errors
@@ -139,11 +140,9 @@ impl Files {
         })
     }
     fn check_private(&self, path: &Path) -> Result<(), Error> {
-        if self
-            .private_directory
-            .as_ref()
-            .is_some_and(|private| path_within(path, private))
-        {
+        if self.private_directory.as_ref().is_some_and(|private| {
+            path_within(path, private) && !path_within(path, &private.join("files"))
+        }) {
             return Err(Error::InvalidArgument);
         }
         Ok(())
