@@ -9,9 +9,11 @@ export default defineConfig([
     rules: { "fsd/insignificant-slice": "off" },
   },
   {
-    // Keep independently tested authentication, pairing and account-unlink actions
+    // Keep independently tested authentication, pairing, unlink and account-history features
     // separate from the inventory page even while it is their only route consumer.
     files: [
+      "./src/features/activity-history",
+      "./src/features/activity-history/**",
       "./src/features/auth-session",
       "./src/features/auth-session/**",
       "./src/features/device-pairing",
