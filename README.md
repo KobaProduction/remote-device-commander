@@ -4,7 +4,7 @@ Remote terminal, file transfer and device-local HTTP proxy for AI agents across 
 
 RDC is an independent, self-hosted Rust device/server implementation with a Vue 3/strict TypeScript cabinet (FSD, shadcn-vue, Pinia). The device opens outbound connections to the server; public MCP and the cabinet authenticate users through ZITADEL and enforce the same account-scoped device grants. No Briareus runtime dependency is required. The hosted development instance is operational; release readiness, platform evidence and remaining work are tracked in [Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10) and independent acceptance in [Issue #9](https://github.com/KobaProduction/remote-device-commander/issues/9).
 
-**Implementation decision:** build our own Rust implementation, using Remote Desktop Commander as the reference for familiar MCP tools and behavior. Prefer Rust for the client, server, protocol, CLI, and adapters; reuse suitable libraries behind explicit interfaces. The [reference projects and research notes](docs/references.md) explain what to study and where the alternatives differ from our requirements.
+**Implementation decision:** build our own Rust console-first connector. Remote Desktop Commander is a historical UX reference, not a tool-parity target. Keep the native MCP surface small; operations already available through a shell do not get duplicate MCP tools. Prefer Rust for the client, server, protocol, CLI, and adapters; reuse suitable libraries behind explicit interfaces. The [reference projects and research notes](docs/references.md) explain what to study and where the alternatives differ from our requirements.
 
 ## Connect an MCP client
 
@@ -62,11 +62,12 @@ and the [RDC security contract](docs/security.md).
 
 ## Product scope
 
-- Native terminal sessions use explicit `device_id` and full UUID `sid`, with launch, input, cursor/tail output, list and terminate. The [protocol contract](docs/protocol.md#mcp-terminal-surface) owns limits and lifecycle.
+- Console-first: use native shell commands for file editing, search, OS process management and system administration; no duplicate MCP tools or remote configuration API. Native terminal sessions use explicit `device_id` and full UUID `sid`, with launch, input, cursor/tail output, list and terminate. The [protocol contract](docs/protocol.md#mcp-terminal-surface) owns limits and lifecycle.
 - File upload/download uses `transfer_uuid`, bounded resumable chunks and lazy binary Data WSS; Base64 is an MCP JSON boundary fallback. See [data channel](docs/data-channel.md).
 - Device-local HTTP/MCP proxy is disabled by default and explicitly enabled by `--enable-http-proxy` on supported builds. Only literal loopback targets are permitted; `proxy_session_uuid` is separate from terminal and transfer IDs. The local-API-authenticated Gateway supports HTTP/MCP and credit-backed SSE; target credentials are distinct from RDC credentials. See [HTTP proxy](docs/http-proxy.md).
 - Primary transport is persistent Control WSS plus lazy Data WSS, versioned Protobuf and P-256 device proof. Coolify terminates external TLS. Optional legacy gRPC is not required for the minimal deployment.
 - Browser BFF/OIDC and public MCP OAuth resolve a verified issuer/subject; self-service pairing and explicit grants authorize devices. Account unlink, local pause/resume, privileged device suspension and permanent revocation have distinct semantics. The cabinet exposes account-scoped activity summaries. See [security](docs/security.md) and [HTTP API](docs/http-api.md).
+- `get_usage_stats` reads the authenticated account's retained MCP response counts, errors and latency by tool, optionally for one device. The existing cabinet retains detailed redacted activity; no separate history tool or billing quotas. See [diagnostics contract](docs/mcp-compatibility.md#diagnostics).
 - SQLite persists registry, grants and activity. `RDC_ENCRYPTION_KEY` is the autonomous metadata-encryption/local-API derivation root; hosted OIDC uses an independent project audience and machine Private Key JWT for introspection. OpenTelemetry traces, metrics and logs use configurable OTLP export.
 
 Desktop screenshots/input/clipboard are outside the minimal build and require explicit operator enablement if added. Unfinished scope and verified platform coverage belong in [Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10).
@@ -95,7 +96,7 @@ Client and server use separate domain/application/adapters/runtime ownership. Th
 - [Server HTTP API and generated TypeScript contracts](docs/http-api.md)
 - [Rust library selection, storage, and contracts](docs/stack.md)
 - [Protocol, terminal, and file contracts](docs/protocol.md)
-- [Reference MCP compatibility profiles and complete observed inventory](docs/mcp-compatibility.md)
+- [Console-first MCP scope, diagnostics and historical reference evidence](docs/mcp-compatibility.md)
 - [Authentication, enrollment, and permissions](docs/security.md)
 - [Platforms and build profiles](docs/platforms.md)
 - [Development and verification](docs/development.md)

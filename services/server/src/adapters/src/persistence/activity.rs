@@ -9,9 +9,10 @@ use rdc_server_application::{
     activity::{
         ACCOUNT_LIMIT, ActivityRepository, GLOBAL_LIMIT, HistoryCursor, HistoryEvent, HistoryItem,
         HistoryPage, HistoryQuery, LifecycleKind, OperationKind, OperationOutcome, OperationRecord,
+        UsageStats,
     },
 };
-use rdc_server_domain::PrincipalRef;
+use rdc_server_domain::{DeviceUuid, PrincipalRef};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, PaginatorTrait,
     QueryFilter, QueryOrder, QuerySelect, Select, Set, TransactionTrait,
@@ -157,6 +158,28 @@ impl ActivityRepository for SeaRegistry {
             prune(&tx, Some(actor), ACCOUNT_LIMIT).await?;
             prune(&tx, None, GLOBAL_LIMIT).await?;
             tx.commit().await.map_err(unavailable)
+        })
+    }
+
+    fn usage_stats<'a>(
+        &'a self,
+        actor: &'a PrincipalRef,
+        device: Option<DeviceUuid>,
+    ) -> PortFuture<'a, UsageStats> {
+        Box::pin(async move {
+            let mut query = actor_operations(actor);
+            if let Some(device) = device {
+                query = query.filter(activity::Column::DeviceUuid.eq(device.value().to_string()));
+            }
+            let items = query
+                .limit(ACCOUNT_LIMIT + 1)
+                .all(&self.db)
+                .await
+                .map_err(unavailable)?
+                .into_iter()
+                .map(operation_item)
+                .collect::<Result<Vec<_>, _>>()?;
+            UsageStats::summarize(&items)
         })
     }
 

@@ -17,7 +17,10 @@ use axum::{
 };
 use rdc_server_application::{
     Inventory, InventoryPage,
-    activity::{ActivityRepository, OperationKind, OperationOutcome, OperationRecord},
+    activity::{
+        ACCOUNT_LIMIT, ActivityRepository, OperationKind, OperationOutcome, OperationRecord,
+        UsageCounts, UsageStats,
+    },
     control::{StartRequest, TerminalControl},
     files::{FileControl, FileError},
     proxy::{ProxyControl, ProxyError, ProxyRequestInput},
@@ -154,6 +157,13 @@ struct UploadFileRequest {
     overwrite: Option<bool>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UsageStatsRequest {
+    /// Optional device UUID; filter only the caller's own retained history.
+    device_id: Option<String>,
+}
+
 /// A principal inserted exclusively by verified server-side authentication.
 #[derive(Clone)]
 struct McpCaller(PrincipalRef);
@@ -251,6 +261,38 @@ fn succeeded(value: &serde_json::Value) -> CallToolResult {
     CallToolResult::success(vec![ContentBlock::text(value.to_string())])
 }
 
+fn usage_counts_payload(counts: &UsageCounts) -> serde_json::Value {
+    json!({
+        "total": counts.total(),
+        "ok": counts.ok,
+        "error": counts.error,
+        "mean_duration_ms": counts.mean_duration_ms(),
+        "max_duration_ms": counts.max_duration_ms,
+    })
+}
+
+fn usage_stats_payload(stats: &UsageStats, device: Option<DeviceUuid>) -> serde_json::Value {
+    let by_tool = stats
+        .by_tool
+        .iter()
+        .map(|(operation, counts)| (operation.key(), usage_counts_payload(counts)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let counts = &stats.counts;
+    json!({
+        "scope": "retained_completed_mcp_responses",
+        "device_id": device.map(DeviceUuid::value),
+        "retention_limit": ACCOUNT_LIMIT,
+        "total": counts.total(),
+        "ok": counts.ok,
+        "error": counts.error,
+        "mean_duration_ms": counts.mean_duration_ms(),
+        "max_duration_ms": counts.max_duration_ms,
+        "first_recorded_unix_ms": stats.first_recorded_unix_ms,
+        "last_recorded_unix_ms": stats.last_recorded_unix_ms,
+        "by_tool": by_tool,
+    })
+}
+
 impl McpTools {
     async fn observe_tool(
         &self,
@@ -292,6 +334,42 @@ impl McpTools {
 }
 #[tool_router(server_handler)]
 impl McpTools {
+    #[tool(
+        description = "Read the caller's retained MCP usage summary, optionally for one device: counts, errors and response durations by tool. Not lifetime or billing statistics; excludes this diagnostic query."
+    )]
+    async fn get_usage_stats(
+        &self,
+        caller: McpCaller,
+        Parameters(args): Parameters<UsageStatsRequest>,
+    ) -> CallToolResult {
+        // Observed by OTLP, but deliberately not appended to the sampled history.
+        self.metrics
+            .observe(
+                "mcp",
+                "get_usage_stats",
+                async {
+                    let device = match args.device_id.as_deref().map(parse_device).transpose() {
+                        Ok(value) => value,
+                        Err(message) => return failed(message),
+                    };
+                    let Some(activity) = &self.activity else {
+                        return failed("UNAVAILABLE");
+                    };
+                    match tokio::time::timeout(
+                        Duration::from_secs(2),
+                        activity.usage_stats(&caller.0, device),
+                    )
+                    .await
+                    {
+                        Ok(Ok(stats)) => succeeded(&usage_stats_payload(&stats, device)),
+                        _ => failed("UNAVAILABLE"),
+                    }
+                },
+                tool_outcome,
+            )
+            .await
+    }
+
     #[tool(
         description = "List devices explicitly granted to the authenticated caller and their online terminal capability"
     )]

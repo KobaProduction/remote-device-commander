@@ -54,12 +54,12 @@ Do not create duplicate local skills or new prompt layers.
 | Concern | Owning source |
 | --- | --- |
 | Product scope, workspace entry points | [README.md](README.md), [server workspace](services/server/Cargo.toml), [client workspace](services/client/Cargo.toml), [frontend package](services/frontend/package.json) |
-| Conceptual entities, relationships and proposed application contracts | [System model (proposal)](docs/system-model.md); owner review in [Issue #2](https://github.com/KobaProduction/remote-device-commander/issues/2) |
+| Conceptual entities, relationships and application contracts | [System model](docs/system-model.md); current decisions in [Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10) |
 | System boundaries, dependency direction | [Architecture](docs/architecture.md) |
 | Frontend layers, UI stack, state and frontend quality requirements | [Frontend](docs/frontend.md) |
 | HTTP API schema ownership and generated TypeScript boundary | [HTTP API](docs/http-api.md) |
 | Protocol, terminal, file-transfer contracts | [Protocol](docs/protocol.md) |
-| Reference MCP profiles, all-tool inventory and parity evidence | [MCP compatibility](docs/mcp-compatibility.md), [reference registry](docs/reference/mcp/registry.json) |
+| Console-first MCP scope and statistics contract; historical reference evidence only | [MCP scope](docs/mcp-compatibility.md), [reference registry](docs/reference/mcp/registry.json) |
 | Device-local HTTP reverse proxy and MCP streams | [HTTP proxy](docs/http-proxy.md) |
 | Device enrollment, identity and authorization | [Security](docs/security.md) |
 | Library decisions, database and telemetry strategy | [Stack](docs/stack.md) |
@@ -68,6 +68,11 @@ Do not create duplicate local skills or new prompt layers.
 | Implementation details and current executable behavior | Source under `services/` (not narrative documentation) |
 | Goals, open decisions, blockers, acceptance and handoffs | GitHub Issues; do not create a parallel Markdown backlog |
 | Infrastructure state and credentials | Authorized external infrastructure source; never commit secrets |
+
+**Console-first scope:** do not duplicate shell-accessible file/search/process/system
+operations as MCP tools or add remote client-configuration commands. The historical
+reference inventory is not a parity backlog. The owner-approved native surface and
+read-only diagnostics are defined in [MCP scope](docs/mcp-compatibility.md).
 
 **Design gate:** establish and review service boundaries, typed contracts,
 failure behavior, dependencies, target constraints and measurable acceptance

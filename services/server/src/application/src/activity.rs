@@ -1,6 +1,7 @@
 //! Account-owned, payload-free history of completed operations and lifecycle events.
 use crate::{PortFuture, UseCaseError};
 use rdc_server_domain::{DeviceUuid, PrincipalRef};
+use std::collections::BTreeMap;
 
 /// Maximum number of entries returned by the account history view.
 pub const HISTORY_LIMIT: u64 = 100;
@@ -10,7 +11,7 @@ pub const ACCOUNT_LIMIT: u64 = 1000;
 pub const GLOBAL_LIMIT: u64 = 10_000;
 
 /// Closed operation vocabulary; never store caller-controlled command names.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum OperationKind {
     /// MCP list devices.
     ListDevices,
@@ -259,6 +260,101 @@ pub struct HistoryPage {
     pub next: Option<HistoryCursor>,
 }
 
+/// Outcome counts and latency summaries for completed, retained tool responses.
+/// This is neither OS exit status nor lifetime/billing telemetry.
+#[derive(Default)]
+pub struct UsageCounts {
+    /// Non-error responses.
+    pub ok: u64,
+    /// Error responses.
+    pub error: u64,
+    sum_duration_ms: u128,
+    /// Largest observed duration; absent for an empty sample.
+    pub max_duration_ms: Option<u64>,
+}
+
+impl UsageCounts {
+    fn record(&mut self, outcome: OperationOutcome, duration_ms: u64) {
+        match outcome {
+            OperationOutcome::Ok => self.ok += 1,
+            OperationOutcome::Error => self.error += 1,
+        }
+        self.sum_duration_ms += u128::from(duration_ms);
+        self.max_duration_ms = Some(
+            self.max_duration_ms
+                .map_or(duration_ms, |old| old.max(duration_ms)),
+        );
+    }
+
+    /// Number of completed responses in the sample.
+    #[must_use]
+    pub const fn total(&self) -> u64 {
+        self.ok + self.error
+    }
+
+    /// Integer mean server-side response duration, or absent for no observations.
+    #[must_use]
+    pub fn mean_duration_ms(&self) -> Option<u64> {
+        self.sum_duration_ms
+            .checked_div(u128::from(self.total()))
+            .and_then(|mean| u64::try_from(mean).ok())
+    }
+}
+
+/// A snapshot over the actor's bounded retained MCP operation history.
+#[derive(Default)]
+pub struct UsageStats {
+    /// Overall completed response statistics.
+    pub counts: UsageCounts,
+    /// Earliest retained operation timestamp in this selection.
+    pub first_recorded_unix_ms: Option<u64>,
+    /// Latest retained operation timestamp in this selection.
+    pub last_recorded_unix_ms: Option<u64>,
+    /// Statistics grouped by fixed operation name.
+    pub by_tool: BTreeMap<OperationKind, UsageCounts>,
+}
+
+impl UsageStats {
+    /// Summarize bounded history records without counting registry lifecycle events.
+    ///
+    /// # Errors
+    /// Rejects an over-limit history rather than reporting silently truncated counts.
+    pub fn summarize(items: &[HistoryItem]) -> Result<Self, UseCaseError> {
+        if u64::try_from(items.len()).map_err(|_| UseCaseError::Unavailable)? > ACCOUNT_LIMIT {
+            return Err(UseCaseError::Unavailable);
+        }
+        let mut stats = Self::default();
+        for item in items {
+            let HistoryEvent::Operation {
+                operation,
+                outcome,
+                duration_ms,
+            } = item.event
+            else {
+                continue;
+            };
+            stats.counts.record(outcome, duration_ms);
+            stats
+                .by_tool
+                .entry(operation)
+                .or_default()
+                .record(outcome, duration_ms);
+            let time = item.recorded_unix_ms;
+            stats.first_recorded_unix_ms = Some(
+                stats
+                    .first_recorded_unix_ms
+                    .map_or(time, |old| old.min(time)),
+            );
+            stats.last_recorded_unix_ms = Some(
+                stats
+                    .last_recorded_unix_ms
+                    .map_or(time, |old| old.max(time)),
+            );
+        }
+        Ok(stats)
+    }
+}
+
 /// Persistence port with authenticated actor scope fixed by the caller.
 pub trait ActivityRepository: Send + Sync {
     /// Append a completed tool summary; never changes device authority.
@@ -270,6 +366,12 @@ pub trait ActivityRepository: Send + Sync {
         actor: &'a PrincipalRef,
         query: HistoryQuery,
     ) -> PortFuture<'a, HistoryPage>;
+    /// Summarize retained operation responses for the exact actor, optionally filtered by a device selector in that actor's own history.
+    fn usage_stats<'a>(
+        &'a self,
+        actor: &'a PrincipalRef,
+        device: Option<DeviceUuid>,
+    ) -> PortFuture<'a, UsageStats>;
     /// Return the newest bounded activity for this exact issuer and subject.
     fn recent<'a>(&'a self, actor: &'a PrincipalRef) -> PortFuture<'a, Vec<HistoryItem>> {
         Box::pin(async move {

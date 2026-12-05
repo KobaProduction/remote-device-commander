@@ -1,6 +1,6 @@
 # Remote Device Commander — MVP entity model
 
-This document owns the **conceptual entities, relationships and application-level semantics**. Conceptual boxes are not claims of implemented aggregates or tables. See [architecture](architecture.md), [protocol](protocol.md), [security](security.md) and [HTTP proxy](http-proxy.md) for their respective contracts; [Issue #2](https://github.com/KobaProduction/remote-device-commander/issues/2) owns remaining design decisions.
+This document owns the **conceptual entities, relationships and application-level semantics**. Conceptual boxes are not claims of implemented aggregates or tables. See [architecture](architecture.md), [protocol](protocol.md), [security](security.md) and [HTTP proxy](http-proxy.md) for their respective contracts; [Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10) indexes current owner decisions and remaining work.
 
 ## System boundary
 
@@ -83,18 +83,17 @@ This is a conceptual DDD model. A conceptual box above is not automatically an a
 | Server routing | Application-owned active `ConnectionLease` | Current device/boot/connection/epoch/generation tuple fences stale events. It is runtime state, not the client's terminal aggregate. |
 | Client terminal | One `TerminalSession` and its child/process ownership | Proposed starting -> running -> terminating -> exited/failed. Input-wait is a hint. Independent reader cursors and bounded output are not copied as an unbounded server aggregate. |
 | Client files | One `FileTransfer` | Created -> transferring -> verifying -> published/completed, or aborted/expired/failed. Size/hash validation precedes atomic publication; source changes during download fail explicitly. |
-| Client search | One `SearchSession` | Created -> running -> stopping/completed -> expired; bounded retained results, cancellation and separate UUID. |
 | Client/server proxy | Local capability policy and volatile `ProxySession`/stream state | Closed -> opening -> active -> closed/failed only while enabled. Target address/port/path is a value; no endpoint approval/publication aggregate. |
 | Server reconciliation | Optional `OperationRecord` | Queued/dispatched/accepted/running/succeeded/failed/cancelled/expired/indeterminate as needed. Same identity+request returns recorded state; changed payload conflicts. Not every read or HTTP GET creates an operation record. |
 | Server management | Optional `AccessSession` | A bounded resource context/read projection, not ownership of the entire terminal/transfer/proxy graph or a new permissions system. |
 
-Device UUID survives reconnect; client boot UUID changes at process restart. Use distinct newtypes for terminal, transfer, proxy, search, message and operation UUIDs. Same wire representation does not justify a shared domain crate. OS PID, legacy MCP `pid`, host asynchronous `call_id` and output cursor have different meanings. See [MCP translation](mcp-compatibility.md#canonical-translation) and [protocol fencing/cursors](protocol.md#canonical-resource-and-reconciliation-contract).
+Device UUID survives reconnect; client boot UUID changes at process restart. Use distinct newtypes for terminal, transfer, proxy, message and operation UUIDs. Same wire representation does not justify a shared domain crate. OS PID and output cursor have different meanings. Search and arbitrary system processes are shell operations, not separate RDC resource models. See [native MCP scope](mcp-compatibility.md) and [protocol fencing/cursors](protocol.md#canonical-resource-and-reconciliation-contract).
 
 ### Typed application boundaries
 
 Server port proposals: `DeviceRegistry`, `AccessGrantRepository`, `OperationRepository`, `DeviceGateway`, `ConnectionDirectory`, `SessionProjectionStore`, `CallerVerifier`, `DeviceCredentialVerifier`, `IdentityDirectory`, `IdentityProvisioner`, `AuditSink`, `Clock` and `UuidGenerator`. `DeviceGateway` accepts typed commands and yields typed receipts/events, not raw Protobuf envelopes or JSON property bags. Add a transaction boundary only when a real use case must atomically change multiple persisted records.
 
-Client port proposals: identity/credential store, connector, terminal host, filesystem/transfer store, search engine, loopback HTTP adapter, clock/ID source and bounded event sink. The application does not construct a concrete OS process, network connection or exporter. One typed command handler is shared by gRPC and WSS adapters.
+Client port proposals: identity/credential store, connector, terminal host, filesystem/transfer store, loopback HTTP adapter, clock/ID source and bounded event sink. The application does not construct a concrete OS process, network connection or exporter. One typed command handler is shared by gRPC and WSS adapters.
 
 Acceptance starts with observable invariants and fake-port use cases, then real adapter contracts. A fake adapter cannot establish terminal execution, persistence, authenticated connection or browser acceptance. Exact port signatures and schema field numbers are frozen by their owners before dependent implementation; the current document defines responsibility and semantics.
 
@@ -124,7 +123,7 @@ Enabling this flag deliberately gives already-authorized RDC callers the ability
 | Open HTTP proxy | device/access context, **loopback port**, optional base path | `proxy_session_uuid` when enabled, otherwise `CAPABILITY_DISABLED` |
 | HTTP proxy request | `proxy_session_uuid`, method, relative path, headers, body | HTTP status/headers/body or SSE stream; no new access-grant workflow |
 | Close HTTP proxy | `proxy_session_uuid` | release session/streams; independent terminal remains running |
-| Query operation (if asynchronous) | `operation_uuid` | current state/result or explicit indeterminate outcome |
+| Read usage statistics | authenticated caller, optional historical device selector | bounded counts and response durations grouped by tool; no device dispatch |
 
 An HTTP MCP server on the device can be reached through the authenticated RDC gateway. A predictable device/port HTTPS route for an external MCP host may be exposed without creating a `PublishedHttpRoute` record; the exact address and supported MCP revision must be tested against the intended consumer. The gateway must not treat an opaque session ID or URL as a substitute for authenticating the caller.
 

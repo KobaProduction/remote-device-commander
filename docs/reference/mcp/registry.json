@@ -1,6 +1,7 @@
 {
   "registry_version": 1,
-  "status": "planning-evidence-not-runtime-parity",
+  "status": "historical-reference-evidence-not-an-implementation-backlog",
+  "scope": "Owner decision 2026-12-05: console-first native surface; exhaustive reference capture RDC-CONTRACT-01 and tool parity are withdrawn as requirements.",
   "profiles": [
     {
       "profile": "remote-observed-2026-11-11",
@@ -31,10 +32,10 @@
     },
     {
       "profile": "rdc-native-v1",
-      "status": "proposed-not-frozen",
+      "status": "console-first-native-profile",
       "input_schema": null,
       "output_schema": null,
-      "note": "Canonical UUID/base64 chunk operations are RDC extensions, not already observed legacy contracts."
+      "note": "Native registered MCP handlers own schemas. Terminal, binary upload/download, opt-in proxy, device inventory and one retained usage summary; no legacy alias or compatibility target."
     }
   ],
   "additional_records": [

@@ -17,7 +17,7 @@ Clippy's workspace lint `cognitive_complexity` is **denied**, with `cognitive-co
 Use the **checked-in repository as the canonical handoff**, not previous chat
 history or a copied assistant prompt. The agent's startup entry is
 [AGENTS.md](../AGENTS.md); read it completely, then route to the selected
-AI Agent Workflow skills, project contracts and the active [Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10). Use [Issue #2](https://github.com/KobaProduction/remote-device-commander/issues/2) for remaining architectural decisions. Verify supported operations against source/tests and recorded acceptance rather than design proposals or earlier chat snapshots.
+AI Agent Workflow skills, project contracts and the active [Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10). Use [Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10) for remaining architectural decisions and scope. Verify supported operations against source/tests and recorded acceptance rather than design proposals or earlier chat snapshots.
 
 For **each new checkout**, not just this shared Server workspace:
 

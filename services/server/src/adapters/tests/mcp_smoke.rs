@@ -141,6 +141,7 @@ async fn tool_discovery_and_denial_are_real_mcp_messages() -> Result<(), Box<dyn
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
+    assert_eq!(names.len(), 12, "keep the console-first surface small");
     for required in [
         "list_devices",
         "start_process",
@@ -153,6 +154,7 @@ async fn tool_discovery_and_denial_are_real_mcp_messages() -> Result<(), Box<dyn
         "proxy_open",
         "proxy_request",
         "proxy_close",
+        "get_usage_stats",
     ] {
         assert!(names.contains(&required), "{required} is missing");
     }
@@ -246,6 +248,142 @@ async fn actual_mcp_history_is_durable_scoped_and_payload_free()
     Ok(())
 }
 
+async fn usage_fixture()
+-> Result<(tempfile::TempDir, Router, rdc_server_domain::DeviceUuid), Box<dyn std::error::Error>> {
+    use rdc_server_adapters::persistence::SeaRegistry;
+    use rdc_server_application::activity::{OperationKind, OperationOutcome, OperationRecord};
+    use rdc_server_domain::DeviceUuid;
+
+    let temp = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        temp.path().join("stats.db").display()
+    );
+    let store = Arc::new(
+        SeaRegistry::connect_with_key(&url, &"a".repeat(64))
+            .await
+            .map_err(|e| format!("{e:?}"))?,
+    );
+    let actor = PrincipalRef::new("test-issuer".into(), "test-subject".into())?;
+    let stranger = PrincipalRef::new("other-issuer".into(), "test-subject".into())?;
+    let other_subject = PrincipalRef::new("test-issuer".into(), "other-subject".into())?;
+    let device = DeviceUuid::new(Uuid::parse_str("00000000-0000-4000-8000-000000000001")?)?;
+    let record = |operation, device_uuid, outcome, duration_ms| OperationRecord {
+        operation,
+        device_uuid,
+        outcome,
+        duration_ms,
+    };
+    for (principal, value) in [
+        (
+            &actor,
+            record(OperationKind::ListDevices, None, OperationOutcome::Ok, 10),
+        ),
+        (
+            &actor,
+            record(
+                OperationKind::StartProcess,
+                Some(device),
+                OperationOutcome::Ok,
+                20,
+            ),
+        ),
+        (
+            &actor,
+            record(
+                OperationKind::StartProcess,
+                Some(device),
+                OperationOutcome::Error,
+                60,
+            ),
+        ),
+        (
+            &stranger,
+            record(
+                OperationKind::DownloadFile,
+                Some(device),
+                OperationOutcome::Ok,
+                999,
+            ),
+        ),
+        (
+            &other_subject,
+            record(
+                OperationKind::UploadFile,
+                Some(device),
+                OperationOutcome::Error,
+                999,
+            ),
+        ),
+    ] {
+        store
+            .append(principal, value)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+    }
+    Ok((temp, app_with_activity(Some(store))?, device))
+}
+
+#[tokio::test]
+async fn usage_stats_are_bounded_scoped_and_do_not_count_the_query_itself()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_temp, app, device) = usage_fixture().await?;
+    let request = |args: Value| json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"get_usage_stats","arguments":args}});
+    let read = |reply: Value| -> Result<Value, Box<dyn std::error::Error>> {
+        assert_ne!(reply["result"]["isError"], true, "{reply}");
+        Ok(serde_json::from_str(
+            reply["result"]["content"][0]["text"]
+                .as_str()
+                .ok_or("missing statistics")?,
+        )?)
+    };
+    assert_eq!(
+        invoke(app.clone(), request(json!({})), false).await?.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (_, reply) = invoke(app.clone(), request(json!({})), true).await?;
+    let summary = read(reply)?;
+    assert_eq!(summary["total"], 3);
+    assert_eq!(summary["ok"], 2);
+    assert_eq!(summary["error"], 1);
+    assert_eq!(summary["mean_duration_ms"], 30);
+    assert_eq!(summary["max_duration_ms"], 60);
+    assert_eq!(summary["retention_limit"], 1000);
+    assert_eq!(
+        summary["by_tool"]["start_process"],
+        json!({"total":2,"ok":1,"error":1,"mean_duration_ms":40,"max_duration_ms":60})
+    );
+    assert!(summary["by_tool"].get("download_file").is_none());
+    assert!(summary["by_tool"].get("upload_file").is_none());
+    assert!(summary["first_recorded_unix_ms"].is_u64());
+    assert!(summary["last_recorded_unix_ms"].is_u64());
+    let (_, reply) = invoke(
+        app.clone(),
+        request(json!({"device_id":device.value()})),
+        true,
+    )
+    .await?;
+    assert_eq!(read(reply)?["total"], 2);
+    let (_, reply) = invoke(
+        app.clone(),
+        request(json!({"device_id":"00000000-0000-4000-8000-000000000099"})),
+        true,
+    )
+    .await?;
+    let empty = read(reply)?;
+    assert_eq!(empty["total"], 0);
+    assert_eq!(empty["mean_duration_ms"], Value::Null);
+    assert_eq!(empty["first_recorded_unix_ms"], Value::Null);
+    let (_, reply) = invoke(app.clone(), request(json!({"device_id":"bad-id"})), true).await?;
+    assert_eq!(reply["result"]["content"][0]["text"], "INVALID_ARGUMENT");
+    let (_, reply) = invoke(app, request(json!({})), true).await?;
+    assert_eq!(read(reply)?, summary);
+    let (_, reply) = invoke(app_with_activity(None)?, request(json!({})), true).await?;
+    assert_eq!(reply["result"]["isError"], true);
+    assert_eq!(reply["result"]["content"][0]["text"], "UNAVAILABLE");
+    Ok(())
+}
+
 #[tokio::test]
 async fn activity_retention_keeps_newest_rows_and_never_prunes_lifecycle_audit()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -289,6 +427,21 @@ async fn activity_retention_keeps_newest_rows_and_never_prunes_lifecycle_audit()
             .map_err(|e| format!("{e:?}"))?
             .len(),
         100
+    );
+    let stats = store
+        .usage_stats(&actor, None)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(stats.counts.total(), 1000);
+    assert_eq!(stats.counts.ok, 1000);
+    assert_eq!(stats.counts.error, 0);
+    assert_eq!(stats.counts.mean_duration_ms(), Some(1));
+    assert_eq!(
+        stats
+            .by_tool
+            .get(&OperationKind::StartProcess)
+            .map(rdc_server_application::activity::UsageCounts::total),
+        Some(1)
     );
     assert_eq!(store.audit_count().await.map_err(|e| format!("{e:?}"))?, 1);
     Ok(())

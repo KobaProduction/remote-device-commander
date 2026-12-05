@@ -4,7 +4,7 @@ This document records the agreed design. Unless explicitly described in the READ
 
 ## Implementation decision
 
-Build an independent Rust implementation with Remote Desktop Commander-compatible MCP behavior as the reference target. The client, server, protocol implementation, CLI, and OS/integration adapters should use Rust wherever practical. Reuse maintained libraries through application-owned ports instead of implementing every low-level mechanism ourselves. External identity providers remain external; this decision does not introduce a custom authorization server. The [reference register](references.md) records candidate libraries and alternative systems; none has been adopted as the product's upstream or runtime dependency.
+Build an independent Rust console-first remote-access connector. Remote Desktop Commander is a historical UX reference, not a tool/schema/behavior parity target. The owner-approved [native MCP scope](mcp-compatibility.md) keeps shell-accessible operations in the shell and adds only bounded account-scoped diagnostics alongside terminal, binary transfer and opt-in proxy operations. The client, server, protocol implementation, CLI, and OS/integration adapters should use Rust wherever practical. Reuse maintained libraries through application-owned ports instead of implementing every low-level mechanism ourselves. External identity providers remain external; this decision does not introduce a custom authorization server. The [reference register](references.md) records candidate libraries and alternative systems; none has been adopted as the product's upstream or runtime dependency.
 
 Select infrastructure from the current Rust ecosystem, independently of the libraries used by reference applications. The [stack decision](stack.md) selects Tokio/Axum, the official MCP SDK, Tonic/Prost, typed boundary tooling, and SeaORM with SQLite by default and optional PostgreSQL. Selection is documented; these libraries are not yet installed in the bootstrap packages.
 
@@ -57,7 +57,7 @@ The following paths reflect the current service-owned Cargo workspaces and the s
 | `services/server/src/application` / `rdc-server-application` | Server use cases and typed ports |
 | `services/server/src/adapters` / `rdc-server-adapters` | HTTP/MCP/device/identity/persistence/telemetry translation |
 | `services/server/Cargo.toml` + `src/` / `rdc-server` | Server binary, settings and composition |
-| `services/client/src/domain` / `rdc-client-domain` | Device/runtime and terminal/file/search/proxy lifecycle invariants |
+| `services/client/src/domain` / `rdc-client-domain` | Device/runtime and terminal/file/proxy lifecycle invariants |
 | `services/client/src/application` / `rdc-client-application` | Device use cases and typed ports |
 | `services/client/src/adapters` / `rdc-client-adapters` | Feature-scoped OS, transport, credential-store, loopback HTTP and telemetry adapters |
 | `services/client/Cargo.toml` + `src/` / `rdc-client` | Device binary, settings, startup capabilities and composition |
@@ -95,7 +95,7 @@ OS-specific implementations belong in terminal/filesystem/identity adapters. WSS
 - Device registry: approval, metadata, capability inventory, online state and revocation; **no DeviceGroup in MVP**.
 - Access: authenticated caller, existing per-device access, optional shared `AccessSession` as a resource context (not a new membership or permissions system), and integration trust boundary.
 - External identity administration: optional typed directory/provisioning ports, separate from generic login/token verification, with scoped provider adapters and no duplicated credential store.
-- Operations: route terminal and file requests; track operation identity and reconciliation only when asynchronous or uncertain execution needs it. No generic Action entity or registry.
+- Operations: route terminal and file requests; track operation identity and reconciliation only when asynchronous or uncertain execution needs it. No generic Action entity or registry. Diagnostics summarize existing bounded account-owned operation history through its typed persistence port; no extra device command or database.
 - HTTP gateway: follow current device-client `http_proxy` capability; forward only to loopback HTTP/MCP targets. No endpoint registration/approval or extra per-proxy grant in MVP.
 - Presentation: MCP schemas/results and optional operator API/UI over the same use cases.
 

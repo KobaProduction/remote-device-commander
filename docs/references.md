@@ -6,7 +6,7 @@ Research reviewed on 2026-11-09. These notes reflect documentation, repository m
 
 Implement Remote Device Commander ourselves in Rust. The reviewed alternatives do not demonstrate the complete combination of our required MCP behavior, outbound device connections, Windows/Linux/embedded targets, and interchangeable gRPC and WSS + Protobuf transports.
 
-Remote Desktop Commander is the reference for the agent-facing experience: device selection, familiar tool names, terminal sessions, process interaction, output reading, and file operations. Our implementation remains independent of its hosted service and infrastructure. Compatibility must be verified against concrete schemas and behavior; it is not an existing bootstrap feature.
+Remote Desktop Commander is a historical reference for the agent-facing experience. Owner decision 2026-12-05: RDC remains an independent console-first connector, not a drop-in compatible clone. Use standard shell tools for file/search/process operations and keep the [native MCP surface](mcp-compatibility.md) small.
 
 Use Rust for as much of the system as practical: device executable, server, protocol handling, CLI, terminal/filesystem adapters, and integrations. Do not add a required Node.js or Python runtime to managed devices. This does not prohibit OS APIs, system libraries, existing Rust crates, external OIDC providers, or build tooling where justified. The owner has separately selected Vue/TypeScript for the operator web UI; see [frontend](frontend.md). Its build tooling is not a device runtime requirement.
 
@@ -14,9 +14,9 @@ The default is to reuse suitable maintained libraries behind our ports. A refere
 
 The [Rust stack decision](stack.md) evaluates libraries independently of these projects. Distant, Tunshell, and the alternatives below remain mechanism/behavior references; their dependency choices are not our default and their full runtimes are not selected dependencies.
 
-## Primary compatibility references
+## Historical primary references
 
-The complete observed tool inventory, reference profile separation, pinned-source provenance and missing schema/result evidence are owned by [MCP compatibility](mcp-compatibility.md) and the [reference registry](reference/mcp/registry.json). Public local source, observed remote signatures and proprietary hosted behavior are different evidence profiles; none alone establishes drop-in runtime parity.
+Historical tool inventory, profile separation, pinned-source provenance and missing schema/result evidence are preserved in [MCP scope](mcp-compatibility.md) and the [reference registry](reference/mcp/registry.json). They are not active implementation requirements. Public local source, observed remote signatures and proprietary hosted behavior are different evidence profiles; none alone establishes drop-in runtime parity.
 
 ### DesktopCommanderMCP
 
@@ -24,7 +24,7 @@ The complete observed tool inventory, reference profile separation, pinned-sourc
 - [Remote device setup and behavior](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/src/remote-device/README.md)
 - [License](https://github.com/wonderwhy-er/DesktopCommanderMCP/blob/main/LICENSE)
 
-Study public tool schemas and observable behavior, particularly `list_devices`, `start_process`, `interact_with_process`, `read_process_output`, `list_sessions`, and `force_terminate`. Preserve familiar external parameters through the MCP adapter while keeping internal device/session identities typed and distinct from OS PIDs. The local implementation is MIT-licensed and uses the Node.js ecosystem; it is not our intended device runtime.
+Study public tool schemas and observable behavior, particularly `list_devices`, `start_process`, `interact_with_process`, `read_process_output`, `list_sessions`, and `force_terminate`. The native RDC profile deliberately uses explicit device/session UUIDs and its own typed contracts; no legacy parameter adapter or exhaustive parity is required. The local implementation is MIT-licensed and uses the Node.js ecosystem; it is not our intended device runtime.
 
 ### Remote Desktop Commander hosted service
 
