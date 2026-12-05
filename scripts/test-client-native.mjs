@@ -165,7 +165,13 @@ function fixture(root, source, runner) {
     [windows ? 'LOCALAPPDATA' : 'XDG_DATA_HOME']: userHome };
   const pathCheck = windows ? runCommand('where.exe', [name], work, env) : runCommand('sh', ['-c', 'command -v "$1"', 'sh', name], work, env);
   assert.equal(pathCheck.status, 0, 'Fixture PATH lookup failed');
-  assert.equal(realpathSync(pathCheck.stdout.trim().split(/\r?\n/)[0]), realpathSync(installedBinary));
+  const resolvedBinary = realpathSync.native(pathCheck.stdout.trim().split(/\r?\n/)[0]);
+  const actual = statSync(resolvedBinary, { bigint: true });
+  const expected = statSync(installedBinary, { bigint: true });
+  assert.ok(actual.isFile() && expected.isFile());
+  assert.notEqual(expected.ino, 0n, 'Fixture filesystem must expose file identity');
+  assert.equal(actual.dev, expected.dev, 'PATH resolved a different volume');
+  assert.equal(actual.ino, expected.ino, 'PATH resolved a different executable');
   function command(executable, args) {
     if (!runner) return [executable, ...args];
     return [runner, isAbsolute(executable) ? executable : installedBinary, ...args];
@@ -174,7 +180,7 @@ function fixture(root, source, runner) {
     const [exe, ...parameters] = command(executable, args);
     return assertResult(runCommand(exe, parameters, cwd, env), args, succeeds, expected);
   }
-  return { root, binary, installedBinary: realpathSync(pathCheck.stdout.trim().split(/\r?\n/)[0]), portable, work, userHome, env, command, run };
+  return { root, binary, installedBinary: resolvedBinary, portable, work, userHome, env, command, run };
 }
 function main() {
   const [binary, emulator, ...extra] = process.argv.slice(2);
