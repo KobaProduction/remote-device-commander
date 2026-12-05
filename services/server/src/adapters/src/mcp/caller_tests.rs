@@ -78,7 +78,10 @@ pub(super) fn fixture_with_issuer(
             .map_err(|error| format!("{error:?}"))?;
     }
     let inventory = Arc::new(Inventory::new(store.clone(), store.clone(), store.clone()));
-    let routes = Arc::new(LiveRoutes::new(ServerEpochUuid::new(Uuid::new_v4())?));
+    let routes = Arc::new(LiveRoutes::new(
+        ServerEpochUuid::new(Uuid::new_v4())?,
+        store.clone(),
+    ));
     let commands = Arc::new(DeviceCommandGateway::new(routes.clone()));
     let terminals = Arc::new(TerminalControl::new(
         inventory.clone(),
@@ -112,6 +115,7 @@ pub(super) fn fixture_with_issuer(
         terminals,
         files,
         proxy,
+        metrics: crate::telemetry::OperationMetrics::from_global(),
     };
     Ok((configured_tool_routes(tools, config), credentials))
 }

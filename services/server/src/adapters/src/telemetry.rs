@@ -14,6 +14,10 @@ use opentelemetry_sdk::{
 use std::time::Duration;
 use tracing_subscriber::{filter::filter_fn, prelude::*};
 
+pub(crate) mod device;
+mod operations;
+pub use operations::instrument_http;
+pub(crate) use operations::{ChannelEnd, ChannelKind, ChannelMetrics, OperationMetrics, Outcome};
 /// Bounded exporter or SDK failure.
 pub type TelemetryError = Box<dyn std::error::Error + Send + Sync>;
 

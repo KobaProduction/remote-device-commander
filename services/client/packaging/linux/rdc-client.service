@@ -2,15 +2,17 @@
 Description=Remote Device Commander client
 Wants=network-online.target
 After=network-online.target
-ConditionPathExists=/etc/rdc-client/device.env
-ConditionPathExists=/var/lib/rdc-client/device.key
+# A canonical profile or explicit legacy service configuration is required.
+# The client validates the matching key and never initializes in service mode.
+ConditionPathExists=|/var/lib/rdc-client/device.json
+ConditionPathExists=|/etc/rdc-client/device.env
 
 [Service]
 Type=simple
 User=rdc-client
 Group=rdc-client
-WorkingDirectory=/var/lib/rdc-client
-ExecStart=/usr/bin/rdc-client --data-dir /var/lib/rdc-client --config /etc/rdc-client/device.env
+WorkingDirectory=/var/lib/rdc-client/files
+ExecStart=/usr/bin/rdc-client --data-dir /var/lib/rdc-client --config /var/lib/rdc-client/device.json --legacy-config /etc/rdc-client/device.env --file-root /var/lib/rdc-client/files
 UMask=0077
 NoNewPrivileges=true
 Restart=on-failure

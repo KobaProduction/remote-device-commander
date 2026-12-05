@@ -1,5 +1,8 @@
 //! Management HTTP handlers and their single-source `OpenAPI` contract.
-use crate::browser_http::BrowserAccess;
+use crate::{
+    browser_http::BrowserAccess,
+    pairing::{ConfirmError, PairingHub, PairingPreview},
+};
 use axum::{
     Json, Router,
     body::{Body, Bytes},
@@ -76,6 +79,7 @@ pub struct HttpState {
     browser: Option<Arc<BrowserAccess>>,
     terminals: Option<Arc<TerminalQueries>>,
     proxy: Option<Arc<ProxyControl>>,
+    pairing: Option<Arc<PairingHub>>,
 }
 impl HttpState {
     /// Composes a real inventory application and optional explicit service identity.
@@ -87,6 +91,7 @@ impl HttpState {
             browser: None,
             terminals: None,
             proxy: None,
+            pairing: None,
         }
     }
     /// Adds an authorized terminal query service; the caller identity is still verified per request.
@@ -115,6 +120,28 @@ impl HttpState {
     pub fn with_optional_browser(mut self, browser: Option<Arc<BrowserAccess>>) -> Self {
         self.browser = browser;
         self
+    }
+
+    /// Enables the shared persistent-registry pairing and unlink use cases.
+    #[must_use]
+    pub fn with_pairing(mut self, pairing: Option<Arc<PairingHub>>) -> Self {
+        self.pairing = pairing;
+        self
+    }
+
+    fn browser_principal(&self, headers: &HeaderMap, csrf: bool) -> Result<PrincipalRef, ApiError> {
+        if headers.contains_key(axum::http::header::AUTHORIZATION) {
+            return Err(ApiError::unauthenticated());
+        }
+        self.browser
+            .as_ref()
+            .ok_or_else(ApiError::unauthenticated)?
+            .authenticate(headers, csrf)
+            .map_err(|status| match status {
+                StatusCode::FORBIDDEN => ApiError::access_denied(),
+                StatusCode::SERVICE_UNAVAILABLE => ApiError::unavailable(),
+                _ => ApiError::unauthenticated(),
+            })
     }
 
     fn principal(&self, headers: &HeaderMap) -> Result<PrincipalRef, ApiError> {
@@ -167,6 +194,8 @@ pub enum EnrollmentDto {
     Pending,
     /// Approved.
     Approved,
+    /// Temporarily suspended by an administrator.
+    Suspended,
     /// Rejected.
     Rejected,
     /// Revoked.
@@ -249,6 +278,7 @@ impl TryFrom<DeviceView> for DeviceSummary {
             enrollment_status: match view.enrollment_status {
                 EnrollmentStatus::Pending => EnrollmentDto::Pending,
                 EnrollmentStatus::Approved => EnrollmentDto::Approved,
+                EnrollmentStatus::Suspended => EnrollmentDto::Suspended,
                 EnrollmentStatus::Rejected => EnrollmentDto::Rejected,
                 EnrollmentStatus::Revoked => EnrollmentDto::Revoked,
             },
@@ -294,6 +324,8 @@ pub enum ErrorCode {
     CapabilityDisabled,
     /// A dispatched request may have reached the device without a final result.
     OutcomeIndeterminate,
+    /// A pairing or identity conflicts with existing state.
+    OperationConflict,
 }
 /// Safe retry guidance.
 #[derive(Debug, Serialize, ToSchema)]
@@ -840,13 +872,137 @@ async fn gateway_http(
     Ok(response)
 }
 
+#[derive(Deserialize, ToSchema)]
+struct PairingConfirmation {
+    /// Independent one-time code displayed on the device.
+    verification_code: String,
+}
+
+fn pairing_id(path: Result<Path<String>, PathRejection>) -> Result<Uuid, ApiError> {
+    let Path(value) = path.map_err(|_| ApiError::invalid())?;
+    value
+        .parse::<Uuid>()
+        .ok()
+        .filter(|id| !id.is_nil())
+        .ok_or_else(ApiError::invalid)
+}
+
+fn pairing_error(error: ConfirmError) -> ApiError {
+    match error {
+        ConfirmError::Missing => UseCaseError::NotFound.into(),
+        ConfirmError::InvalidCode => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidArgument,
+            "Incorrect verification code",
+            RetryDto::Never,
+        ),
+        ConfirmError::Conflict => ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::OperationConflict,
+            "Device identity already registered",
+            RetryDto::Never,
+        ),
+        ConfirmError::Unavailable => ApiError::unavailable(),
+    }
+}
+
+#[utoipa::path(get, path = "/api/v1/pairings/{pairing_uuid}", operation_id = "getPairing",
+    params(("pairing_uuid" = Uuid, Path, description = "One-time pairing request")),
+    responses((status = 200, body = PairingPreview), (status = 400, body = ErrorEnvelope), (status = 401, body = ErrorEnvelope), (status = 404, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
+    security(("browserCookie" = [])))]
+async fn get_pairing(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<Response, ApiError> {
+    state.browser_principal(&headers, false)?;
+    let id = pairing_id(path)?;
+    let hub = state.pairing.as_ref().ok_or_else(ApiError::unavailable)?;
+    let preview = hub.preview(id).ok_or(UseCaseError::NotFound)?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(preview),
+    )
+        .into_response())
+}
+
+#[utoipa::path(post, path = "/api/v1/pairings/{pairing_uuid}/confirm", operation_id = "confirmPairing",
+    params(("pairing_uuid" = Uuid, Path, description = "One-time pairing request"), ("x-rdc-csrf" = String, Header)),
+    request_body = PairingConfirmation,
+    responses((status = 204), (status = 400, body = ErrorEnvelope), (status = 401, body = ErrorEnvelope), (status = 403, body = ErrorEnvelope), (status = 404, body = ErrorEnvelope), (status = 409, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
+    security(("browserCookie" = [])))]
+async fn confirm_pairing(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    path: Result<Path<String>, PathRejection>,
+    body: Result<Json<PairingConfirmation>, axum::extract::rejection::JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let principal = state.browser_principal(&headers, true)?;
+    let id = pairing_id(path)?;
+    let Json(body) = body.map_err(|_| ApiError::invalid())?;
+    let hub = state.pairing.as_ref().ok_or_else(ApiError::unavailable)?;
+    hub.confirm(id, &body.verification_code, principal)
+        .await
+        .map_err(pairing_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(delete, path = "/api/v1/devices/{device_uuid}", operation_id = "unlinkDevice",
+    params(("device_uuid" = Uuid, Path, description = "Device to remove from this account"), ("x-rdc-csrf" = String, Header)),
+    responses((status = 204), (status = 400, body = ErrorEnvelope), (status = 401, body = ErrorEnvelope), (status = 403, body = ErrorEnvelope), (status = 404, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
+    security(("browserCookie" = [])))]
+async fn unlink_device(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let principal = state.browser_principal(&headers, true)?;
+    let device = DeviceUuid::new(pairing_id(path)?).map_err(|_| ApiError::invalid())?;
+    let hub = state.pairing.as_ref().ok_or_else(ApiError::unavailable)?;
+    hub.remove_from_account(&principal, device)
+        .await
+        .map_err(|error| {
+            if error == rdc_server_application::registry::RegistryError::NotFound {
+                ApiError::from(UseCaseError::NotFound)
+            } else {
+                ApiError::unavailable()
+            }
+        })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(delete, path = "/api/v1/devices", operation_id = "unlinkAllDevices",
+    params(("x-rdc-csrf" = String, Header)),
+    responses((status = 204), (status = 400, body = ErrorEnvelope), (status = 401, body = ErrorEnvelope), (status = 403, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
+    security(("browserCookie" = [])))]
+async fn unlink_all_devices(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let principal = state.browser_principal(&headers, true)?;
+    let hub = state.pairing.as_ref().ok_or_else(ApiError::unavailable)?;
+    hub.remove_all_from_account(&principal)
+        .await
+        .map_err(|error| {
+            if error == rdc_server_application::registry::RegistryError::Invalid {
+                ApiError::invalid()
+            } else {
+                ApiError::unavailable()
+            }
+        })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Builds actual handlers and derives `OpenAPI` from the same registrations.
 #[must_use = "use the registered router and derived schema"]
 pub fn router(state: HttpState) -> (Router, OpenApi) {
     let (router, mut api) = OpenApiRouter::<HttpState>::new()
-        .routes(routes!(list_devices))
+        .routes(routes!(list_devices, unlink_all_devices))
         .routes(routes!(get_device))
         .routes(routes!(list_terminals))
+        .routes(routes!(get_pairing))
+        .routes(routes!(confirm_pairing))
+        .routes(routes!(unlink_device))
         .split_for_parts();
     api.info = utoipa::openapi::Info::new(
         "Remote Device Commander management API",

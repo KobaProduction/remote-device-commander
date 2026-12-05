@@ -86,6 +86,19 @@ impl AccessGrantRepository for MemoryStore {
                 .any(|g| g.permits(principal, device_uuid)))
         })
     }
+
+    fn active_incarnation<'a>(
+        &'a self,
+        principal: &'a PrincipalRef,
+        device_uuid: DeviceUuid,
+    ) -> PortFuture<'a, Option<rdc_server_domain::GrantIncarnation>> {
+        Box::pin(async move {
+            Ok(self
+                .permits(principal, device_uuid)
+                .await?
+                .then_some(rdc_server_domain::GrantIncarnation::LEGACY))
+        })
+    }
 }
 impl ConnectionDirectory for MemoryStore {
     fn projection(&self, device_uuid: DeviceUuid) -> PortFuture<'_, ConnectionProjection> {

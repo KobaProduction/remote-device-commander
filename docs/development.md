@@ -126,6 +126,30 @@ fixture**, not proof of remote Windows/Linux hardware interoperability or
 public OAuth deployment. The test remains opt-in rather than adding
 platform-specific process orchestration to Windows CI.
 
+## Opt-in actual operational telemetry acceptance
+
+After building the current native debug server and client in the shared
+`target/` cache, run:
+
+```sh
+python3 scripts/test-live-telemetry.py
+RDC_E2E_TELEMETRY_WSS=1 python3 scripts/test-live-telemetry.py
+```
+
+The first command launches an isolated actual server and a local OTLP/HTTP
+JSON receiver. It checks success/error tool outcomes, authenticated and denied
+HTTP requests, counts/latency, correlated server traces and logs, payload
+redaction, SIGTERM flush, and continued MCP operation with a collector that
+returns HTTP 503. The second additionally runs the existing signed-key
+TLS/WSS E2E with telemetry enabled and verifies control/data admission,
+connect/disconnect events, channel lifetime, final active-channel counts and
+an explicit revoked-key reconnect denial. It requires the Linux E2E
+prerequisites and built native binaries. Use `RDC_E2E_SERVER_BINARY` only for
+an explicitly selected debug server. Neither fixture reads production
+credentials or calls a production collector. These tests are server-side
+operational evidence, not proof of device-originated OTLP or deployed SigNoz
+acceptance.
+
 ## Test-driven development
 
 New behavior in the Rust client, Rust server and Vue frontend follows **red -> green -> refactor**. This is the owner's selected development method, starting with the first functional slice; it does not authorize broad implementation before the architecture gate.

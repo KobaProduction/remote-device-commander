@@ -78,6 +78,63 @@
             "browserCookie": []
           }
         ]
+      },
+      "delete": {
+        "operationId": "unlinkAllDevices",
+        "parameters": [
+          {
+            "name": "x-rdc-csrf",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "browserCookie": []
+          }
+        ]
       }
     },
     "/api/v1/devices/{device_uuid}": {
@@ -146,6 +203,82 @@
           {
             "serviceBearer": []
           },
+          {
+            "browserCookie": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "unlinkDevice",
+        "parameters": [
+          {
+            "name": "device_uuid",
+            "in": "path",
+            "description": "Device to remove from this account",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "x-rdc-csrf",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
           {
             "browserCookie": []
           }
@@ -227,6 +360,172 @@
           {
             "serviceBearer": []
           },
+          {
+            "browserCookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/pairings/{pairing_uuid}": {
+      "get": {
+        "operationId": "getPairing",
+        "parameters": [
+          {
+            "name": "pairing_uuid",
+            "in": "path",
+            "description": "One-time pairing request",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "browserCookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/pairings/{pairing_uuid}/confirm": {
+      "post": {
+        "operationId": "confirmPairing",
+        "parameters": [
+          {
+            "name": "pairing_uuid",
+            "in": "path",
+            "description": "One-time pairing request",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "x-rdc-csrf",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingConfirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
           {
             "browserCookie": []
           }
@@ -354,6 +653,7 @@
         "enum": [
           "pending",
           "approved",
+          "suspended",
           "rejected",
           "revoked"
         ]
@@ -368,7 +668,8 @@
           "NOT_FOUND",
           "DEVICE_UNAVAILABLE",
           "CAPABILITY_DISABLED",
-          "OUTCOME_INDETERMINATE"
+          "OUTCOME_INDETERMINATE",
+          "OPERATION_CONFLICT"
         ]
       },
       "ErrorDetails": {
@@ -445,6 +746,64 @@
           "linux",
           "unknown"
         ]
+      },
+      "PairingConfirmation": {
+        "type": "object",
+        "required": [
+          "verification_code"
+        ],
+        "properties": {
+          "verification_code": {
+            "type": "string",
+            "description": "Independent one-time code displayed on the device."
+          }
+        }
+      },
+      "PairingPreview": {
+        "type": "object",
+        "description": "Descriptive facts from the proved device, not authorization claims.",
+        "required": [
+          "device_uuid",
+          "hostname",
+          "os",
+          "architecture",
+          "os_version",
+          "cpu_model",
+          "memory_bytes",
+          "logical_cpus",
+          "client_version"
+        ],
+        "properties": {
+          "architecture": {
+            "type": "string"
+          },
+          "client_version": {
+            "type": "string"
+          },
+          "cpu_model": {
+            "type": "string"
+          },
+          "device_uuid": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "logical_cpus": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "memory_bytes": {
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "os_version": {
+            "type": "string"
+          }
+        }
       },
       "PlatformDto": {
         "type": "object",

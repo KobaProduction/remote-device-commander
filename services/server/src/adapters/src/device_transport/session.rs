@@ -137,7 +137,7 @@ impl Session {
     }
 
     pub(super) async fn received(&mut self, frame: v1::Envelope) -> Result<(), TransportError> {
-        self.checked(&frame)?;
+        self.checked(&frame).await?;
         if let Some(v1::envelope::Payload::Heartbeat(heartbeat)) = frame.payload {
             if heartbeat.sequence <= self.last_sequence {
                 return Err(TransportError::InvalidFrame);
@@ -172,7 +172,7 @@ impl Session {
         self.state.handler.received(self.lease, frame).await
     }
 
-    pub(super) fn checked(&self, frame: &v1::Envelope) -> Result<(), TransportError> {
+    pub(super) async fn checked(&self, frame: &v1::Envelope) -> Result<(), TransportError> {
         validate_envelope(frame, self.limits).map_err(|_| TransportError::InvalidFrame)?;
         if frame.encoded_len() > self.max_envelope
             || frame.fence.as_ref() != Some(&fence(self.lease))
@@ -180,6 +180,7 @@ impl Session {
                 .state
                 .routes
                 .is_current(self.lease)
+                .await
                 .map_err(|_| TransportError::Unavailable)?
         {
             return Err(TransportError::InvalidFrame);
@@ -202,6 +203,7 @@ impl Session {
             .state
             .routes
             .is_current(self.lease)
+            .await
             .map_err(|_| TransportError::Unavailable)?
         {
             return Err(TransportError::Unauthenticated);

@@ -94,6 +94,8 @@ pub enum EnrollmentStatus {
     Pending,
     /// The proved identity is approved.
     Approved,
+    /// Temporarily disabled by an administrator; identity and grants remain.
+    Suspended,
     /// The enrollment was refused.
     Rejected,
     /// An approved identity was revoked.
@@ -155,17 +157,81 @@ impl DeviceRegistration {
         self.revision += 1;
         Ok(())
     }
-    /// Revokes an approved identity.
+    /// Permanently revokes an approved or suspended identity.
     ///
     /// # Errors
-    /// Rejects identities which are not approved.
+    /// Rejects identities which have never been approved or are already revoked.
     pub fn revoke(&mut self) -> Result<(), DomainError> {
+        if !matches!(
+            self.status,
+            EnrollmentStatus::Approved | EnrollmentStatus::Suspended
+        ) {
+            return Err(DomainError::InvalidTransition);
+        }
+        self.transition(EnrollmentStatus::Revoked)
+    }
+
+    /// Temporarily denies device connections without deleting the identity or grants.
+    ///
+    /// # Errors
+    /// Requires an approved identity and an available revision.
+    pub fn suspend(&mut self) -> Result<(), DomainError> {
         if self.status != EnrollmentStatus::Approved {
             return Err(DomainError::InvalidTransition);
         }
-        self.status = EnrollmentStatus::Revoked;
-        self.revision += 1;
+        self.transition(EnrollmentStatus::Suspended)
+    }
+
+    /// Re-enables a suspended identity; requires a new authenticated route.
+    ///
+    /// # Errors
+    /// Rejects all states other than suspended, including permanent revocation.
+    pub fn resume(&mut self) -> Result<(), DomainError> {
+        if self.status != EnrollmentStatus::Suspended {
+            return Err(DomainError::InvalidTransition);
+        }
+        self.transition(EnrollmentStatus::Approved)
+    }
+
+    fn transition(&mut self, status: EnrollmentStatus) -> Result<(), DomainError> {
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or(DomainError::InvalidTransition)?;
+        self.revision = revision;
+        self.status = status;
         Ok(())
+    }
+
+    /// Rehydrates a persisted registration without replaying lifecycle transitions.
+    ///
+    /// # Errors
+    /// Rejects invalid labels and impossible state/revision combinations.
+    pub fn restore(
+        device_uuid: DeviceUuid,
+        label: String,
+        key: KeyFingerprint,
+        status: EnrollmentStatus,
+        revision: u64,
+    ) -> Result<Self, DomainError> {
+        validate_text(&label, 128)?;
+        let valid = match status {
+            EnrollmentStatus::Pending => revision == 0,
+            EnrollmentStatus::Rejected => revision == 1,
+            EnrollmentStatus::Approved => revision % 2 == 1,
+            EnrollmentStatus::Suspended => revision >= 2 && revision.is_multiple_of(2),
+            EnrollmentStatus::Revoked => revision >= 2,
+        };
+        if !valid {
+            return Err(DomainError::InvalidTransition);
+        }
+        Ok(Self {
+            device_uuid,
+            label,
+            key,
+            status,
+            revision,
+        })
     }
     /// Returns the stable identity.
     #[must_use]
@@ -191,6 +257,20 @@ impl DeviceRegistration {
     #[must_use]
     pub const fn key(&self) -> KeyFingerprint {
         self.key
+    }
+}
+
+/// Durable grant incarnation, compared only within an issuer/subject/device scope.
+/// The nil value is reserved for grants migrated from the historical schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GrantIncarnation(Uuid);
+impl GrantIncarnation {
+    /// Historical or immutable fixture grant incarnation.
+    pub const LEGACY: Self = Self(Uuid::nil());
+    /// Wraps the persisted opaque value; this is not an authentication credential.
+    #[must_use]
+    pub const fn new(value: Uuid) -> Self {
+        Self(value)
     }
 }
 

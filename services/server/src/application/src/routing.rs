@@ -66,6 +66,7 @@ pub trait ConnectionStore: Send + Sync {
     fn accept(
         &self,
         device: VerifiedDevice,
+        registration_revision: u64,
         offer: ConnectionOffer,
         now_ms: u64,
         monotonic_ms: u64,
@@ -110,9 +111,15 @@ impl ConnectionLifecycle {
         offer: ConnectionOffer,
     ) -> Result<ConnectionLease, RoutingError> {
         let now = self.clock.unix_ms();
-        self.verify(device, now).await?;
+        let registration_revision = self.verify(device, now).await?;
         self.connections
-            .accept(device, offer, now, self.clock.monotonic_ms())
+            .accept(
+                device,
+                registration_revision,
+                offer,
+                now,
+                self.clock.monotonic_ms(),
+            )
             .await
             .map_err(Into::into)
     }
@@ -121,7 +128,7 @@ impl ConnectionLifecycle {
     /// # Errors
     /// Rejects expired, revoked, pending or changed-key credentials.
     pub async fn revalidate(&self, device: VerifiedDevice) -> Result<(), RoutingError> {
-        self.verify(device, self.clock.unix_ms()).await
+        self.verify(device, self.clock.unix_ms()).await.map(|_| ())
     }
     /// Revalidates approval/key/expiry before refreshing the current route.
     ///
@@ -154,7 +161,7 @@ impl ConnectionLifecycle {
         self.connections.close_if_current(lease).await?;
         Ok(())
     }
-    async fn verify(&self, device: VerifiedDevice, now_ms: u64) -> Result<(), RoutingError> {
+    async fn verify(&self, device: VerifiedDevice, now_ms: u64) -> Result<u64, RoutingError> {
         if now_ms >= device.expires_unix_ms {
             return Err(RoutingError::Unauthenticated);
         }
@@ -168,6 +175,6 @@ impl ConnectionLifecycle {
         {
             return Err(RoutingError::Unauthenticated);
         }
-        Ok(())
+        Ok(record.registration.revision())
     }
 }

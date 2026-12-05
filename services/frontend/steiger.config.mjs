@@ -9,8 +9,16 @@ export default defineConfig([
     rules: { "fsd/insignificant-slice": "off" },
   },
   {
-    // OIDC login/logout is a security-critical action boundary even with one page consumer.
-    files: ["./src/features/auth-session", "./src/features/auth-session/**"],
+    // Keep independently tested authentication, pairing and account-unlink actions
+    // separate from the inventory page even while it is their only route consumer.
+    files: [
+      "./src/features/auth-session",
+      "./src/features/auth-session/**",
+      "./src/features/device-pairing",
+      "./src/features/device-pairing/**",
+      "./src/features/device-unlink",
+      "./src/features/device-unlink/**",
+    ],
     rules: { "fsd/insignificant-slice": "off" },
   },
 ]);

@@ -5,6 +5,7 @@ mod data;
 #[cfg(test)]
 mod fixture;
 mod grpc;
+mod pairing;
 mod policy;
 mod session;
 mod tls;
@@ -98,6 +99,7 @@ pub struct TransportState {
     handler: Arc<dyn FrameHandler>,
     data: Arc<DataChannelAdmissions>,
     policy: TransportPolicy,
+    pairing: Option<Arc<crate::pairing::PairingHub>>,
 }
 impl TransportState {
     /// Composes already configured application and adapter ports.
@@ -127,12 +129,26 @@ impl TransportState {
         policy: TransportPolicy,
         data: Arc<DataChannelAdmissions>,
     ) -> Arc<Self> {
+        Self::with_data_and_pairing(lifecycle, routes, handler, policy, data, None)
+    }
+
+    /// Compose the optional pairing hub with independent control/data admission.
+    #[must_use]
+    pub fn with_data_and_pairing(
+        lifecycle: Arc<ConnectionLifecycle>,
+        routes: Arc<LiveRoutes>,
+        handler: Arc<dyn FrameHandler>,
+        policy: TransportPolicy,
+        data: Arc<DataChannelAdmissions>,
+        pairing: Option<Arc<crate::pairing::PairingHub>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             lifecycle,
             routes,
             handler,
             data,
             policy,
+            pairing,
         })
     }
 }

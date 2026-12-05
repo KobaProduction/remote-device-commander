@@ -57,6 +57,22 @@ pub trait RegistryStore: DeviceRegistry {
         record: &'a RegisteredDevice,
         csr_sha256: [u8; 32],
     ) -> PortFuture<'a, bool>;
+    /// Atomically inserts an approved identity, its initial owner grant and audit events.
+    /// Returns false when the UUID is already registered, without modifying that identity.
+    fn insert_paired<'a>(
+        &'a self,
+        record: &'a RegisteredDevice,
+        csr_sha256: [u8; 32],
+        principal: &'a PrincipalRef,
+    ) -> PortFuture<'a, bool>;
+    /// Restore only a self-unlinked grant for the same approved key.
+    /// Administrative revocation must never become a recoverable unlink.
+    fn restore_unlinked<'a>(
+        &'a self,
+        device_uuid: DeviceUuid,
+        key: KeyFingerprint,
+        principal: &'a PrincipalRef,
+    ) -> PortFuture<'a, bool>;
     /// Loads the digest approved by the operator.
     fn csr_digest(&self, device_uuid: DeviceUuid) -> PortFuture<'_, Option<[u8; 32]>>;
     /// Persists a lifecycle transition only at the expected revision.
@@ -66,6 +82,16 @@ pub trait RegistryStore: DeviceRegistry {
         expected_revision: u64,
         actor: &'a PrincipalRef,
     ) -> PortFuture<'a, bool>;
+    /// Atomically revokes only the caller's existing active grant, with audit.
+    /// Returns false for absent/inaccessible devices or already removed access.
+    fn unlink_grant<'a>(
+        &'a self,
+        principal: &'a PrincipalRef,
+        device_uuid: DeviceUuid,
+    ) -> PortFuture<'a, bool>;
+    /// Atomically unlinks the caller's active grants (up to 1000), with audit.
+    /// Rejects larger sets without changes; empty sets succeed.
+    fn unlink_all_grants<'a>(&'a self, principal: &'a PrincipalRef) -> PortFuture<'a, ()>;
     /// Atomically writes current device access and its audit event.
     fn set_grant<'a>(
         &'a self,
@@ -74,6 +100,24 @@ pub trait RegistryStore: DeviceRegistry {
         device_uuid: DeviceUuid,
         active: bool,
     ) -> PortFuture<'a, ()>;
+}
+fn pending_record(input: Enrollment) -> Result<(RegisteredDevice, [u8; 32]), RegistryError> {
+    if input.architecture.is_empty()
+        || input.architecture.len() > 128
+        || input.architecture.chars().any(char::is_control)
+    {
+        return Err(RegistryError::Invalid);
+    }
+    let registration = DeviceRegistration::pending(input.device_uuid, input.label, input.key)
+        .map_err(|_| RegistryError::Invalid)?;
+    Ok((
+        RegisteredDevice {
+            registration,
+            os: input.os,
+            architecture: input.architecture,
+        },
+        input.csr_sha256,
+    ))
 }
 /// Revocation must invalidate the current route and dependent streams.
 pub trait RouteRevoker: Send + Sync {
@@ -96,24 +140,57 @@ impl RegistryCommands {
     /// # Errors
     /// Rejects invalid metadata, duplicate UUID or unavailable persistence.
     pub async fn enroll(&self, input: Enrollment) -> Result<(), RegistryError> {
-        if input.architecture.is_empty()
-            || input.architecture.len() > 128
-            || input.architecture.chars().any(char::is_control)
-        {
-            return Err(RegistryError::Invalid);
-        }
-        let registration = DeviceRegistration::pending(input.device_uuid, input.label, input.key)
-            .map_err(|_| RegistryError::Invalid)?;
-        let record = RegisteredDevice {
-            registration,
-            os: input.os,
-            architecture: input.architecture,
-        };
-        if !self.store.insert_pending(&record, input.csr_sha256).await? {
+        let (record, csr_sha256) = pending_record(input)?;
+        if !self.store.insert_pending(&record, csr_sha256).await? {
             return Err(RegistryError::Conflict);
         }
         Ok(())
     }
+    /// Persist a locally accepted, browser-authenticated pairing.
+    ///
+    /// # Errors
+    /// Rejects unavailable persistence or conflicting device identity.
+    pub async fn complete_pairing(
+        &self,
+        confirmed: crate::pairing::ConfirmedPairing,
+    ) -> Result<(), RegistryError> {
+        let (enrollment, principal) = confirmed.into_parts();
+        let (mut record, csr_sha256) = pending_record(enrollment)?;
+        let key = record.registration.key();
+        record
+            .registration
+            .approve(key)
+            .map_err(|_| RegistryError::Conflict)?;
+        if !self
+            .store
+            .insert_paired(&record, csr_sha256, &principal)
+            .await?
+        {
+            return Err(RegistryError::Conflict);
+        }
+        Ok(())
+    }
+
+    /// Completes an explicit browser-confirmed relink of a self-unlinked account.
+    ///
+    /// # Errors
+    /// Rejects different keys, revoked devices, strangers and administrative revocations.
+    pub async fn complete_relink(
+        &self,
+        confirmed: crate::pairing::ConfirmedPairing,
+    ) -> Result<(), RegistryError> {
+        let (enrollment, principal) = confirmed.into_parts();
+        if self
+            .store
+            .restore_unlinked(enrollment.device_uuid, enrollment.key, &principal)
+            .await?
+        {
+            Ok(())
+        } else {
+            Err(RegistryError::Conflict)
+        }
+    }
+
     /// Approves the same recorded CSR and proved public key.
     ///
     /// # Errors
@@ -140,6 +217,39 @@ impl RegistryCommands {
             .map_err(|_| RegistryError::Conflict)?;
         self.save(&record, revision, actor).await
     }
+    /// Removes the authenticated caller's access without revoking other accounts.
+    ///
+    /// # Errors
+    /// Masks absent and inaccessible grants and reports persistence failures.
+    pub async fn unlink(
+        &self,
+        principal: &PrincipalRef,
+        device_uuid: DeviceUuid,
+    ) -> Result<(), RegistryError> {
+        if self.store.unlink_grant(principal, device_uuid).await? {
+            Ok(())
+        } else {
+            Err(RegistryError::NotFound)
+        }
+    }
+
+    /// Removes all active grants of this account, without changing device registrations.
+    ///
+    /// # Errors
+    /// Rejects oversized sets atomically and reports persistence failures.
+    pub async fn unlink_all(&self, principal: &PrincipalRef) -> Result<(), RegistryError> {
+        self.store
+            .unlink_all_grants(principal)
+            .await
+            .map_err(|error| {
+                if error == UseCaseError::InvalidInput {
+                    RegistryError::Invalid
+                } else {
+                    RegistryError::Unavailable
+                }
+            })
+    }
+
     /// Revokes registry authority before invalidating its active route.
     ///
     /// # Errors
@@ -161,6 +271,54 @@ impl RegistryCommands {
             .map_err(|_| RegistryError::Conflict)?;
         self.save(&record, revision, actor).await?;
         self.routes.revoke(device_uuid).await?;
+        Ok(())
+    }
+
+    /// Suspend a previously approved identity while preserving all grants.
+    ///
+    /// # Errors
+    /// Rejects invalid states, revision conflicts and persistence failures.
+    pub async fn suspend(
+        &self,
+        actor: &Administrator,
+        device_uuid: DeviceUuid,
+    ) -> Result<(), RegistryError> {
+        self.change_suspension(actor, device_uuid, true).await
+    }
+
+    /// Allow a suspended identity to establish a fresh authenticated route.
+    ///
+    /// # Errors
+    /// Rejects invalid states, revision conflicts and persistence failures.
+    pub async fn resume(
+        &self,
+        actor: &Administrator,
+        device_uuid: DeviceUuid,
+    ) -> Result<(), RegistryError> {
+        self.change_suspension(actor, device_uuid, false).await
+    }
+
+    async fn change_suspension(
+        &self,
+        actor: &Administrator,
+        device_uuid: DeviceUuid,
+        suspend: bool,
+    ) -> Result<(), RegistryError> {
+        let mut record = self
+            .store
+            .get(device_uuid)
+            .await?
+            .ok_or(RegistryError::NotFound)?;
+        let revision = record.registration.revision();
+        let decision = if suspend {
+            record.registration.suspend()
+        } else {
+            record.registration.resume()
+        };
+        decision.map_err(|_| RegistryError::Conflict)?;
+        self.save(&record, revision, actor).await?;
+        // Durable revision fencing rejects any previous route even when
+        // another server process performs this change.
         Ok(())
     }
     /// Grants or revokes ordinary device access with no proxy-specific permission.

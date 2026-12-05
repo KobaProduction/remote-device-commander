@@ -18,6 +18,8 @@ pub enum AuthPurpose {
     Control,
     /// Auxiliary file and device-local HTTP channel.
     Data,
+    /// First-run pairing, never interchangeable with a live route proof.
+    Pairing,
 }
 
 /// Construct the signed, purpose-separated, versioned challenge bytes.
@@ -39,6 +41,7 @@ pub fn proof_message(
     let purpose_byte = match purpose {
         AuthPurpose::Control => 1,
         AuthPurpose::Data => 2,
+        AuthPurpose::Pairing => 3,
     };
     let mut message = Vec::with_capacity(20 + 1 + CHALLENGE_BYTES + 16);
     message.extend_from_slice(b"RDC-DEVICE-AUTH-v1\0");

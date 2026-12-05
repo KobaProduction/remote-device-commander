@@ -25,6 +25,26 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
+#[cfg(feature = "wss")]
+pub mod pairing;
+
+#[cfg(feature = "wss")]
+fn connection_error(error: &tokio_tungstenite::tungstenite::Error) -> Error {
+    use tokio_tungstenite::tungstenite::Error as WsError;
+    match error {
+        WsError::Io(_) | WsError::ConnectionClosed | WsError::AlreadyClosed => {
+            Error::DeviceUnavailable
+        }
+        WsError::Tls(_) => Error::Unauthenticated,
+        WsError::Http(response)
+            if response.status().as_u16() == 401 || response.status().as_u16() == 403 =>
+        {
+            Error::Unauthenticated
+        }
+        _ => Error::DeviceUnavailable,
+    }
+}
+
 const MAX_FRAME: usize = 1024 * 1024;
 const QUEUE: usize = 16;
 
@@ -108,13 +128,39 @@ impl TlsCredentials {
     /// # Errors
     /// Rejects missing/malformed keys and non-P-256 signing material.
     #[cfg(feature = "wss")]
-    pub async fn from_wss_files(ca: Option<&Path>, key: &Path) -> Result<Self, Error> {
+    pub async fn from_wss_files(
+        ca: Option<&Path>,
+        key: &Path,
+        server: &str,
+        device_uuid: rdc_client_domain::DeviceUuid,
+    ) -> Result<Self, Error> {
         let ca = match ca {
             Some(path) => Some(pem_file(path).await?),
             None => None,
         };
         let key = Zeroizing::new(pem_file(key).await?);
-        Self::from_wss_pem(ca.as_deref(), &key)
+        let device_uuid = uuid::Uuid::from_bytes(device_uuid.bytes()).to_string();
+        let decoded = crate::identity::decode_storage(&key, server, &device_uuid)?;
+        Self::from_wss_pem(ca.as_deref(), &decoded)
+    }
+
+    /// Load a protected native identity document in memory without a separate key file.
+    ///
+    /// # Errors
+    /// Invalid CA, key encoding or OS protection fails closed.
+    #[cfg(feature = "wss")]
+    pub async fn from_wss_document(
+        ca: Option<&Path>,
+        document: &crate::identity::profile::IdentityDocument,
+    ) -> Result<Self, Error> {
+        let ca = match ca {
+            Some(path) => Some(pem_file(path).await?),
+            None => None,
+        };
+        let stored = document.stored_key()?;
+        let decoded =
+            crate::identity::decode_storage(&stored, document.server(), document.device_uuid())?;
+        Self::from_wss_pem(ca.as_deref(), &decoded)
     }
 
     /// Parse application-level device key without requiring an X.509 leaf cert.
@@ -249,6 +295,30 @@ async fn pem_file(path: &Path) -> Result<Vec<u8>, Error> {
         return Err(Error::Unauthenticated);
     }
     Ok(bytes)
+}
+
+/// Accept a self-hosted HTTPS origin or the canonical control WSS endpoint.
+/// No userinfo, query, fragment, or alternate service path is accepted.
+///
+/// # Errors
+/// Returns invalid argument for an unsupported or malformed origin.
+pub fn normalize_server(address: &str) -> Result<String, Error> {
+    if address.len() > 2048
+        || address.contains(['#', '\\'])
+        || address.chars().any(char::is_control)
+    {
+        return Err(Error::InvalidArgument);
+    }
+    let uri: http::Uri = address.parse().map_err(|_| Error::InvalidArgument)?;
+    let result = if uri.scheme_str() == Some("https") && uri.path() == "/" && uri.query().is_none()
+    {
+        let authority = uri.authority().ok_or(Error::InvalidArgument)?;
+        format!("wss://{authority}/device/v1/connect")
+    } else {
+        address.to_owned()
+    };
+    validate_endpoint(TransportKind::Wss, &result)?;
+    Ok(result)
 }
 
 /// Validate the complete transport URL before any DNS or socket operation.
@@ -1724,7 +1794,7 @@ async fn connect_wss(
     )
     .await
     .map_err(|_| Error::DeadlineExceeded)?
-    .map_err(|_| Error::Unauthenticated)?;
+    .map_err(|error| connection_error(&error))?;
     let device_uuid = match hello.payload.as_ref() {
         Some(v1::envelope::Payload::ClientHello(value)) => {
             value.device_uuid.as_ref().ok_or(Error::InvalidArgument)?

@@ -67,9 +67,7 @@ async fn assert_reopened_state_and_revoke(
     Ok(())
 }
 
-async fn assert_single_migration_and_sealed_columns(
-    url: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn assert_migrations_and_sealed_columns(url: &str) -> Result<(), Box<dyn std::error::Error>> {
     let database = Database::connect(url).await?;
     let columns = database
         .query_all_raw(Statement::from_string(
@@ -95,7 +93,7 @@ async fn assert_single_migration_and_sealed_columns(
         ))
         .await?
         .ok_or("missing initial migration")?;
-    assert_eq!(migration.try_get::<i64>("", "total")?, 1);
+    assert_eq!(migration.try_get::<i64>("", "total")?, 3);
     database.close().await?;
     Ok(())
 }
@@ -133,7 +131,7 @@ async fn verify_initial_encrypted_schema(
         .close()
         .await
         .map_err(mapped)?;
-    assert_single_migration_and_sealed_columns(url).await?;
+    assert_migrations_and_sealed_columns(url).await?;
     assert_no_plaintext_in_db(directory)?;
     assert_incorrect_key_denied(url, device_uuid).await?;
     let reopened = Arc::new(
@@ -149,6 +147,534 @@ async fn verify_initial_encrypted_schema(
     assert_eq!(device.registration.label(), "real enrollment");
     assert_eq!(device.architecture, "aarch64");
     Ok(reopened)
+}
+
+fn confirmed_pairing(
+    device_uuid: DeviceUuid,
+    principal: &PrincipalRef,
+) -> Result<rdc_server_application::pairing::ConfirmedPairing, Box<dyn std::error::Error>> {
+    use rdc_server_application::pairing::PendingPairing;
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let mut pending = PendingPairing::new(
+        Enrollment {
+            device_uuid,
+            label: "paired device".into(),
+            key: KeyFingerprint::new([5; 32]),
+            csr_sha256: [6; 32],
+            os: OperatingSystem::Linux,
+            architecture: "x86_64".into(),
+        },
+        now + Duration::from_mins(1),
+    );
+    pending.claim(principal.clone(), now).map_err(mapped)?;
+    pending
+        .confirm(principal, now)
+        .map_err(|error| mapped(error).into())
+}
+
+#[tokio::test]
+async fn only_self_unlinked_grants_can_be_restored_by_the_proved_key()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("registry.db").display()
+    );
+    let store = Arc::new(
+        SeaRegistry::connect_with_key(&url, &"a".repeat(64))
+            .await
+            .map_err(mapped)?,
+    );
+    let commands = RegistryCommands::new(store.clone(), Arc::new(Routes));
+    let device = DeviceUuid::new(uuid::Uuid::new_v4())?;
+    let owner = PrincipalRef::new("issuer-a".into(), "alice".into())?;
+    let other = PrincipalRef::new("issuer-b".into(), "alice".into())?;
+    let admin = Administrator::verified(PrincipalRef::new("fixture".into(), "admin".into())?);
+    commands
+        .complete_pairing(confirmed_pairing(device, &owner)?)
+        .await
+        .map_err(mapped)?;
+    commands
+        .grant(&admin, &other, device, true)
+        .await
+        .map_err(mapped)?;
+    commands.unlink(&owner, device).await.map_err(mapped)?;
+    assert!(!store.permits(&owner, device).await.map_err(mapped)?);
+    assert!(store.permits(&other, device).await.map_err(mapped)?);
+    assert_eq!(
+        commands
+            .complete_relink(confirmed_pairing(device, &other)?)
+            .await,
+        Err(RegistryError::Conflict)
+    );
+    commands
+        .complete_relink(confirmed_pairing(device, &owner)?)
+        .await
+        .map_err(mapped)?;
+    assert!(store.permits(&owner, device).await.map_err(mapped)?);
+    commands.unlink(&owner, device).await.map_err(mapped)?;
+    commands
+        .grant(&admin, &owner, device, false)
+        .await
+        .map_err(mapped)?;
+    assert_eq!(
+        commands
+            .complete_relink(confirmed_pairing(device, &owner)?)
+            .await,
+        Err(RegistryError::Conflict)
+    );
+    commands.unlink(&other, device).await.map_err(mapped)?;
+    commands.revoke(&admin, device).await.map_err(mapped)?;
+    assert_eq!(
+        commands
+            .complete_relink(confirmed_pairing(device, &other)?)
+            .await,
+        Err(RegistryError::Conflict)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn bulk_unlink_preserves_other_accounts_and_administrative_revocations()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("registry.db").display()
+    );
+    let store = Arc::new(
+        SeaRegistry::connect_with_key(&url, &"a".repeat(64))
+            .await
+            .map_err(mapped)?,
+    );
+    let commands = RegistryCommands::new(store.clone(), Arc::new(Routes));
+    let owner = PrincipalRef::new("issuer-a".into(), "alice".into())?;
+    let other = PrincipalRef::new("issuer-b".into(), "alice".into())?;
+    let admin = Administrator::verified(PrincipalRef::new("fixture".into(), "admin".into())?);
+    let a = DeviceUuid::new(uuid::Uuid::new_v4())?;
+    let b = DeviceUuid::new(uuid::Uuid::new_v4())?;
+    let revoked = DeviceUuid::new(uuid::Uuid::new_v4())?;
+    for device in [a, b, revoked] {
+        commands
+            .complete_pairing(confirmed_pairing(device, &owner)?)
+            .await
+            .map_err(mapped)?;
+    }
+    commands
+        .grant(&admin, &other, a, true)
+        .await
+        .map_err(mapped)?;
+    commands
+        .grant(&admin, &owner, revoked, false)
+        .await
+        .map_err(mapped)?;
+    let before = store.audit_count().await.map_err(mapped)?;
+    commands.unlink_all(&owner).await.map_err(mapped)?;
+    assert_eq!(store.audit_count().await.map_err(mapped)?, before + 2);
+    for device in [a, b, revoked] {
+        assert!(!store.permits(&owner, device).await.map_err(mapped)?);
+    }
+    assert!(store.permits(&other, a).await.map_err(mapped)?);
+    commands.unlink_all(&owner).await.map_err(mapped)?;
+    assert_eq!(store.audit_count().await.map_err(mapped)?, before + 2);
+    assert_eq!(
+        commands
+            .complete_relink(confirmed_pairing(revoked, &owner)?)
+            .await,
+        Err(RegistryError::Conflict)
+    );
+    for device in [a, b] {
+        commands
+            .complete_relink(confirmed_pairing(device, &owner)?)
+            .await
+            .map_err(mapped)?;
+        assert!(store.permits(&owner, device).await.map_err(mapped)?);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn grant_incarnation_survives_reopen_but_not_unlink_or_admin_regrant()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("registry.db").display()
+    );
+    let root = "a".repeat(64);
+    let store = Arc::new(
+        SeaRegistry::connect_with_key(&url, &root)
+            .await
+            .map_err(mapped)?,
+    );
+    let writer = Arc::new(
+        SeaRegistry::connect_with_key(&url, &root)
+            .await
+            .map_err(mapped)?,
+    );
+    let commands = RegistryCommands::new(writer, Arc::new(Routes));
+    let owner = PrincipalRef::new("issuer-a".into(), "alice".into())?;
+    let other = PrincipalRef::new("issuer-b".into(), "alice".into())?;
+    let admin = Administrator::verified(PrincipalRef::new("fixture".into(), "admin".into())?);
+    let device = DeviceUuid::new(uuid::Uuid::new_v4())?;
+    commands
+        .complete_pairing(confirmed_pairing(device, &owner)?)
+        .await
+        .map_err(mapped)?;
+    commands
+        .grant(&admin, &other, device, true)
+        .await
+        .map_err(mapped)?;
+    let first = active_grant(&store, &owner, device).await?;
+    let other_first = active_grant(&store, &other, device).await?;
+    assert_ne!(first, rdc_server_domain::GrantIncarnation::LEGACY);
+    commands.unlink(&owner, device).await.map_err(mapped)?;
+    assert_eq!(
+        store
+            .active_incarnation(&owner, device)
+            .await
+            .map_err(mapped)?,
+        None
+    );
+    commands
+        .complete_relink(confirmed_pairing(device, &owner)?)
+        .await
+        .map_err(mapped)?;
+    let second = active_grant(&store, &owner, device).await?;
+    assert_ne!(first, second);
+    commands
+        .grant(&admin, &owner, device, false)
+        .await
+        .map_err(mapped)?;
+    commands
+        .grant(&admin, &owner, device, true)
+        .await
+        .map_err(mapped)?;
+    let third = active_grant(&store, &owner, device).await?;
+    assert_ne!(first, third);
+    assert_ne!(second, third);
+    assert_eq!(
+        store
+            .active_incarnation(&other, device)
+            .await
+            .map_err(mapped)?,
+        Some(other_first)
+    );
+    commands.unlink_all(&owner).await.map_err(mapped)?;
+    commands
+        .complete_relink(confirmed_pairing(device, &owner)?)
+        .await
+        .map_err(mapped)?;
+    let fourth = active_grant(&store, &owner, device).await?;
+    assert_ne!(third, fourth);
+    let reopened = SeaRegistry::connect_with_key(&url, &root)
+        .await
+        .map_err(mapped)?;
+    assert_eq!(
+        reopened
+            .active_incarnation(&owner, device)
+            .await
+            .map_err(mapped)?,
+        Some(fourth)
+    );
+    assert_eq!(
+        reopened
+            .active_incarnation(&other, device)
+            .await
+            .map_err(mapped)?,
+        Some(other_first)
+    );
+    reopened.close().await.map_err(mapped)?;
+    Ok(())
+}
+
+async fn active_grant(
+    store: &SeaRegistry,
+    principal: &PrincipalRef,
+    device: DeviceUuid,
+) -> Result<rdc_server_domain::GrantIncarnation, Box<dyn std::error::Error>> {
+    Ok(store
+        .active_incarnation(principal, device)
+        .await
+        .map_err(mapped)?
+        .ok_or("missing active grant")?)
+}
+
+#[tokio::test]
+async fn separate_admin_writer_suspends_and_resumes_without_reviving_old_routes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use rdc_server_adapters::live_routes::{LiveRoutes, SystemClock};
+    use rdc_server_application::{
+        Capabilities, ConnectionDirectory,
+        routing::{ConnectionLifecycle, ConnectionOffer, RoutingError, VerifiedDevice},
+        terminals::CurrentTerminalRoute,
+    };
+    use rdc_server_domain::route::{DeviceBootUuid, ServerEpochUuid};
+    let directory = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("registry.db").display()
+    );
+    let root = "a".repeat(64);
+    let store = Arc::new(
+        SeaRegistry::connect_with_key(&url, &root)
+            .await
+            .map_err(mapped)?,
+    );
+    let writer = Arc::new(
+        SeaRegistry::connect_with_key(&url, &root)
+            .await
+            .map_err(mapped)?,
+    );
+    let commands = RegistryCommands::new(writer, Arc::new(Routes));
+    let owner = PrincipalRef::new("fixture".into(), "owner".into())?;
+    let administrator =
+        Administrator::verified(PrincipalRef::new("fixture".into(), "admin".into())?);
+    let device_uuid = DeviceUuid::new(uuid::Uuid::new_v4())?;
+    commands
+        .complete_pairing(confirmed_pairing(device_uuid, &owner)?)
+        .await
+        .map_err(mapped)?;
+    let grant = active_grant(&store, &owner, device_uuid).await?;
+    let before = store.audit_count().await.map_err(mapped)?;
+    let key = store
+        .get(device_uuid)
+        .await
+        .map_err(mapped)?
+        .ok_or("missing device")?
+        .registration
+        .key();
+    let routes = Arc::new(LiveRoutes::new(
+        ServerEpochUuid::new(uuid::Uuid::new_v4())?,
+        store.clone(),
+    ));
+    let lifecycle = ConnectionLifecycle::new(
+        store.clone(),
+        routes.clone(),
+        Arc::new(SystemClock::default()),
+    );
+    let device = VerifiedDevice {
+        device_uuid,
+        key,
+        expires_unix_ms: u64::MAX,
+    };
+    let offer = ConnectionOffer {
+        boot_uuid: DeviceBootUuid::new(uuid::Uuid::new_v4())?,
+        capabilities: Capabilities {
+            terminal: true,
+            files: true,
+            http_proxy: true,
+        },
+    };
+    let first = lifecycle.connect(device, offer).await.map_err(mapped)?;
+    commands
+        .suspend(&administrator, device_uuid)
+        .await
+        .map_err(mapped)?;
+    assert_eq!(
+        lifecycle.connect(device, offer).await,
+        Err(RoutingError::Unauthenticated)
+    );
+    // No route lookup/heartbeat between the two decisions: the old lease must
+    // be rejected even when the approved state has already returned.
+    commands
+        .resume(&administrator, device_uuid)
+        .await
+        .map_err(mapped)?;
+    assert!(!routes.is_current(first).await.map_err(mapped)?);
+    assert_eq!(routes.current(device_uuid).await.map_err(mapped)?, None);
+    assert!(!routes.projection(device_uuid).await.map_err(mapped)?.online);
+    assert_eq!(active_grant(&store, &owner, device_uuid).await?, grant);
+    let second = lifecycle.connect(device, offer).await.map_err(mapped)?;
+    assert!(second.generation > first.generation);
+    commands
+        .suspend(&administrator, device_uuid)
+        .await
+        .map_err(mapped)?;
+    assert!(!routes.projection(device_uuid).await.map_err(mapped)?.online);
+    commands
+        .revoke(&administrator, device_uuid)
+        .await
+        .map_err(mapped)?;
+    assert_eq!(
+        commands.resume(&administrator, device_uuid).await,
+        Err(RegistryError::Conflict)
+    );
+    assert_final_revocation(&store, device_uuid, key).await?;
+    assert_eq!(store.audit_count().await.map_err(mapped)?, before + 4);
+    assert_eq!(active_grant(&store, &owner, device_uuid).await?, grant);
+    Ok(())
+}
+
+async fn assert_final_revocation(
+    store: &SeaRegistry,
+    device_uuid: DeviceUuid,
+    key: KeyFingerprint,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let record = store
+        .get(device_uuid)
+        .await
+        .map_err(mapped)?
+        .ok_or("missing registration")?
+        .registration;
+    assert_eq!(record.status(), EnrollmentStatus::Revoked);
+    assert_eq!(record.revision(), 5);
+    assert_eq!(record.key(), key);
+    Ok(())
+}
+
+#[tokio::test]
+async fn bulk_unlink_rolls_back_all_grants_when_later_audit_fails()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("registry.db").display()
+    );
+    let store = Arc::new(
+        SeaRegistry::connect_with_key(&url, &"a".repeat(64))
+            .await
+            .map_err(mapped)?,
+    );
+    let commands = RegistryCommands::new(store.clone(), Arc::new(Routes));
+    let owner = PrincipalRef::new("fixture".into(), "owner".into())?;
+    let a = DeviceUuid::new("10000000-0000-4000-8000-000000000001".parse()?)?;
+    let b = DeviceUuid::new("10000000-0000-4000-8000-000000000002".parse()?)?;
+    for device in [a, b] {
+        commands
+            .complete_pairing(confirmed_pairing(device, &owner)?)
+            .await
+            .map_err(mapped)?;
+    }
+    let before = store.audit_count().await.map_err(mapped)?;
+    let fixture_db = Database::connect(&url).await?;
+    fixture_db.execute_unprepared("CREATE TRIGGER reject_second_unlink BEFORE INSERT ON audit_event WHEN NEW.kind = 'access.unlinked' AND NEW.device_uuid = '10000000-0000-4000-8000-000000000002' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END").await?;
+    fixture_db.close().await?;
+    assert_eq!(
+        commands.unlink_all(&owner).await,
+        Err(RegistryError::Unavailable)
+    );
+    for device in [a, b] {
+        assert!(store.permits(&owner, device).await.map_err(mapped)?);
+    }
+    assert_eq!(store.audit_count().await.map_err(mapped)?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn confirmed_pairing_persists_approval_and_only_the_confirmed_account_atomically()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("registry.db").display()
+    );
+    let store = Arc::new(
+        SeaRegistry::connect_with_key(&url, &"a".repeat(64))
+            .await
+            .map_err(mapped)?,
+    );
+    let commands = RegistryCommands::new(store.clone(), Arc::new(Routes));
+    let device_uuid = DeviceUuid::new("10000000-0000-4000-8000-000000000001".parse()?)?;
+    let alice = PrincipalRef::new("issuer-a".into(), "alice".into())?;
+    let stranger = PrincipalRef::new("issuer-b".into(), "alice".into())?;
+    commands
+        .complete_pairing(confirmed_pairing(device_uuid, &alice)?)
+        .await
+        .map_err(mapped)?;
+    assert_eq!(
+        store
+            .get(device_uuid)
+            .await
+            .map_err(mapped)?
+            .ok_or("missing device")?
+            .registration
+            .status(),
+        EnrollmentStatus::Approved
+    );
+    assert!(store.permits(&alice, device_uuid).await.map_err(mapped)?);
+    assert!(
+        !store
+            .permits(&stranger, device_uuid)
+            .await
+            .map_err(mapped)?
+    );
+    assert_eq!(
+        commands
+            .complete_pairing(confirmed_pairing(device_uuid, &stranger)?)
+            .await,
+        Err(RegistryError::Conflict)
+    );
+    assert!(
+        !store
+            .permits(&stranger, device_uuid)
+            .await
+            .map_err(mapped)?
+    );
+    assert_eq!(store.audit_count().await.map_err(mapped)?, 2);
+    drop(commands);
+    Arc::try_unwrap(store)
+        .map_err(|_| "unexpected store reference")?
+        .close()
+        .await
+        .map_err(mapped)?;
+    let reopened = SeaRegistry::connect_with_key(&url, &"a".repeat(64))
+        .await
+        .map_err(mapped)?;
+    assert!(
+        reopened
+            .permits(&alice, device_uuid)
+            .await
+            .map_err(mapped)?
+    );
+    assert_eq!(
+        reopened
+            .get(device_uuid)
+            .await
+            .map_err(mapped)?
+            .ok_or("missing reopened device")?
+            .registration
+            .status(),
+        EnrollmentStatus::Approved
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_pairing_grant_does_not_leave_an_approved_or_pending_device()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("registry.db").display()
+    );
+    let store = Arc::new(
+        SeaRegistry::connect_with_key(&url, &"a".repeat(64))
+            .await
+            .map_err(mapped)?,
+    );
+    let fixture_db = Database::connect(&url).await?;
+    fixture_db.execute_unprepared("CREATE TRIGGER reject_test_grant BEFORE INSERT ON access_grant BEGIN SELECT RAISE(ABORT, 'fixture failure'); END").await?;
+    fixture_db.close().await?;
+    let commands = RegistryCommands::new(store.clone(), Arc::new(Routes));
+    let device_uuid = DeviceUuid::new("10000000-0000-4000-8000-000000000002".parse()?)?;
+    let principal = PrincipalRef::new("issuer".into(), "owner".into())?;
+    assert_eq!(
+        commands
+            .complete_pairing(confirmed_pairing(device_uuid, &principal)?)
+            .await,
+        Err(RegistryError::Unavailable)
+    );
+    assert!(store.get(device_uuid).await.map_err(mapped)?.is_none());
+    assert!(
+        !store
+            .permits(&principal, device_uuid)
+            .await
+            .map_err(mapped)?
+    );
+    assert_eq!(store.audit_count().await.map_err(mapped)?, 0);
+    Ok(())
 }
 
 #[tokio::test]

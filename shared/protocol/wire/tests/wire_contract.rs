@@ -240,6 +240,7 @@ fn valid_output() -> v1::TerminalOutput {
 fn result_frame(state: v1::OperationState, result: v1::command_result::Result) -> v1::Envelope {
     routed(v1::envelope::Payload::CommandResult(Box::new(
         v1::CommandResult {
+            handler_duration_us: None,
             state: state.into(),
             result: Some(result),
         },

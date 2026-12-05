@@ -28,11 +28,16 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::telemetry::{ChannelEnd, ChannelKind, ChannelMetrics, OperationMetrics, Outcome};
+
 #[derive(Clone)]
 struct AppState {
     transport: Arc<TransportState>,
     shutdown: CancellationToken,
     auth_budget: AuthBudget,
+    pairing_budget: Arc<Semaphore>,
+    operations: OperationMetrics,
+    channels: ChannelMetrics,
 }
 
 async fn upgrade(
@@ -51,12 +56,44 @@ async fn upgrade(
         .on_upgrade(move |socket| handle(socket, state))
 }
 
+async fn upgrade_pairing(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if headers.contains_key(axum::http::header::ORIGIN) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(hub) = state.transport.pairing.clone() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(permit) = state.pairing_budget.clone().try_acquire_owned() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    ws.max_message_size(20_480)
+        .max_frame_size(20_480)
+        .write_buffer_size(0)
+        .max_write_buffer_size(32_768)
+        .on_upgrade(move |socket| async move {
+            let _permit = permit;
+            let _ = state
+                .operations
+                .observe(
+                    "wss",
+                    "pairing_exchange",
+                    super::pairing::handle(socket, hub, state.auth_budget, state.shutdown),
+                    transport_outcome,
+                )
+                .await;
+        })
+}
+
 async fn send_outgoing(
     socket: &mut WebSocket,
     session: &Session,
     frame: rdc_protocol_wire::v1::Envelope,
 ) -> Result<(), TransportError> {
-    session.checked(&frame)?;
+    session.checked(&frame).await?;
     tokio::time::timeout(
         Duration::from_secs(5),
         socket.send(Message::Binary(frame.encode_to_vec().into())),
@@ -97,54 +134,97 @@ async fn attach_session(
     Some((session, receiver))
 }
 
+fn transport_outcome<T>(result: &Result<T, TransportError>) -> Outcome {
+    match result {
+        Ok(_) => Outcome::Ok,
+        Err(TransportError::Unauthenticated) => Outcome::Denied,
+        Err(TransportError::InvalidFrame) => Outcome::Rejected,
+        Err(TransportError::Unavailable) => Outcome::Error,
+    }
+}
+
+fn admission_outcome<T>(result: Option<&T>) -> Outcome {
+    if result.is_some() {
+        Outcome::Ok
+    } else {
+        Outcome::Rejected
+    }
+}
+
+fn channel_end(error: TransportError) -> ChannelEnd {
+    match error {
+        TransportError::Unauthenticated => ChannelEnd::AuthorizationLost,
+        TransportError::InvalidFrame => ChannelEnd::InvalidFrame,
+        TransportError::Unavailable => ChannelEnd::Unavailable,
+    }
+}
+
 async fn drive_session(
     socket: &mut WebSocket,
     session: &mut Session,
     mut receiver: mpsc::Receiver<rdc_protocol_wire::v1::Envelope>,
     shutdown: &CancellationToken,
-) {
+) -> ChannelEnd {
     let mut tick = tokio::time::interval(Duration::from_secs(5));
     loop {
         let result = tokio::select! {
-            () = shutdown.cancelled() => break,
+            () = shutdown.cancelled() => return ChannelEnd::Shutdown,
             _ = tick.tick() => session.tick().await,
             frame = receiver.recv() => match frame {
                 Some(frame) => send_outgoing(socket, session, frame).await,
-                None => break,
+                None => return ChannelEnd::RouteClosed,
             },
             message = socket.recv() => match message {
+                Some(Ok(Message::Close(_))) | None => return ChannelEnd::PeerClosed,
                 Some(Ok(message)) => receive_incoming(session, message).await,
-                _ => break,
+                Some(Err(_)) => return ChannelEnd::SocketError,
             },
         };
-        if result.is_err() {
-            break;
+        if let Err(error) = result {
+            return channel_end(error);
         }
     }
 }
 
 async fn handle(mut socket: WebSocket, state: AppState) {
-    let Ok(peer) = authenticate(
-        &mut socket,
-        &state.transport,
-        &state.auth_budget,
-        AuthPurpose::Control,
-    )
-    .await
+    let Ok(peer) = state
+        .operations
+        .observe(
+            "wss",
+            "control_auth",
+            authenticate(
+                &mut socket,
+                &state.transport,
+                &state.auth_budget,
+                AuthPurpose::Control,
+            ),
+            transport_outcome,
+        )
+        .await
     else {
         return;
     };
-    let Some((mut session, receiver)) = attach_session(&mut socket, peer, state.transport).await
+    let Some((mut session, receiver)) = state
+        .operations
+        .observe(
+            "wss",
+            "control_attach",
+            attach_session(&mut socket, peer, state.transport),
+            |result| admission_outcome(result.as_ref()),
+        )
+        .await
     else {
         return;
     };
-    drive_session(&mut socket, &mut session, receiver, &state.shutdown).await;
+    let channel = state.channels.attached(ChannelKind::Control);
+    let end = drive_session(&mut socket, &mut session, receiver, &state.shutdown).await;
     let _ = tokio::time::timeout(
         Duration::from_millis(500),
         socket.send(Message::Close(None)),
     )
     .await;
     session.detached().await;
+    channel.close(end);
 }
 
 async fn upgrade_data(
@@ -179,7 +259,7 @@ async fn data_session(
         .data
         .candidate_route(peer, &frame, Instant::now())
         .ok()?;
-    if !state.transport.routes.is_current(candidate).ok()?
+    if !state.transport.routes.is_current(candidate).await.ok()?
         || state.transport.lifecycle.revalidate(peer).await.is_err()
     {
         return None;
@@ -189,7 +269,7 @@ async fn data_session(
         .data
         .attach(peer, &frame, Instant::now())
         .ok()?;
-    if !state.transport.routes.is_current(lease).ok()?
+    if !state.transport.routes.is_current(lease).await.ok()?
         || state.transport.lifecycle.revalidate(peer).await.is_err()
     {
         if let Some(channel) = frame.data_channel_uuid.as_ref() {
@@ -229,6 +309,15 @@ async fn send_next_upload(
     lease: rdc_server_application::routing::ConnectionLease,
     channel: &v1::Uuid,
 ) -> Result<(), TransportError> {
+    if !state
+        .transport
+        .routes
+        .is_current(lease)
+        .await
+        .map_err(|_| TransportError::Unavailable)?
+    {
+        return Err(TransportError::Unauthenticated);
+    }
     let Some(chunk) = state.transport.data.next_upload_chunk(lease, channel)? else {
         return Ok(());
     };
@@ -254,7 +343,25 @@ async fn send_pending_http(
     lease: rdc_server_application::routing::ConnectionLease,
     channel: &v1::Uuid,
 ) -> Result<(), TransportError> {
+    if !state
+        .transport
+        .routes
+        .is_current(lease)
+        .await
+        .map_err(|_| TransportError::Unavailable)?
+    {
+        return Err(TransportError::Unauthenticated);
+    }
     for _ in 0..4 {
+        if !state
+            .transport
+            .routes
+            .is_current(lease)
+            .await
+            .map_err(|_| TransportError::Unavailable)?
+        {
+            return Err(TransportError::Unauthenticated);
+        }
         let Some(request) =
             state
                 .transport
@@ -309,6 +416,15 @@ async fn send_pending_http_cancels(
     lease: rdc_server_application::routing::ConnectionLease,
     channel: &v1::Uuid,
 ) -> Result<(), TransportError> {
+    if !state
+        .transport
+        .routes
+        .is_current(lease)
+        .await
+        .map_err(|_| TransportError::Unavailable)?
+    {
+        return Err(TransportError::Unauthenticated);
+    }
     for _ in 0..4 {
         let Some(cancel) = state.transport.data.next_file_cancel(lease, channel)? else {
             break;
@@ -368,6 +484,7 @@ async fn receive_data_frame(
             .transport
             .routes
             .is_current(lease)
+            .await
             .map_err(|_| TransportError::Unavailable)?
     {
         return Err(TransportError::Unauthenticated);
@@ -445,6 +562,15 @@ async fn send_pending_http_credits(
     lease: rdc_server_application::routing::ConnectionLease,
     channel: &v1::Uuid,
 ) -> Result<(), TransportError> {
+    if !state
+        .transport
+        .routes
+        .is_current(lease)
+        .await
+        .map_err(|_| TransportError::Unavailable)?
+    {
+        return Err(TransportError::Unauthenticated);
+    }
     while let Some(credit) = state.transport.data.next_http_credit(lease, channel)? {
         let frame = v1::DataEnvelope {
             version: Some(v1::ProtocolVersion { major: 1, minor: 0 }),
@@ -470,6 +596,9 @@ async fn reap_data_streams(
     lease: rdc_server_application::routing::ConnectionLease,
     channel: &v1::Uuid,
 ) -> bool {
+    if state.transport.routes.is_current(lease).await.ok() != Some(true) {
+        return false;
+    }
     let now = Instant::now();
     state
         .transport
@@ -503,7 +632,7 @@ async fn revalidate_data_connection(
     channel: &v1::Uuid,
 ) -> bool {
     state.transport.data.attached(lease, channel).is_ok()
-        && state.transport.routes.is_current(lease).ok() == Some(true)
+        && state.transport.routes.is_current(lease).await.ok() == Some(true)
         && state.transport.lifecycle.revalidate(peer).await.is_ok()
 }
 
@@ -513,7 +642,7 @@ async fn drive_data(
     state: &AppState,
     lease: rdc_server_application::routing::ConnectionLease,
     channel: &v1::Uuid,
-) {
+) -> ChannelEnd {
     if send_next_upload(socket, state, lease, channel)
         .await
         .is_err()
@@ -521,60 +650,86 @@ async fn drive_data(
             .await
             .is_err()
     {
-        return;
+        return ChannelEnd::Unavailable;
     }
     let mut auth_tick = tokio::time::interval(Duration::from_secs(5));
     let mut idle_tick = tokio::time::interval(Duration::from_secs(1));
     loop {
-        let result = tokio::select! {
-            () = state.shutdown.cancelled() => break,
-            _ = idle_tick.tick() => reap_data_streams(socket, state, lease, channel).await,
+        tokio::select! {
+            () = state.shutdown.cancelled() => return ChannelEnd::Shutdown,
+            _ = idle_tick.tick() => {
+                if !reap_data_streams(socket, state, lease, channel).await {
+                    return ChannelEnd::IdleOrUnavailable;
+                }
+            },
             _ = auth_tick.tick() => {
-                revalidate_data_connection(peer, state, lease, channel).await
+                if !revalidate_data_connection(peer, state, lease, channel).await {
+                    return ChannelEnd::RevalidationFailed;
+                }
             }
             message = socket.recv() => match message {
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => true,
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
                 Some(Ok(Message::Binary(bytes))) => {
-                    receive_data_frame(socket, peer, state, lease, channel, &bytes)
-                        .await.is_ok()
+                    if let Err(error) = receive_data_frame(socket, peer, state, lease, channel, &bytes).await {
+                        return channel_end(error);
+                    }
                 }
-                _ => false,
+                Some(Ok(Message::Close(_))) | None => return ChannelEnd::PeerClosed,
+                Some(Ok(_)) => return ChannelEnd::InvalidFrame,
+                Some(Err(_)) => return ChannelEnd::SocketError,
             },
-        };
-        if !result {
-            break;
         }
     }
 }
 
 async fn handle_data(mut socket: WebSocket, state: AppState) {
-    let Ok(peer) = authenticate(
-        &mut socket,
-        &state.transport,
-        &state.auth_budget,
-        AuthPurpose::Data,
-    )
-    .await
+    let Ok(peer) = state
+        .operations
+        .observe(
+            "wss",
+            "data_auth",
+            authenticate(
+                &mut socket,
+                &state.transport,
+                &state.auth_budget,
+                AuthPurpose::Data,
+            ),
+            transport_outcome,
+        )
+        .await
     else {
         return;
     };
-    if !state
-        .transport
-        .data
-        .has_pending(peer.device_uuid, Instant::now())
-    {
-        return;
-    }
-    let Some((lease, channel)) = data_session(&mut socket, peer, &state).await else {
+    let Some((lease, channel)) = state
+        .operations
+        .observe(
+            "wss",
+            "data_attach",
+            async {
+                if !state
+                    .transport
+                    .data
+                    .has_pending(peer.device_uuid, Instant::now())
+                {
+                    return None;
+                }
+                data_session(&mut socket, peer, &state).await
+            },
+            |result| admission_outcome(result.as_ref()),
+        )
+        .await
+    else {
         return;
     };
-    drive_data(&mut socket, peer, &state, lease, &channel).await;
+    let observation = state.channels.attached(ChannelKind::Data);
+    let end = drive_data(&mut socket, peer, &state, lease, &channel).await;
     state.transport.data.detach(lease, &channel);
     let _ = tokio::time::timeout(
         Duration::from_millis(500),
         socket.send(Message::Close(None)),
     )
     .await;
+    observation.close(end);
 }
 
 /// Serve two binary WebSocket channels behind Coolify TLS termination.
@@ -589,10 +744,14 @@ pub async fn serve_wss(
     let app = Router::new()
         .route("/device/v1/connect", get(upgrade))
         .route("/device/v1/data", get(upgrade_data))
+        .route("/device/v1/pair", get(upgrade_pairing))
         .with_state(AppState {
             transport: state,
             shutdown: shutdown.clone(),
             auth_budget: Arc::new(Semaphore::new(64)),
+            pairing_budget: Arc::new(Semaphore::new(32)),
+            operations: OperationMetrics::from_global(),
+            channels: ChannelMetrics::from_global(),
         });
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown.cancelled_owned())
@@ -728,7 +887,10 @@ mod data_wss_tests {
                 ConnectionProjection::default(),
             )
             .map_err(|e| format!("{e:?}"))?;
-        let routes = Arc::new(LiveRoutes::new(ServerEpochUuid::new(uuid::Uuid::new_v4())?));
+        let routes = Arc::new(LiveRoutes::new(
+            ServerEpochUuid::new(uuid::Uuid::new_v4())?,
+            registry.clone(),
+        ));
         let lifecycle = Arc::new(ConnectionLifecycle::new(
             registry,
             routes.clone(),
@@ -1140,7 +1302,12 @@ mod data_wss_tests {
             got_file_cancel = true;
         }
         assert!(got_file_cancel, "cancel was never delivered to client");
-        assert!(routes.is_current(lease).map_err(|e| format!("{e:?}"))?);
+        assert!(
+            routes
+                .is_current(lease)
+                .await
+                .map_err(|e| format!("{e:?}"))?
+        );
 
         // Consuming the nonce removes upgrade eligibility for this device.
         let mut late = dial(port, "/device/v1/data", &device_key, device_id).await?;
@@ -1151,7 +1318,11 @@ mod data_wss_tests {
 
         control.close(None).await?;
         tokio::time::timeout(Duration::from_secs(3), async {
-            while routes.is_current(lease).map_err(|e| format!("{e:?}"))? {
+            while routes
+                .is_current(lease)
+                .await
+                .map_err(|e| format!("{e:?}"))?
+            {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
             Ok::<(), String>(())

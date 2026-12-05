@@ -10,6 +10,7 @@ pub mod live_routes;
 pub mod mcp;
 pub mod memory;
 pub mod oidc;
+pub mod pairing;
 pub mod persistence;
 pub mod proxy_gateway;
 pub mod telemetry;

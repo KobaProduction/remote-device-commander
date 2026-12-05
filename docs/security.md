@@ -231,11 +231,58 @@ Integration trust must be configured explicitly, not inferred from a private net
 
 ## Enrollment and revocation
 
-On first enrollment the client generates a device UUID and key pair, stores private material with restrictive OS permissions, and requests enrollment with its public identity and minimal descriptive metadata. An authenticated operator approves the device. Any pairing code/token must be short-lived, single-use, bound to the enrollment, and resistant to guessing/replay.
+On first enrollment the client generates a device UUID and key pair, stores private material with restrictive OS permissions, and requests enrollment with its public identity and minimal descriptive metadata. Self-service pairing uses a separate `/device/v1/pair` WSS socket, fresh purpose-separated P-256 proof, and a verified CSR with the same key. No command route exists before approval. A random transaction UUID identifies the browser preview; an independent 40-bit code is delivered only on the proved device socket, kept as a digest server-side, and never included in the URL or preview. Pending requests expire after ten minutes, have at most five incorrect code attempts, and are limited to 32 simultaneous pairing sockets and one pending transaction per device. The browser confirms through its authenticated same-origin session and CSRF boundary. The registry approval and initial grant are atomic. Pairing is disabled without a configured browser identity provider; pre-approved devices retain their existing key-based route.
+
+Self-unlink deactivates only the caller's grant and records an explicit recovery marker. The `--pair` flow uses fresh proof and browser confirmation to restore only the same issuer/subject's self-unlinked grant on the same approved key. Migration M0002 defaults existing recovery markers to false, and administrator grant/revoke operations clear that marker. Device revocation is never undone by pairing. The one-time code is intended for the local operator console only; private keys, provider tokens and pairing codes must not be sent to telemetry.
 
 After approval, WSS authenticates the registered P-256 public key with an independent per-socket ECDSA-SHA256 signature over a cryptographically random nonce and device UUID. Control/data purposes cannot reuse proofs; no X.509 client certificate or separate RDC server certificate is required for WSS. An established route has a bounded 24-hour proof lifetime, with ongoing registry/revocation checks. The device authenticates Coolify's HTTPS origin through verified TLS; no insecure fallback is permitted. The bounded proof scheme has local integration evidence but requires independent security review, real ingress testing, key-rotation recovery design and hardening before production.
 
 Revocation blocks new connections and further commands on existing connections within a documented bounded interval. Reinstallation/rekeying requires an explicit recovery/enrollment path; hardware fingerprints do not silently recover trust.
+
+The existing privileged local operator CLI also supports reversible administrative
+suspension: `suspend-device` changes Approved to Suspended and
+`resume-device` changes Suspended to Approved. Permanent revoke is allowed
+from either of these states and cannot be undone by resume or pairing.
+Suspension preserves the key, CSR and all account grants. The persisted
+registration revision advances for each decision, with a matching audit
+event in the same transaction. The old route retains its original revision;
+dispatch, projections and control/data frame handling consult the current
+approved registration and reject mismatched revisions, including rapid
+suspend/resume by another process. A resumed device must authenticate a new
+route. Idle control/data channels also revalidate on their existing periodic
+checks. Registry errors fail closed. These checks do not make persistence
+and network/OS effects one atomic operation, or guarantee rollback/termination
+of actions already executed. No new browser administrator or ordinary
+AccessGrant authority is granted by this change. Review of this candidate and
+its physical deployment remain separate gates. Do not mix prior server/CLI
+versions with registrations that have undergone suspension/resume; older
+decoders do not understand the new state or higher revision values.
+
+For ordinary account-grant removal, the server rechecks current access
+before terminal dispatch and before returning terminal query/output results.
+If access cannot be confirmed after a mutation was dispatched, report
+`OUTCOME_INDETERMINATE` without disclosing the terminal result. Do not retry
+automatically: an already executed OS action cannot be rolled back by
+revocation. Shared managed terminal resources remain available to other
+authorized callers. File transfers recheck before data admission, while
+waiting for transfer progress, and before returning results or completing
+upload publication; loss of access after publication is indeterminate.
+HTTP proxy readers revalidate even while waiting for the first response
+head, and before delivering response events; observed revocation cancels
+the affected stream rather than the shared socket. Migration M0003 adds a
+persisted opaque grant incarnation without altering active grants or recovery
+markers. Historical grants start with the nil incarnation; creation, explicit
+administrative grant/revoke, self-unlink (including bulk) and relink assign a
+fresh value in the same transaction. An admitted operation compares its
+captured incarnation within the exact issuer/subject/device scope, so a
+rapid unlink and regrant cannot validate an old result or keep an observed
+old transfer/HTTP stream authorized. New explicitly admitted requests can
+use the new grant. Old servers or administrative writers that do not rotate
+the incarnation must not write the migrated registry concurrently. This is
+not an atomic grant-to-OS-dispatch fence: checks and device effects remain
+separate, data already delivered cannot be recalled, and already-running
+OS actions are not rolled back. Shared terminal processes are not killed
+on account unlink.
 
 ## OS and capability boundaries
 

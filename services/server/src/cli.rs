@@ -60,6 +60,16 @@ enum Command {
         #[arg(long)]
         revoke: bool,
     },
+    /// Temporarily disable an approved device without deleting keys or grants.
+    SuspendDevice {
+        #[arg(long)]
+        device_uuid: String,
+    },
+    /// Re-enable a suspended device; it must authenticate a fresh connection.
+    ResumeDevice {
+        #[arg(long)]
+        device_uuid: String,
+    },
     /// Commit device revocation; active channels revalidate within five seconds.
     RevokeDevice {
         #[arg(long)]
@@ -103,6 +113,10 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             subject,
             revoke,
         } => crate::administration::grant(&device_uuid, issuer, subject, revoke).await,
+        Command::SuspendDevice { device_uuid } => {
+            crate::administration::suspend(&device_uuid).await
+        }
+        Command::ResumeDevice { device_uuid } => crate::administration::resume(&device_uuid).await,
         Command::RevokeDevice { device_uuid } => crate::administration::revoke(&device_uuid).await,
     }
 }

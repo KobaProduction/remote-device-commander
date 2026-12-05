@@ -16,6 +16,42 @@ fn echo(root: &std::path::Path) -> StartTerminal {
     }
 }
 #[test]
+fn transfer_root_can_be_the_launch_directory_without_exposing_nested_identity() -> Result<(), Error>
+{
+    let root = fixture()?;
+    let profile = root.path().join("rdc-data");
+    std::fs::create_dir(&profile).map_err(|_| Error::Io)?;
+    std::fs::write(profile.join("device.json"), b"synthetic-private").map_err(|_| Error::Io)?;
+    std::fs::write(root.path().join("user.txt"), b"user-data").map_err(|_| Error::Io)?;
+    let mut files = Files::open_with_profile(root.path(), Some(&profile))?;
+    assert_eq!(files.read("user.txt", 0, 100)?, b"user-data");
+    assert_eq!(
+        files.read("rdc-data/device.json", 0, 100),
+        Err(Error::InvalidArgument)
+    );
+    assert!(matches!(
+        files.begin_download("rdc-data/device.json"),
+        Err(Error::InvalidArgument)
+    ));
+    assert!(matches!(
+        files.begin_upload("rdc-data/device.json", 0, [0; 32], true),
+        Err(Error::InvalidArgument)
+    ));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("rdc-data", root.path().join("alias")).map_err(|_| Error::Io)?;
+        assert!(files.begin_download("alias/device.json").is_err());
+        assert!(
+            files
+                .begin_upload("alias/device.json", 0, [0; 32], true)
+                .is_err()
+        );
+    }
+    assert!(Files::open_with_profile(&profile, Some(&profile)).is_err());
+    Ok(())
+}
+
+#[test]
 fn native_pty_runs_and_reaps_owned_short_process() -> Result<(), Error> {
     let root = fixture()?;
     let mut terminals = PortableTerminals::new(2, 65536)?;

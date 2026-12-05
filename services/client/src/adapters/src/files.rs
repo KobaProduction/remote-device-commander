@@ -8,7 +8,7 @@ use rdc_client_domain::{Error, TransferUuid};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const MAX_CHUNK: usize = 256 * 1024;
@@ -43,6 +43,7 @@ struct Download {
 /// Root-confined bounded transfer store. Live checkpoints never survive a boot.
 pub struct Files {
     root: Dir,
+    private_directory: Option<PathBuf>,
     uploads: BTreeMap<TransferUuid, Upload>,
     downloads: BTreeMap<TransferUuid, Download>,
 }
@@ -85,20 +86,90 @@ fn relative(path: &str) -> Result<&Path, Error> {
     Ok(path)
 }
 
+fn path_within(path: &Path, prefix: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let mut candidate = path.components();
+        prefix.components().all(|part| {
+            candidate.next().is_some_and(|other| {
+                other.as_os_str().to_string_lossy().to_lowercase()
+                    == part.as_os_str().to_string_lossy().to_lowercase()
+            })
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        path.starts_with(prefix)
+    }
+}
+
 impl Files {
     /// Open an operator-configured root once at startup through a capability API.
     ///
     /// # Errors
     /// Returns a typed failure for invalid input, denied policy or an unsuccessful adapter operation.
     pub fn open(root: &Path) -> Result<Self, Error> {
-        let root =
-            Dir::open_ambient_dir(root, cap_std::ambient_authority()).map_err(|_| Error::Io)?;
+        Self::open_with_profile(root, None)
+    }
+
+    /// Open a transfer root while excluding a nested runtime profile from ordinary file operations.
+    /// This does not sandbox terminal commands, which retain the client's OS privileges.
+    ///
+    /// # Errors
+    /// Rejects inaccessible directories and using the private profile itself as a transfer root.
+    pub fn open_with_profile(root: &Path, profile: Option<&Path>) -> Result<Self, Error> {
+        let canonical = std::fs::canonicalize(root).map_err(|_| Error::Io)?;
+        let private_directory = profile
+            .map(|path| std::fs::canonicalize(path).map_err(|_| Error::Io))
+            .transpose()?
+            .and_then(|path| path.strip_prefix(&canonical).ok().map(Path::to_path_buf));
+        if private_directory
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            return Err(Error::InvalidArgument);
+        }
+        let root = Dir::open_ambient_dir(&canonical, cap_std::ambient_authority())
+            .map_err(|_| Error::Io)?;
         Ok(Self {
             root,
+            private_directory,
             uploads: BTreeMap::new(),
             downloads: BTreeMap::new(),
         })
     }
+    fn check_private(&self, path: &Path) -> Result<(), Error> {
+        if self
+            .private_directory
+            .as_ref()
+            .is_some_and(|private| path_within(path, private))
+        {
+            return Err(Error::InvalidArgument);
+        }
+        Ok(())
+    }
+
+    fn checked_existing(&self, value: &str) -> Result<PathBuf, Error> {
+        let path = relative(value)?;
+        self.check_private(path)?;
+        let resolved = self.root.canonicalize(path).map_err(|_| Error::Io)?;
+        self.check_private(&resolved)?;
+        Ok(resolved)
+    }
+
+    fn upload_parent(&self, path: &Path) -> Result<Dir, Error> {
+        self.check_private(path)?;
+        let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        else {
+            return self.root.try_clone().map_err(|_| Error::Io);
+        };
+        let resolved = self.root.canonicalize(parent).map_err(|_| Error::Io)?;
+        self.check_private(&resolved)?;
+        self.root.open_dir(resolved).map_err(|_| Error::Io)
+    }
+
     /// Begin one bounded binary upload with size/hash and explicit overwrite policy.
     ///
     /// # Errors
@@ -120,14 +191,7 @@ impl Files {
             .and_then(|name| name.to_str())
             .ok_or(Error::InvalidArgument)?
             .to_owned();
-        let parent = match path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            Some(parent) => self.root.open_dir(parent),
-            None => self.root.try_clone(),
-        }
-        .map_err(|_| Error::Io)?;
+        let parent = self.upload_parent(path)?;
         if !overwrite && parent.try_exists(&destination).map_err(|_| Error::Io)? {
             return Err(Error::TransferConflict);
         }
@@ -249,7 +313,10 @@ impl Files {
         if maximum == 0 || maximum > MAX_CHUNK {
             return Err(Error::InvalidArgument);
         }
-        let mut file = self.root.open(relative(path)?).map_err(|_| Error::Io)?;
+        let mut file = self
+            .root
+            .open(self.checked_existing(path)?)
+            .map_err(|_| Error::Io)?;
         let metadata = file.metadata().map_err(|_| Error::Io)?;
         if !metadata.is_file() || offset > metadata.len() {
             return Err(Error::InvalidArgument);
@@ -272,7 +339,10 @@ impl Files {
         if self.downloads.len() + self.uploads.len() >= 4 {
             return Err(Error::ResourceExhausted);
         }
-        let mut file = self.root.open(relative(path)?).map_err(|_| Error::Io)?;
+        let mut file = self
+            .root
+            .open(self.checked_existing(path)?)
+            .map_err(|_| Error::Io)?;
         let metadata = file.metadata().map_err(|_| Error::Io)?;
         if !metadata.is_file() || metadata.len() > MAX_FILE {
             return Err(Error::ResourceExhausted);

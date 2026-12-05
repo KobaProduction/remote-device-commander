@@ -3,11 +3,20 @@
 set -Eeuo pipefail
 trap 'echo "package lifecycle assertion failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
-if [[ $# != 4 ]]; then
-    echo "usage: $0 deb|rpm|apk PREDECESSOR CANDIDATE PORTABLE" >&2
+if [[ $# != 4 && $# != 5 ]]; then
+    echo "usage: $0 deb|rpm|apk PREDECESSOR CANDIDATE PORTABLE [--booted-systemd]" >&2
     exit 2
 fi
 format=$1
+booted_systemd=false
+if [[ $# == 5 ]]; then
+    [[ "$5" == --booted-systemd ]]
+    if [[ "$format" == apk || "$(cat /proc/1/comm)" != systemd || ! -d /run/systemd/system ]]; then
+        echo "booted-systemd acceptance requires a disposable systemd guest" >&2
+        exit 2
+    fi
+    booted_systemd=true
+fi
 # Alpine BusyBox realpath does not recognize the GNU end-of-options marker.
 # CI supplies absolute paths; reject option-like or relative inputs explicitly.
 for input in "$2" "$3" "$4"; do
@@ -111,12 +120,79 @@ check_installed() {
 }
 
 check_fixture() {
-    [[ "$(cat /var/lib/rdc-client/device.key)" == installer-fixture ]]
-    [[ "$(stat -c '%U:%G:%a' /var/lib/rdc-client/device.key)" == rdc-client:rdc-client:600 ]]
+    [[ "$(sha256sum /var/lib/rdc-client/device.json | cut -d ' ' -f1)" == "$original_profile_hash" ]]
+    [[ "$(stat -c '%U:%G:%a' /var/lib/rdc-client/device.json)" == rdc-client:rdc-client:600 ]]
+    [[ ! -e /var/lib/rdc-client/device.key && ! -e /var/lib/rdc-client/device.csr ]]
     [[ "$(cat /etc/rdc-client/device.env)" == installer-config-fixture ]]
     [[ "$(stat -c '%U:%G:%a' /etc/rdc-client/device.env)" == root:rdc-client:640 ]]
     [[ "$(cat /var/lib/rdc-client/files/installer-fixture)" == installer-file-fixture ]]
     [[ "$(id -u rdc-client)" == "$original_uid" ]]
+}
+
+# Run the actual installed executable under its package-owned OS account.
+# This is an offline profile check, not a booted init-system test.
+run_as_client() {
+    if command -v runuser >/dev/null 2>&1; then
+        runuser -u rdc-client -- /bin/sh -c "$1"
+    else
+        su -s /bin/sh -c "$1" rdc-client
+    fi
+}
+
+check_service_profile() {
+    run_as_client 'cd /var/lib/rdc-client/files && exec /usr/bin/rdc-client --init --data-dir /var/lib/rdc-client --config /var/lib/rdc-client/device.json --legacy-config /etc/rdc-client/device.env --file-root /var/lib/rdc-client/files'
+    check_fixture
+}
+
+# The optional booted test is only run against this script's own fixture.
+# Its endpoint is the reserved fixture.invalid origin, never a real enrollment.
+check_running_systemd() {
+    local pid
+    # Explicit returns also protect assertions inside command substitution,
+    # where Bash does not necessarily inherit errexit.
+    systemctl is-active --quiet rdc-client.service || return 1
+    pid=$(systemctl show -p MainPID --value rdc-client.service) || return 1
+    [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]] || return 1
+    [[ "$(awk '/^Uid:/ {print $2}' "/proc/$pid/status")" == "$original_uid" ]] || return 1
+    [[ "$(readlink -f "/proc/$pid/cwd")" == /var/lib/rdc-client/files ]] || return 1
+    [[ "$(readlink -f "/proc/$pid/exe")" == /usr/bin/rdc-client ]] || return 1
+    printf '%s\n' "$pid"
+}
+
+check_booted_systemd() {
+    local first second third
+    install_candidate
+    [[ "$(installed_version)" == "$new_version" ]]
+    check_installed
+    check_service_profile
+    systemd-analyze verify "$service"
+    systemctl enable rdc-client.service
+    systemctl start rdc-client.service
+    sleep 2
+    first=$(check_running_systemd)
+    journalctl -u rdc-client.service --no-pager -o cat | grep -F '[config] Server: wss://fixture.invalid/device/v1/connect'
+    if journalctl -u rdc-client.service --no-pager -o cat | grep -F 'Verification code:'; then
+        echo "daemon must not emit a pairing code" >&2
+        exit 1
+    fi
+    systemctl restart rdc-client.service
+    sleep 2
+    second=$(check_running_systemd)
+    [[ "$first" != "$second" && ! -d "/proc/$first" ]]
+    check_fixture
+    systemctl stop rdc-client.service
+    if systemctl is-active --quiet rdc-client.service; then exit 1; fi
+    [[ ! -d "/proc/$second" ]]
+    echo "PASS booted systemd start/restart/stop and unchanged identity"
+    systemctl start rdc-client.service
+    sleep 2
+    third=$(check_running_systemd)
+    remove_package
+    if systemctl is-active --quiet rdc-client.service; then exit 1; fi
+    [[ ! -d "/proc/$third" && ! -e /usr/bin/rdc-client && ! -e "$service" ]]
+    [[ ! -L /etc/systemd/system/multi-user.target.wants/rdc-client.service ]]
+    check_fixture
+    echo "PASS active-service removal stops/disables it and preserves user state"
 }
 
 if installed_version >/dev/null 2>&1; then
@@ -133,12 +209,22 @@ esac
 install_first
 [[ "$(installed_version)" == "$old_version" ]]
 check_installed
-[[ ! -e /etc/rdc-client/device.env && ! -e /var/lib/rdc-client/device.key ]]
+[[ ! -e /etc/rdc-client/device.env && ! -e /var/lib/rdc-client/device.key && ! -e /var/lib/rdc-client/device.json ]]
 original_uid=$(id -u rdc-client)
+if "$booted_systemd"; then
+    systemctl start rdc-client.service
+    check_service_disabled
+    [[ ! -e /var/lib/rdc-client/device.json && ! -e /var/lib/rdc-client/device.key ]]
+    echo "PASS unprepared systemd start does not generate an identity"
+fi
 
-# Deliberately invalid fixture data; never enroll or connect to a real device.
-install -m600 -o rdc-client -g rdc-client /dev/null /var/lib/rdc-client/device.key
-printf installer-fixture > /var/lib/rdc-client/device.key
+# Real native identity creation is explicitly requested, offline, as the
+# service user. The package itself must not have created any identity.
+run_as_client 'umask 077; cd /var/lib/rdc-client/files && exec /usr/bin/rdc-client --init --data-dir /var/lib/rdc-client --file-root /var/lib/rdc-client/files --server https://fixture.invalid'
+original_profile_hash=$(sha256sum /var/lib/rdc-client/device.json | cut -d ' ' -f1)
+
+# Preserve an administrator-owned legacy marker and user file. A stale
+# legacy config must not override the already valid canonical JSON.
 install -m640 -o root -g rdc-client /dev/null /etc/rdc-client/device.env
 printf installer-config-fixture > /etc/rdc-client/device.env
 install -m600 -o rdc-client -g rdc-client /dev/null /var/lib/rdc-client/files/installer-fixture
@@ -149,11 +235,11 @@ printf installer-file-fixture > /var/lib/rdc-client/files/installer-fixture
 install_candidate
 [[ "$(installed_version)" == "$new_version" ]]
 check_installed
-check_fixture
+check_service_profile
 install_candidate
 [[ "$(installed_version)" == "$new_version" ]]
 check_installed
-check_fixture
+check_service_profile
 remove_package
 [[ ! -e /usr/bin/rdc-client && ! -e "$service" ]]
 check_fixture
@@ -162,9 +248,12 @@ if [[ "$format" == apk ]]; then
     install_candidate
     [[ "$(installed_version)" == "$new_version" ]]
     check_installed
-    check_fixture
+    check_service_profile
     remove_package
     [[ ! -e /usr/bin/rdc-client && ! -e "$service" ]]
     check_fixture
 fi
-echo "$format install, version upgrade, repeat install and removal passed"
+if "$booted_systemd"; then
+    check_booted_systemd
+fi
+echo "$format install, version upgrade, repeat install, native service profile reuse and removal passed"

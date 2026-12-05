@@ -218,6 +218,7 @@ impl McpTools {
         sid: TerminalSessionUuid,
         options: ReadOptions,
     ) -> Result<Value, TerminalError> {
+        let incarnation = self.inventory.grant_incarnation(caller, device).await?;
         let deadline = Instant::now() + options.wait;
         let mut page = tokio::time::timeout(
             QUERY_BUDGET,
@@ -227,6 +228,9 @@ impl McpTools {
         .map_err(|_| TerminalError::DeviceUnavailable)??;
         while !page.ready && Instant::now() < deadline {
             tokio::time::sleep_until((Instant::now() + POLL_INTERVAL).min(deadline)).await;
+            self.inventory
+                .require_incarnation(caller, device, incarnation)
+                .await?;
             match tokio::time::timeout_at(
                 deadline,
                 self.terminal_sample(caller, device, sid, options),
@@ -237,6 +241,9 @@ impl McpTools {
                 Err(_) => break,
             }
         }
+        self.inventory
+            .require_incarnation(caller, device, incarnation)
+            .await?;
         Ok(page.payload)
     }
 }

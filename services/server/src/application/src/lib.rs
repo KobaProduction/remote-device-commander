@@ -2,11 +2,14 @@
 pub mod control;
 pub mod data_channel;
 pub mod files;
+pub mod pairing;
 pub mod proxy;
 pub mod registry;
 pub mod routing;
 pub mod terminals;
-use rdc_server_domain::{DeviceRegistration, DeviceUuid, EnrollmentStatus, PrincipalRef};
+use rdc_server_domain::{
+    DeviceRegistration, DeviceUuid, EnrollmentStatus, GrantIncarnation, PrincipalRef,
+};
 use std::{future::Future, pin::Pin, sync::Arc};
 
 /// A bounded infrastructure operation.
@@ -101,6 +104,12 @@ pub trait AccessGrantRepository: Send + Sync {
         after: Option<DeviceUuid>,
         limit: usize,
     ) -> PortFuture<'a, Vec<DeviceUuid>>;
+    /// Returns the active grant's durable incarnation; denied grants return None.
+    fn active_incarnation<'a>(
+        &'a self,
+        principal: &'a PrincipalRef,
+        device_uuid: DeviceUuid,
+    ) -> PortFuture<'a, Option<GrantIncarnation>>;
     /// Rechecks current access for ordinary resource reads.
     fn permits<'a>(
         &'a self,
@@ -229,5 +238,53 @@ impl Inventory {
             architecture: record.architecture,
             connection,
         })
+    }
+
+    /// Checks the current caller grant without exposing device metadata.
+    ///
+    /// # Errors
+    /// Masks inaccessible grants and reports repository failure.
+    pub async fn require_access(
+        &self,
+        principal: &PrincipalRef,
+        device_uuid: DeviceUuid,
+    ) -> Result<(), UseCaseError> {
+        if self.access.permits(principal, device_uuid).await? {
+            Ok(())
+        } else {
+            Err(UseCaseError::NotFound)
+        }
+    }
+
+    /// Captures the active grant at the beginning of an operation.
+    ///
+    /// # Errors
+    /// Denies absent grants and fails closed on repository errors.
+    pub async fn grant_incarnation(
+        &self,
+        principal: &PrincipalRef,
+        device_uuid: DeviceUuid,
+    ) -> Result<GrantIncarnation, UseCaseError> {
+        self.access
+            .active_incarnation(principal, device_uuid)
+            .await?
+            .ok_or(UseCaseError::NotFound)
+    }
+
+    /// Rejects operations authorized by a previous grant incarnation.
+    ///
+    /// # Errors
+    /// Denies missing or changed grants and fails closed on repository errors.
+    pub async fn require_incarnation(
+        &self,
+        principal: &PrincipalRef,
+        device_uuid: DeviceUuid,
+        expected: GrantIncarnation,
+    ) -> Result<(), UseCaseError> {
+        if self.grant_incarnation(principal, device_uuid).await? == expected {
+            Ok(())
+        } else {
+            Err(UseCaseError::NotFound)
+        }
     }
 }

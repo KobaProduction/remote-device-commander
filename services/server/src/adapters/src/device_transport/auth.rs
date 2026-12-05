@@ -39,6 +39,32 @@ pub(super) async fn authenticate(
         .clone()
         .try_acquire_owned()
         .map_err(|_| TransportError::Unavailable)?;
+    let device = prove_challenge(socket, purpose).await?;
+    state
+        .lifecycle
+        .revalidate(device)
+        .await
+        .map_err(|_| TransportError::Unauthenticated)?;
+    Ok(device)
+}
+
+/// Fresh cryptographic proof only. Pairing must not establish a route before approval.
+pub(super) async fn prove(
+    socket: &mut WebSocket,
+    budget: &AuthBudget,
+    purpose: AuthPurpose,
+) -> Result<VerifiedDevice, TransportError> {
+    let _permit = budget
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| TransportError::Unavailable)?;
+    prove_challenge(socket, purpose).await
+}
+
+async fn prove_challenge(
+    socket: &mut WebSocket,
+    purpose: AuthPurpose,
+) -> Result<VerifiedDevice, TransportError> {
     let rng = SystemRandom::new();
     let mut nonce = [0u8; CHALLENGE_BYTES];
     rng.fill(&mut nonce)
@@ -92,10 +118,5 @@ pub(super) async fn authenticate(
         key: KeyFingerprint::new(Sha256::digest(&proof.public_key_spki).into()),
         expires_unix_ms,
     };
-    state
-        .lifecycle
-        .revalidate(device)
-        .await
-        .map_err(|_| TransportError::Unauthenticated)?;
     Ok(device)
 }

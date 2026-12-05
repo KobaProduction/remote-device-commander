@@ -70,16 +70,19 @@ impl DeviceChannel for Endpoint {
             }
             session.detached().await;
         });
-        let output = tokio_stream::wrappers::ReceiverStream::new(receiver).map(move |frame| {
-            if frame.fence.as_ref() != Some(&super::session::fence(lease))
-                || !state.routes.is_current(lease).unwrap_or(false)
-                || rdc_protocol_wire::validate_envelope(&frame, limits).is_err()
-            {
-                Err(Status::failed_precondition(
-                    "device route no longer current",
-                ))
-            } else {
-                Ok(frame)
+        let output = tokio_stream::wrappers::ReceiverStream::new(receiver).then(move |frame| {
+            let state = state.clone();
+            async move {
+                if frame.fence.as_ref() != Some(&super::session::fence(lease))
+                    || !state.routes.is_current(lease).await.unwrap_or(false)
+                    || rdc_protocol_wire::validate_envelope(&frame, limits).is_err()
+                {
+                    Err(Status::failed_precondition(
+                        "device route no longer current",
+                    ))
+                } else {
+                    Ok(frame)
+                }
             }
         });
         Ok(Response::new(Box::pin(output)))

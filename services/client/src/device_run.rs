@@ -113,25 +113,59 @@ struct ClientResources {
 
 mod profile;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum LaunchMode {
+    #[default]
+    Run,
+    Once,
+    Init,
+    Local(profile::LocalAction),
+}
+
+fn launch_mode(flag: &str) -> Option<LaunchMode> {
+    match flag {
+        "--once" => Some(LaunchMode::Once),
+        "--init" => Some(LaunchMode::Init),
+        "--status" => Some(LaunchMode::Local(profile::LocalAction::Status)),
+        "--logout" => Some(LaunchMode::Local(profile::LocalAction::Logout)),
+        "--resume" => Some(LaunchMode::Local(profile::LocalAction::Resume)),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IdentityMode {
+    Explicit,
+    Service,
+    Existing,
+    Generated,
+}
+
 struct Settings {
     server: String,
     transport: TransportKind,
     device: DeviceUuid,
     ca: Option<PathBuf>,
     certificate: Option<PathBuf>,
-    key: PathBuf,
+    key: profile::KeySource,
     root: PathBuf,
-    once: bool,
+    working_directory: PathBuf,
+    state_directory: Option<PathBuf>,
+    mode: LaunchMode,
     enable_http_proxy: bool,
     _profile_lock: Option<profile::ProfileLock>,
+    identity: IdentityMode,
+    device_uuid: String,
+    relink: bool,
 }
 
 #[derive(Default)]
 struct LaunchArguments<'a> {
     values: BTreeMap<&'a str, &'a str>,
-    once: bool,
+    mode: LaunchMode,
     enable_http_proxy: bool,
     portable: bool,
+    relink: bool,
 }
 
 impl<'a> LaunchArguments<'a> {
@@ -140,10 +174,17 @@ impl<'a> LaunchArguments<'a> {
         let mut iter = arguments.iter();
         while let Some(argument) = iter.next() {
             let key = argument.as_str();
+            if let Some(mode) = launch_mode(key) {
+                if parsed.mode != LaunchMode::Run {
+                    return Err(Error::InvalidArgument);
+                }
+                parsed.mode = mode;
+                continue;
+            }
             let switch = match key {
-                "--once" => Some(&mut parsed.once),
                 "--enable-http-proxy" => Some(&mut parsed.enable_http_proxy),
                 "--portable" => Some(&mut parsed.portable),
+                "--pair" => Some(&mut parsed.relink),
                 _ => None,
             };
             if let Some(flag) = switch {
@@ -163,6 +204,7 @@ impl<'a> LaunchArguments<'a> {
                     | "--file-root"
                     | "--data-dir"
                     | "--config"
+                    | "--legacy-config"
             ) {
                 return Err(Error::InvalidArgument);
             }
@@ -189,31 +231,73 @@ impl<'a> LaunchArguments<'a> {
         self.values.keys().any(|key| {
             matches!(
                 *key,
-                "--server"
-                    | "--transport"
-                    | "--device-uuid"
-                    | "--client-cert"
-                    | "--client-key"
-                    | "--file-root"
+                "--transport" | "--device-uuid" | "--client-cert" | "--client-key"
             )
         })
     }
 
     fn selects_profile(&self) -> bool {
-        self.portable || self.get("--data-dir").is_some() || self.get("--config").is_some()
+        self.portable
+            || self.get("--data-dir").is_some()
+            || self.get("--config").is_some()
+            || self.get("--legacy-config").is_some()
     }
 }
 
+fn manage_local(action: profile::LocalAction, args: &LaunchArguments<'_>) -> Result<(), Error> {
+    if args.enable_http_proxy
+        || args.relink
+        || args
+            .values
+            .keys()
+            .any(|key| !matches!(*key, "--data-dir" | "--config"))
+    {
+        eprintln!(
+            "Local management accepts only --portable, --data-dir or canonical --config selectors."
+        );
+        return Err(Error::InvalidArgument);
+    }
+    profile::manage(
+        action,
+        args.portable,
+        args.get("--data-dir"),
+        args.get("--config"),
+    )
+}
+
 impl Settings {
+    #[cfg(test)]
     fn parse(arguments: &[String]) -> Result<Self, Error> {
         let args = LaunchArguments::parse(arguments)?;
+        Self::from_arguments(&args)
+    }
+
+    fn from_arguments(args: &LaunchArguments<'_>) -> Result<Self, Error> {
+        if matches!(args.mode, LaunchMode::Local(_)) {
+            return Err(Error::InvalidArgument);
+        }
+        if args.get("--legacy-config").is_some()
+            && !args.get("--config").is_some_and(|path| {
+                std::path::Path::new(path)
+                    .extension()
+                    .is_some_and(|ext| ext == "json")
+            })
+        {
+            return Err(Error::InvalidArgument);
+        }
+        if args.relink && (args.mode == LaunchMode::Init || args.get("--config").is_some()) {
+            return Err(Error::InvalidArgument);
+        }
+        if args.enable_http_proxy && !cfg!(feature = "http-proxy") {
+            return Err(Error::CapabilityDisabled);
+        }
         let settings = if args.uses_explicit_identity() {
-            if args.selects_profile() {
+            if args.selects_profile() || args.mode == LaunchMode::Init || args.relink {
                 return Err(Error::InvalidArgument);
             }
-            Self::explicit(&args)?
+            Self::explicit(args)?
         } else {
-            Self::configured(&args)?
+            Self::configured(args)?
         };
         transport::validate_endpoint(settings.transport, &settings.server)?;
         if settings.enable_http_proxy
@@ -241,16 +325,28 @@ impl Settings {
             device: wire_terminal::parse_device_uuid(args.required("--device-uuid")?)?,
             ca: args.get("--ca-cert").map(PathBuf::from),
             certificate: args.get("--client-cert").map(PathBuf::from),
-            key: args.required("--client-key")?.into(),
+            key: profile::KeySource::Separate(args.required("--client-key")?.into()),
             root,
-            once: args.once,
+            working_directory: std::env::current_dir().map_err(|_| Error::Io)?,
+            state_directory: None,
+            mode: args.mode,
             enable_http_proxy: args.enable_http_proxy,
             _profile_lock: None,
+            identity: IdentityMode::Explicit,
+            device_uuid: args.required("--device-uuid")?.to_owned(),
+            relink: false,
         })
     }
 
     fn configured(args: &LaunchArguments<'_>) -> Result<Self, Error> {
-        let profile = profile::load(args.portable, args.get("--data-dir"), args.get("--config"))?;
+        let profile = profile::load_or_prepare(
+            args.portable,
+            args.get("--data-dir"),
+            args.get("--config"),
+            args.get("--legacy-config"),
+            args.get("--server"),
+            args.get("--file-root"),
+        )?;
         Ok(Self {
             server: profile.server,
             transport: TransportKind::Wss,
@@ -259,9 +355,20 @@ impl Settings {
             certificate: None,
             key: profile.key,
             root: profile.root,
-            once: args.once,
+            working_directory: std::env::current_dir().map_err(|_| Error::Io)?,
+            state_directory: Some(profile.directory),
+            mode: args.mode,
             enable_http_proxy: args.enable_http_proxy,
             _profile_lock: Some(profile.lock),
+            identity: if profile.fresh {
+                IdentityMode::Generated
+            } else if args.get("--config").is_some() {
+                IdentityMode::Service
+            } else {
+                IdentityMode::Existing
+            },
+            device_uuid: profile.device_uuid,
+            relink: args.relink,
         })
     }
 }
@@ -373,6 +480,7 @@ fn rejected(envelope: wire::Envelope, error: Error) -> wire::Envelope {
         trace_context: envelope.trace_context,
         payload: Some(wire::envelope::Payload::CommandResult(Box::new(
             wire::CommandResult {
+                handler_duration_us: None,
                 state: wire::OperationState::Failed.into(),
                 result: Some(wire::command_result::Result::Failure(
                     wire_terminal::failure(error),
@@ -412,7 +520,7 @@ async fn install(
     .map_err(|_| Error::Internal)?
 }
 
-async fn command(
+async fn dispatch_command(
     resources: ClientResources,
     envelope: wire::Envelope,
     root: PathBuf,
@@ -482,6 +590,32 @@ async fn command(
     .map_err(|_| Error::Internal)?
 }
 
+async fn command(
+    resources: ClientResources,
+    envelope: wire::Envelope,
+    root: PathBuf,
+    current: RouteFence,
+    capabilities: &wire::Capabilities,
+    maximum_terminals: u32,
+) -> Result<wire::Envelope, Error> {
+    let started = Instant::now();
+    let mut reply = dispatch_command(
+        resources,
+        envelope,
+        root,
+        current,
+        capabilities,
+        maximum_terminals,
+    )
+    .await?;
+    if let Some(wire::envelope::Payload::CommandResult(result)) = reply.payload.as_mut() {
+        // Monotonic handler time includes local queue/dispatch overhead,
+        // not child-process lifetime or a device wall-clock timestamp.
+        result.handler_duration_us = u64::try_from(started.elapsed().as_micros()).ok();
+    }
+    Ok(reply)
+}
+
 fn proxy_status(enabled: bool) -> &'static str {
     if enabled { "on" } else { "off" }
 }
@@ -505,7 +639,7 @@ async fn connected(
     let mut sequence = 1;
     let mut data_task = DataTask::new();
     connection.send(heartbeat(&route, sequence))?;
-    if settings.once {
+    if settings.mode == LaunchMode::Once {
         let message = tokio::time::timeout(Duration::from_secs(5), connection.receive())
             .await
             .map_err(|_| Error::DeadlineExceeded)??;
@@ -584,7 +718,7 @@ async fn connected(
                                 proxies: Arc::clone(&proxies),
                             },
                             message,
-                            settings.root.clone(),
+                            settings.working_directory.clone(),
                             current,
                             &capabilities,
                             limits.max_terminals
@@ -597,16 +731,143 @@ async fn connected(
     }
 }
 
-pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
-    let settings = Settings::parse(arguments).inspect_err(|_| {
-        eprintln!("Invalid, unavailable or busy client profile. Use --help for the required approved identity and launch options.");
-    })?;
-    let credentials = Arc::new(match settings.transport {
+fn startup_summary(settings: &Settings) {
+    eprintln!("[config] Server: {}", settings.server);
+    eprintln!("[identity] Device UUID: {}", settings.device_uuid);
+    eprintln!(
+        "[identity] Key: {} ({})",
+        settings.key.path().display(),
+        if settings.identity == IdentityMode::Generated {
+            "generated P-256"
+        } else {
+            "existing"
+        }
+    );
+    if settings.identity != IdentityMode::Explicit {
+        eprintln!(
+            "[config] Profile: {}",
+            settings
+                .key
+                .path()
+                .parent()
+                .unwrap_or(settings.key.path())
+                .display()
+        );
+        if settings.identity == IdentityMode::Generated {
+            eprintln!("[identity] Native UUID and signed public enrollment request created.");
+        }
+    }
+    eprintln!(
+        "[config] Working directory: {}",
+        settings.working_directory.display()
+    );
+    eprintln!("[config] File root: {}", settings.root.display());
+    eprintln!(
+        "[config] Platform: {}/{}; HTTP proxy: {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        proxy_status(settings.enable_http_proxy)
+    );
+}
+
+#[cfg(feature = "wss")]
+async fn prepare_pairing(settings: &Settings, credentials: &TlsCredentials) -> Result<(), Error> {
+    use transport::pairing::PairingError;
+    if settings.transport != TransportKind::Wss
+        || !matches!(
+            settings.identity,
+            IdentityMode::Existing | IdentityMode::Generated
+        )
+    {
+        return Ok(());
+    }
+    eprintln!(
+        "[pairing] Checking device registration at {}",
+        settings.server
+    );
+    let saved_csr = match &settings.key {
+        profile::KeySource::Document { document, .. } => Some(document.csr()?),
+        profile::KeySource::Separate(_) => None,
+    };
+    let pairing = transport::pairing::pair(
+        &settings.server,
+        credentials,
+        settings.device,
+        settings.relink,
+        saved_csr.as_deref(),
+        |offer| {
+            // One-time code and URL are only displayed locally to the operator.
+            eprintln!("[pairing] Open this link in your browser and sign in:");
+            eprintln!("{}", offer.url);
+            eprintln!("Verification code: {}", offer.code);
+            eprintln!(
+                "[pairing] Confirm this device within {} seconds. Waiting for approval...",
+                offer.expires_seconds
+            );
+        },
+    );
+    let outcome = tokio::select! {
+        result = pairing => result,
+        signal = tokio::signal::ctrl_c() => {
+            signal.map_err(|_| Error::Io)?;
+            eprintln!("[pairing] Cancelled; the saved device identity is preserved.");
+            return Err(Error::Unauthenticated);
+        }
+    };
+    match outcome {
+        Ok(()) => {
+            eprintln!("[pairing] Device registration approved. Connecting control WSS...");
+            Ok(())
+        }
+        Err(PairingError::Unsupported)
+            if !settings.relink
+                && settings.identity != IdentityMode::Generated
+                && settings.key.legacy_provisioned() =>
+        {
+            eprintln!(
+                "[pairing] Server uses legacy enrollment; checking existing control credentials."
+            );
+            Ok(())
+        }
+        Err(error) => {
+            eprintln!(
+                "[pairing] Registration not completed: {error:?}. Profile preserved; restart to retry. No remote access was enabled by this client."
+            );
+            Err(match error {
+                PairingError::Transport(error) => error,
+                PairingError::Expired => Error::DeadlineExceeded,
+                PairingError::Busy => Error::ResourceExhausted,
+                _ => Error::Unauthenticated,
+            })
+        }
+    }
+}
+
+#[cfg(not(feature = "wss"))]
+async fn prepare_pairing(_settings: &Settings, _credentials: &TlsCredentials) -> Result<(), Error> {
+    Ok(())
+}
+
+async fn credentials(settings: &Settings) -> Result<Arc<TlsCredentials>, Error> {
+    Ok(Arc::new(match settings.transport {
         TransportKind::Wss => {
             if settings.certificate.is_some() {
                 return Err(Error::InvalidArgument);
             }
-            TlsCredentials::from_wss_files(settings.ca.as_deref(), &settings.key).await?
+            match &settings.key {
+                profile::KeySource::Separate(path) => {
+                    TlsCredentials::from_wss_files(
+                        settings.ca.as_deref(),
+                        path,
+                        &settings.server,
+                        settings.device,
+                    )
+                    .await?
+                }
+                profile::KeySource::Document { document, .. } => {
+                    TlsCredentials::from_wss_document(settings.ca.as_deref(), document).await?
+                }
+            }
         }
         TransportKind::Grpc => {
             TlsCredentials::from_files(
@@ -615,20 +876,50 @@ pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
                     .certificate
                     .as_deref()
                     .ok_or(Error::InvalidArgument)?,
-                &settings.key,
+                settings.key.path(),
             )
             .await?
         }
-    });
+    }))
+}
+
+fn runtime_resources(settings: &Settings) -> Result<ClientResources, Error> {
+    Ok(ClientResources {
+        device: Arc::new(Mutex::new(None)),
+        files: Arc::new(Mutex::new(Files::open_with_profile(
+            &settings.root,
+            settings.state_directory.as_deref(),
+        )?)),
+        proxies: Arc::new(Mutex::new(ProxyRoutes::new(settings.enable_http_proxy))),
+    })
+}
+
+pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
+    eprintln!(
+        "Remote Device Commander Client v{}",
+        env!("CARGO_PKG_VERSION")
+    );
+    let args = LaunchArguments::parse(arguments)?;
+    if let LaunchMode::Local(action) = args.mode {
+        return manage_local(action, &args);
+    }
+    let settings = Settings::from_arguments(&args).inspect_err(|_| {
+        eprintln!("Invalid, missing or busy device profile. Use --server https://your-rdc-server on first run; existing profiles must not be overwritten. See --help.");
+    })?;
+    startup_summary(&settings);
+    if let Some(result) = paused_result(&settings) {
+        return result;
+    }
+    let credentials = credentials(&settings).await.inspect_err(|error| {
+        eprintln!("[identity] Unable to load or validate device key: {error:?}");
+    })?;
+    if settings.mode == LaunchMode::Init {
+        eprintln!("[setup] Local profile ready. No server connection was requested.");
+        return Ok(());
+    }
+    let resources = runtime_resources(&settings)?;
+    prepare_pairing(&settings, &credentials).await?;
     let boot = wire_terminal::new_boot_uuid()?;
-    let device = Arc::new(Mutex::new(None));
-    let files = Arc::new(Mutex::new(Files::open(&settings.root)?));
-    let proxies = Arc::new(Mutex::new(ProxyRoutes::new(settings.enable_http_proxy)));
-    let resources = ClientResources {
-        device,
-        files,
-        proxies,
-    };
     let clock = Instant::now();
     let mut reconnect = ReconnectPolicy::default();
     loop {
@@ -673,7 +964,7 @@ pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
             .await
         }
         .await;
-        if settings.once || attempt.is_ok() {
+        if settings.mode == LaunchMode::Once || attempt.is_ok() {
             return attempt;
         }
         reconnect.disconnected(clock.elapsed());
@@ -688,11 +979,29 @@ pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
         }
         let jitter = u64::from(clock.elapsed().subsec_nanos()) ^ u64::from(boot.bytes()[0]);
         let delay = reconnect.next_delay(jitter);
-        eprintln!("device connection unavailable; reconnecting");
+        if let Err(error) = &attempt {
+            eprintln!(
+                "[connection] {}: {error:?}; retrying in {}s",
+                settings.server,
+                delay.as_secs_f32()
+            );
+        }
         tokio::select! {
             signal = tokio::signal::ctrl_c() => { signal.map_err(|_| Error::Io)?; return Ok(()); }
             () = tokio::time::sleep(delay) => {}
         }
+    }
+}
+
+fn paused_result(settings: &Settings) -> Option<Result<(), Error>> {
+    if !settings.key.connection_paused() || settings.mode == LaunchMode::Init {
+        return None;
+    }
+    eprintln!("[connection] Local connection disabled. Run --resume before connecting.");
+    if settings.relink || settings.mode == LaunchMode::Once {
+        Some(Err(Error::Unauthenticated))
+    } else {
+        Some(Ok(()))
     }
 }
 

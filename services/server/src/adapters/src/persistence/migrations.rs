@@ -4,7 +4,7 @@ pub struct Migrator;
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(M0001)]
+        vec![Box::new(M0001), Box::new(M0002), Box::new(M0003)]
     }
 }
 async fn create_audit_event_table(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
@@ -43,6 +43,76 @@ async fn create_audit_event_table(manager: &SchemaManager<'_>) -> Result<(), DbE
         )
         .await?;
     Ok(())
+}
+
+struct M0002;
+impl MigrationName for M0002 {
+    fn name(&self) -> &'static str {
+        "m0002_self_unlink_recovery"
+    }
+}
+#[async_trait::async_trait]
+impl MigrationTrait for M0002 {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(Alias::new("access_grant"))
+                    .add_column(
+                        ColumnDef::new(Alias::new("relink_allowed"))
+                            .boolean()
+                            .not_null()
+                            .default(false),
+                    )
+                    .to_owned(),
+            )
+            .await
+    }
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(Alias::new("access_grant"))
+                    .drop_column(Alias::new("relink_allowed"))
+                    .to_owned(),
+            )
+            .await
+    }
+}
+
+struct M0003;
+impl MigrationName for M0003 {
+    fn name(&self) -> &'static str {
+        "m0003_grant_incarnation"
+    }
+}
+#[async_trait::async_trait]
+impl MigrationTrait for M0003 {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(Alias::new("access_grant"))
+                    .add_column(
+                        ColumnDef::new(Alias::new("incarnation"))
+                            .string_len(36)
+                            .not_null()
+                            .default("00000000-0000-0000-0000-000000000000"),
+                    )
+                    .to_owned(),
+            )
+            .await
+    }
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(Alias::new("access_grant"))
+                    .drop_column(Alias::new("incarnation"))
+                    .to_owned(),
+            )
+            .await
+    }
 }
 
 #[derive(DeriveMigrationName)]
@@ -125,6 +195,120 @@ impl MigrationTrait for M0001 {
             manager
                 .drop_table(Table::drop().table(Alias::new(table)).to_owned())
                 .await?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::persistence::{FieldCipher, SeaRegistry};
+    use rdc_server_application::{AccessGrantRepository, DeviceRegistry, registry::RegistryStore};
+    use rdc_server_domain::{DeviceUuid, EnrollmentStatus, KeyFingerprint, PrincipalRef};
+    use sea_orm::{ConnectionTrait, Database, DbBackend, Statement};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn mapped<T: std::fmt::Debug>(error: T) -> String {
+        format!("{error:?}")
+    }
+
+    async fn seed_legacy_registry(url: &str, root: &str, device_id: &str) -> TestResult {
+        let db = Database::connect(url).await?;
+        Migrator::up(&db, Some(1)).await?;
+        assert!(
+            !SchemaManager::new(&db)
+                .has_column("access_grant", "relink_allowed")
+                .await?
+        );
+        let cipher = FieldCipher::from_hex(root).map_err(mapped)?;
+        db.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "INSERT INTO device_registration (device_uuid,label_ciphertext,key_sha256,csr_sha256,status,revision,os,architecture_ciphertext) VALUES (?,?,?,?,?,?,?,?)",
+            [
+                device_id.into(),
+                cipher.seal(device_id, "label", "legacy-device").map_err(mapped)?.into(),
+                vec![1_u8; 32].into(),
+                vec![2_u8; 32].into(),
+                super::super::status_code(EnrollmentStatus::Approved).into(),
+                1_i64.into(),
+                2_i32.into(),
+                cipher.seal(device_id, "architecture", "x86_64").map_err(mapped)?.into(),
+            ],
+        )).await?;
+        for (issuer, active) in [("issuer-current", true), ("issuer-retired", false)] {
+            db.execute_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "INSERT INTO access_grant (issuer,subject,device_uuid,active) VALUES (?,?,?,?)",
+                [
+                    issuer.into(),
+                    "alice".into(),
+                    device_id.into(),
+                    active.into(),
+                ],
+            ))
+            .await?;
+        }
+        db.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "INSERT INTO audit_event (audit_uuid,recorded_unix_ms,issuer,subject,device_uuid,kind) VALUES (?,?,?,?,?,?)",
+            [uuid::Uuid::new_v4().to_string().into(), 1_i64.into(), "operator".into(), "admin".into(), device_id.into(), "access.revoked".into()],
+        )).await?;
+        db.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn legacy_registry_upgrade_preserves_grants_without_enabling_relink() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            directory.path().join("registry.db").display()
+        );
+        let root = "a".repeat(64);
+        let device = DeviceUuid::new(uuid::Uuid::new_v4())?;
+        seed_legacy_registry(&url, &root, &device.value().to_string()).await?;
+        let owner = PrincipalRef::new("issuer-current".into(), "alice".into())?;
+        let retired = PrincipalRef::new("issuer-retired".into(), "alice".into())?;
+        let key = KeyFingerprint::new([1; 32]);
+        for _ in 0..2 {
+            let store = SeaRegistry::connect_with_key(&url, &root)
+                .await
+                .map_err(mapped)?;
+            let record = store
+                .get(device)
+                .await
+                .map_err(mapped)?
+                .ok_or("missing legacy device")?;
+            assert_eq!(record.registration.status(), EnrollmentStatus::Approved);
+            assert_eq!(record.registration.key(), key);
+            assert_eq!(record.registration.label(), "legacy-device");
+            assert_eq!(record.architecture, "x86_64");
+            assert!(store.permits(&owner, device).await.map_err(mapped)?);
+            assert_eq!(
+                store
+                    .active_incarnation(&owner, device)
+                    .await
+                    .map_err(mapped)?,
+                Some(rdc_server_domain::GrantIncarnation::LEGACY)
+            );
+            assert_eq!(
+                store
+                    .active_incarnation(&retired, device)
+                    .await
+                    .map_err(mapped)?,
+                None
+            );
+            assert!(!store.permits(&retired, device).await.map_err(mapped)?);
+            assert!(
+                !store
+                    .restore_unlinked(device, key, &retired)
+                    .await
+                    .map_err(mapped)?
+            );
+            assert_eq!(store.audit_count().await.map_err(mapped)?, 1);
+            store.close().await.map_err(mapped)?;
         }
         Ok(())
     }

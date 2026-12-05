@@ -10,7 +10,7 @@ use rdc_server_application::{
     files::{DownloadedFile, FileError, FileFuture, FileTransferPort, UploadedFile},
     routing::ConnectionLease,
 };
-use rdc_server_domain::PrincipalRef;
+use rdc_server_domain::{GrantIncarnation, PrincipalRef};
 use sha2::{Digest, Sha256};
 use std::{
     sync::Arc,
@@ -42,6 +42,25 @@ impl DataDownloadGateway {
         }
     }
 
+    async fn require_incarnation(
+        &self,
+        caller: &PrincipalRef,
+        route: ConnectionLease,
+        expected: GrantIncarnation,
+    ) -> Result<(), FileError> {
+        if self
+            .access
+            .active_incarnation(caller, route.device_uuid)
+            .await
+            .map_err(|_| FileError::Unavailable)?
+            == Some(expected)
+        {
+            Ok(())
+        } else {
+            Err(FileError::NotFound)
+        }
+    }
+
     async fn download_owned(
         &self,
         caller: &PrincipalRef,
@@ -49,10 +68,16 @@ impl DataDownloadGateway {
         path: &str,
         maximum_bytes: u64,
     ) -> Result<DownloadedFile, FileError> {
+        let incarnation = self
+            .access
+            .active_incarnation(caller, route.device_uuid)
+            .await
+            .map_err(|_| FileError::Unavailable)?
+            .ok_or(FileError::NotFound)?;
         let status = self.begin(route, path).await?;
         let transfer = status.transfer_uuid.clone().ok_or(FileError::Unavailable)?;
         let result = self
-            .download_started(caller, route, status, maximum_bytes)
+            .download_started(caller, route, incarnation, status, maximum_bytes)
             .await;
         if result.is_err() {
             if let Ok(id) = uuid::Uuid::from_slice(&transfer.value) {
@@ -79,6 +104,7 @@ impl DataDownloadGateway {
         &self,
         caller: &PrincipalRef,
         route: ConnectionLease,
+        incarnation: GrantIncarnation,
         status: v1::TransferStatus,
         maximum_bytes: u64,
     ) -> Result<DownloadedFile, FileError> {
@@ -90,6 +116,7 @@ impl DataDownloadGateway {
         digest.copy_from_slice(&status.sha256);
         let transfer = status.transfer_uuid.ok_or(FileError::Unavailable)?;
         let id = uuid::Uuid::from_slice(&transfer.value).map_err(|_| FileError::Unavailable)?;
+        self.require_incarnation(caller, route, incarnation).await?;
         let (demand, receiver) = self
             .data
             .request_file(route, id, Instant::now())
@@ -112,25 +139,14 @@ impl DataDownloadGateway {
             tokio::select! {
                 result = &mut delivery => break result?,
                 _ = grant_check.tick() => {
-                    if !self.access.permits(caller, route.device_uuid)
-                        .await.map_err(|_| FileError::Unavailable)?
-                    {
-                        return Err(FileError::NotFound);
-                    }
+                    self.require_incarnation(caller, route, incarnation).await?;
                 }
             }
         };
         if <[u8; 32]>::from(Sha256::digest(&payload)) != digest {
             return Err(FileError::IntegrityMismatch);
         }
-        if !self
-            .access
-            .permits(caller, route.device_uuid)
-            .await
-            .map_err(|_| FileError::Unavailable)?
-        {
-            return Err(FileError::NotFound);
-        }
+        self.require_incarnation(caller, route, incarnation).await?;
         Ok(DownloadedFile {
             data: payload,
             sha256: digest,
@@ -185,6 +201,12 @@ impl DataDownloadGateway {
         bytes: Vec<u8>,
         overwrite: bool,
     ) -> Result<UploadedFile, FileError> {
+        let incarnation = self
+            .access
+            .active_incarnation(caller, route.device_uuid)
+            .await
+            .map_err(|_| FileError::Unavailable)?
+            .ok_or(FileError::NotFound)?;
         let size = bytes.len() as u64;
         let digest: [u8; 32] = Sha256::digest(&bytes).into();
         let result = self
@@ -222,7 +244,9 @@ impl DataDownloadGateway {
         if id.is_nil() {
             return Err(FileError::Unavailable);
         }
-        let uploaded = self.upload_started(caller, route, id, bytes).await;
+        let uploaded = self
+            .upload_started(caller, route, incarnation, id, bytes)
+            .await;
         if uploaded.is_err() {
             self.data.cancel_file(route, id);
             let _ = tokio::time::timeout(
@@ -246,9 +270,11 @@ impl DataDownloadGateway {
         &self,
         caller: &PrincipalRef,
         route: ConnectionLease,
+        incarnation: GrantIncarnation,
         transfer: uuid::Uuid,
         bytes: Vec<u8>,
     ) -> Result<(), FileError> {
+        self.require_incarnation(caller, route, incarnation).await?;
         let (demand, result) = self
             .data
             .request_upload(route, transfer, bytes, Instant::now())
@@ -269,23 +295,12 @@ impl DataDownloadGateway {
                     break;
                 }
                 _ = permissions.tick() => {
-                    if !self.access.permits(caller, route.device_uuid)
-                        .await.map_err(|_| FileError::Unavailable)?
-                    {
-                        return Err(FileError::NotFound);
-                    }
+                    self.require_incarnation(caller, route, incarnation).await?;
                 }
                 () = &mut deadline => return Err(FileError::Unavailable),
             }
         }
-        if !self
-            .access
-            .permits(caller, route.device_uuid)
-            .await
-            .map_err(|_| FileError::Unavailable)?
-        {
-            return Err(FileError::NotFound);
-        }
+        self.require_incarnation(caller, route, incarnation).await?;
         let response = self
             .control
             .issue(
@@ -308,6 +323,15 @@ impl DataDownloadGateway {
             )
         {
             return Err(FileError::Unavailable);
+        }
+        // Publication may have completed before access was revoked.
+        // Never invite a blind retry of a potentially committed upload.
+        if self
+            .require_incarnation(caller, route, incarnation)
+            .await
+            .is_err()
+        {
+            return Err(FileError::OutcomeIndeterminate);
         }
         Ok(())
     }

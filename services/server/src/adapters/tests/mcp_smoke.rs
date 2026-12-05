@@ -24,7 +24,10 @@ const TOKEN: &str = "rdc-e2e-test-token-0000000000000000000";
 fn app() -> Result<Router, Box<dyn std::error::Error>> {
     let store = Arc::new(MemoryStore::default());
     let inventory = Arc::new(Inventory::new(store.clone(), store.clone(), store.clone()));
-    let routes = Arc::new(LiveRoutes::new(ServerEpochUuid::new(Uuid::new_v4())?));
+    let routes = Arc::new(LiveRoutes::new(
+        ServerEpochUuid::new(Uuid::new_v4())?,
+        store.clone(),
+    ));
     let commands = Arc::new(DeviceCommandGateway::new(routes.clone()));
     let terminal = Arc::new(TerminalControl::new(
         inventory.clone(),

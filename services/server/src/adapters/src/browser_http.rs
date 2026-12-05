@@ -191,8 +191,14 @@ fn navigation_failure(stage: &'static str, failure: LoginFailure) -> Response {
 
 /// Starts a browser-bound, one-use OIDC login transaction.
 #[tracing::instrument(name = "oidc.login", skip_all)]
-async fn login(State(auth): State<Arc<BrowserAuth>>) -> Response {
-    let started = match auth.oidc.start() {
+async fn login(
+    State(auth): State<Arc<BrowserAuth>>,
+    query: Result<Query<LoginQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return navigation_failure("login_query", LoginFailure::Failed);
+    };
+    let started = match auth.oidc.start_for_pairing(query.pairing) {
         Ok(started) => started,
         Err(error) => return navigation_failure("login_start", LoginFailure::from_oidc(error)),
     };
@@ -206,6 +212,11 @@ async fn login(State(auth): State<Arc<BrowserAuth>>) -> Response {
     );
     no_store(&mut response);
     response
+}
+
+#[derive(serde::Deserialize)]
+struct LoginQuery {
+    pairing: Option<uuid::Uuid>,
 }
 
 #[derive(serde::Deserialize)]
@@ -265,7 +276,11 @@ async fn callback(
             return navigation_failure("session_creation", LoginFailure::from_session(error));
         }
     };
-    let mut response = Redirect::to("/devices").into_response();
+    let destination = identity.pairing_uuid.map_or_else(
+        || "/devices".to_owned(),
+        |id| format!("/devices?pairing={id}"),
+    );
+    let mut response = Redirect::to(&destination).into_response();
     set_cookie(
         &mut response,
         &format!(

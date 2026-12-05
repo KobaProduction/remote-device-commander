@@ -34,7 +34,10 @@ async fn commands() -> Result<(Arc<SeaRegistry>, RegistryCommands), Error> {
             .map_err(|e| format!("registry unavailable: {e:?}"))?,
     );
     let epoch = ServerEpochUuid::new("00000000-0000-0000-0000-000000000001".parse()?)?;
-    let commands = RegistryCommands::new(store.clone(), Arc::new(LiveRoutes::new(epoch)));
+    let commands = RegistryCommands::new(
+        store.clone(),
+        Arc::new(LiveRoutes::new(epoch, store.clone())),
+    );
     Ok((store, commands))
 }
 pub async fn enroll(
@@ -105,5 +108,25 @@ pub async fn revoke(device_uuid: &str) -> Result<(), Error> {
         .await
         .map_err(|e| format!("revocation rejected: {e:?}"))?;
     println!("device revoked");
+    Ok(())
+}
+
+pub async fn suspend(device_uuid: &str) -> Result<(), Error> {
+    let (_, commands) = commands().await?;
+    commands
+        .suspend(&actor()?, device(device_uuid)?)
+        .await
+        .map_err(|error| format!("suspension rejected: {error:?}"))?;
+    println!("device suspended; identity and grants retained");
+    Ok(())
+}
+
+pub async fn resume(device_uuid: &str) -> Result<(), Error> {
+    let (_, commands) = commands().await?;
+    commands
+        .resume(&actor()?, device(device_uuid)?)
+        .await
+        .map_err(|error| format!("resume rejected: {error:?}"))?;
+    println!("device resumed; fresh authenticated connection required");
     Ok(())
 }

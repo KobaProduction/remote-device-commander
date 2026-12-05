@@ -20,6 +20,13 @@ const MAX_RESOURCES: usize = 8;
 const SUPERVISION_INTERVAL: Duration = Duration::from_millis(250);
 const TERMINATION_WAIT: Duration = Duration::from_secs(2);
 
+// portable-pty 0.9 calls the non-reentrant Unix getpwuid in both
+// CommandBuilder::new and spawn_command's home/shell resolution. Independent
+// adapter instances must share this guard; session-store locks are insufficient.
+// Only preparation/spawn is serialized, never running PTY sessions or their I/O.
+#[cfg(unix)]
+static PTY_SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
 struct Output {
     bytes: VecDeque<u8>,
     end: u64,
@@ -462,6 +469,8 @@ fn collect(mut reader: Box<dyn Read + Send>, output: &Arc<Mutex<Output>>) {
 impl SessionStore {
     fn start(&mut self, request: &StartTerminal) -> Result<TerminalSessionUuid, Error> {
         self.reserve()?;
+        #[cfg(unix)]
+        let spawn_guard = PTY_SPAWN_LOCK.lock().map_err(|_| Error::Io)?;
         let command = command(request)?;
         let pair = native_pty_system()
             .openpty(PtySize::default())
@@ -469,6 +478,8 @@ impl SessionStore {
         let reader = pair.master.try_clone_reader().map_err(|_| Error::Io)?;
         let writer = pair.master.take_writer().map_err(|_| Error::Io)?;
         let child = pair.slave.spawn_command(command).map_err(|_| Error::Io)?;
+        #[cfg(unix)]
+        drop(spawn_guard);
         let os_pid = child.process_id().ok_or(Error::Io)?;
         drop(pair.slave);
         let output = Arc::new(Mutex::new(Output {

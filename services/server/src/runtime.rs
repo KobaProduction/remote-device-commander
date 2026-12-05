@@ -12,14 +12,20 @@ use rdc_server_adapters::{
     mcp,
     memory::MemoryStore,
     oidc,
+    pairing::PairingHub,
     persistence::SeaRegistry,
     proxy_gateway::ProxyGateway,
     telemetry::Telemetry,
 };
 use rdc_server_application::{
-    AccessGrantRepository, DeviceRegistry, Inventory, control::TerminalControl,
-    data_channel::DataChannelPolicy, files::FileControl, proxy::ProxyControl,
-    routing::ConnectionLifecycle, terminals::TerminalQueries,
+    AccessGrantRepository, DeviceRegistry, Inventory,
+    control::TerminalControl,
+    data_channel::DataChannelPolicy,
+    files::FileControl,
+    proxy::ProxyControl,
+    registry::{RegistryCommands, RegistryStore},
+    routing::ConnectionLifecycle,
+    terminals::TerminalQueries,
 };
 use rdc_server_domain::{PrincipalRef, route::ServerEpochUuid};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
@@ -80,18 +86,13 @@ fn configured_data_admissions() -> Result<Arc<DataChannelAdmissions>, Error> {
 
 async fn spawn_device_listeners(
     ephemeral: bool,
-    lifecycle: Arc<ConnectionLifecycle>,
-    routes: Arc<LiveRoutes>,
-    gateway: Arc<DeviceCommandGateway>,
-    data: Arc<DataChannelAdmissions>,
+    state: Arc<TransportState>,
     shutdown: &CancellationToken,
     tasks: &mut tokio::task::JoinSet<Result<(), String>>,
 ) -> Result<(), Error> {
     if ephemeral {
         return Ok(());
     }
-    let state =
-        TransportState::with_data(lifecycle, routes, gateway, TransportPolicy::default(), data);
     // Only the internal Nginx reverse proxy may reach raw WSS. Coolify
     // terminates HTTPS at the edge; device key possession is checked by WSS.
     let wss = tokio::net::TcpListener::bind(device_bind("RDC_DEVICE_WSS_BIND", "127.0.0.1:9032")?)
@@ -159,19 +160,31 @@ async fn configured_browser(
     ))))
 }
 
-async fn configured_registry(
-    ephemeral: bool,
-) -> Result<(Arc<dyn DeviceRegistry>, Arc<dyn AccessGrantRepository>), Error> {
+struct RegistryPorts {
+    devices: Arc<dyn DeviceRegistry>,
+    access: Arc<dyn AccessGrantRepository>,
+    commands: Option<Arc<dyn RegistryStore>>,
+}
+
+async fn configured_registry(ephemeral: bool) -> Result<RegistryPorts, Error> {
     if ephemeral {
         let store = Arc::new(MemoryStore::default());
-        Ok((store.clone(), store))
+        Ok(RegistryPorts {
+            devices: store.clone(),
+            access: store,
+            commands: None,
+        })
     } else {
         let store = Arc::new(
             SeaRegistry::connect(&crate::administration::database_url()?)
                 .await
                 .map_err(|error| format!("registry unavailable: {error:?}"))?,
         );
-        Ok((store.clone(), store))
+        Ok(RegistryPorts {
+            devices: store.clone(),
+            access: store.clone(),
+            commands: Some(store),
+        })
     }
 }
 
@@ -190,15 +203,26 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
         .map_err(|e| e.to_string())?;
     telemetry.install().map_err(|e| e.to_string())?;
     let credential = credential()?;
-    let (registry, access) = configured_registry(ephemeral).await?;
-    let routes = Arc::new(LiveRoutes::new(ServerEpochUuid::new(uuid::Uuid::new_v4())?));
+    let RegistryPorts {
+        devices: registry,
+        access,
+        commands,
+    } = configured_registry(ephemeral).await?;
+    let routes = Arc::new(LiveRoutes::new(
+        ServerEpochUuid::new(uuid::Uuid::new_v4())?,
+        registry.clone(),
+    ));
     let clock = Arc::new(SystemClock::default());
     let lifecycle = Arc::new(ConnectionLifecycle::new(
         registry.clone(),
         routes.clone(),
         clock.clone(),
     ));
-    let inventory = Arc::new(Inventory::new(registry, access.clone(), routes.clone()));
+    let inventory = Arc::new(Inventory::new(
+        registry.clone(),
+        access.clone(),
+        routes.clone(),
+    ));
     let gateway = Arc::new(DeviceCommandGateway::new(routes.clone()));
     let data = configured_data_admissions()?;
     let files = Arc::new(FileControl::new(
@@ -231,10 +255,26 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
     // A configured public origin never enables it as an OAuth fallback.
     let standalone_mcp = local_mcp_allowed(oidc_config.as_ref());
     let browser = configured_browser(clock, oidc_config).await?;
+    let pairing = commands.map(|store| {
+        PairingHub::new(
+            registry,
+            Arc::new(RegistryCommands::new(store, routes.clone())),
+            browser.is_some(),
+        )
+    });
+    let transport = TransportState::with_data_and_pairing(
+        lifecycle,
+        routes,
+        gateway,
+        TransportPolicy::default(),
+        data,
+        pairing.clone(),
+    );
     let state = HttpState::new(inventory.clone(), credential.clone())
         .with_terminals(terminals)
         .with_proxy(proxy.clone())
-        .with_optional_browser(browser.as_ref().map(|auth| auth.access()));
+        .with_optional_browser(browser.as_ref().map(|auth| auth.access()))
+        .with_pairing(pairing.clone());
     let (app, _) = router(state);
     let app = browser_http::mount_optional(app, browser);
     let app = match (mcp_oauth, credential.filter(|_| standalone_mcp)) {
@@ -244,6 +284,31 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
         }
         _ => app,
     };
+    let app = rdc_server_adapters::telemetry::instrument_http(app);
+    run_listeners(bind, ephemeral, app, transport, telemetry).await
+}
+
+#[cfg(unix)]
+async fn shutdown_signal() -> std::io::Result<()> {
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! {
+        result = tokio::signal::ctrl_c() => result,
+        _ = terminate.recv() => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+async fn shutdown_signal() -> std::io::Result<()> {
+    tokio::signal::ctrl_c().await
+}
+
+async fn run_listeners(
+    bind: SocketAddr,
+    ephemeral: bool,
+    app: rdc_server_adapters::HttpRouter,
+    transport: Arc<TransportState>,
+    telemetry: Telemetry,
+) -> Result<(), Error> {
     let listener = tokio::net::TcpListener::bind(bind).await?;
     eprintln!(
         "rdc-server management listening on {}; authentication required",
@@ -257,12 +322,9 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
             .await
             .map_err(|e| e.to_string())
     });
-    spawn_device_listeners(
-        ephemeral, lifecycle, routes, gateway, data, &shutdown, &mut tasks,
-    )
-    .await?;
+    spawn_device_listeners(ephemeral, transport, &shutdown, &mut tasks).await?;
     let result = tokio::select! {
-        signal=tokio::signal::ctrl_c()=>signal.map_err(|e|e.to_string()),
+        signal=shutdown_signal()=>signal.map_err(|e|e.to_string()),
         result=tasks.join_next()=>match result {Some(Ok(result))=>result,Some(Err(error))=>Err(error.to_string()),None=>Ok(())},
     };
     shutdown.cancel();
@@ -273,9 +335,15 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
     {
         tasks.abort_all();
     }
-    tokio::task::spawn_blocking(move || telemetry.shutdown())
-        .await?
-        .map_err(|e| e.to_string())?;
+    // Collector failure must not turn a successful service shutdown into
+    // a service failure. Retain the actual listener result and report the
+    // incomplete export locally without exposing exporter configuration.
+    if !matches!(
+        tokio::task::spawn_blocking(move || telemetry.shutdown()).await,
+        Ok(Ok(()))
+    ) {
+        eprintln!("rdc-server: telemetry shutdown incomplete");
+    }
     result.map_err(Into::into)
 }
 fn device_bind(name: &str, default: &str) -> Result<SocketAddr, Error> {

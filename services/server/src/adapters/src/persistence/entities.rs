@@ -30,6 +30,8 @@ pub mod grant {
         #[sea_orm(primary_key, auto_increment = false)]
         pub device_uuid: String,
         pub active: bool,
+        pub relink_allowed: bool,
+        pub incarnation: String,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}

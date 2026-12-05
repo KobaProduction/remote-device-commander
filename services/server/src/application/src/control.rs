@@ -6,7 +6,7 @@ use crate::{
         CurrentTerminalRoute, TerminalError, TerminalFuture, TerminalReader, TerminalSession,
     },
 };
-use rdc_server_domain::{DeviceUuid, PrincipalRef, route::TerminalSessionUuid};
+use rdc_server_domain::{DeviceUuid, GrantIncarnation, PrincipalRef, route::TerminalSessionUuid};
 use std::sync::Arc;
 
 /// Validated input for a device-owned command shell.
@@ -88,7 +88,8 @@ impl TerminalControl {
         &self,
         caller: &PrincipalRef,
         device: DeviceUuid,
-    ) -> Result<ConnectionLease, TerminalError> {
+    ) -> Result<(ConnectionLease, GrantIncarnation), TerminalError> {
+        let incarnation = self.inventory.grant_incarnation(caller, device).await?;
         let view = self.inventory.get(caller, device).await?;
         if !view.connection.online {
             return Err(TerminalError::DeviceUnavailable);
@@ -104,7 +105,24 @@ impl TerminalControl {
         if lease.device_uuid != device {
             return Err(TerminalError::Unavailable);
         }
-        Ok(lease)
+        self.inventory
+            .require_incarnation(caller, device, incarnation)
+            .await?;
+        Ok((lease, incarnation))
+    }
+
+    async fn require_mutation_access(
+        &self,
+        caller: &PrincipalRef,
+        device: DeviceUuid,
+        incarnation: GrantIncarnation,
+    ) -> Result<(), TerminalError> {
+        // Once dispatched, loss of authorization must not look like a safe
+        // rejection: the OS action may already have taken effect.
+        self.inventory
+            .require_incarnation(caller, device, incarnation)
+            .await
+            .map_err(|_| TerminalError::OutcomeIndeterminate)
     }
     /// Start one terminal on a caller-authorized connected device.
     ///
@@ -126,8 +144,11 @@ impl TerminalControl {
         {
             return Err(TerminalError::InvalidInput);
         }
-        let route = self.authorized_route(caller, device).await?;
-        self.commands.start(route, request).await
+        let (route, incarnation) = self.authorized_route(caller, device).await?;
+        let result = self.commands.start(route, request).await;
+        self.require_mutation_access(caller, device, incarnation)
+            .await?;
+        result
     }
     /// Read one explicit session using an absolute byte cursor.
     ///
@@ -144,8 +165,12 @@ impl TerminalControl {
         if !(1..=8192).contains(&max_bytes) {
             return Err(TerminalError::InvalidInput);
         }
-        let route = self.authorized_route(caller, device).await?;
-        self.commands.read(route, session, cursor, max_bytes).await
+        let (route, incarnation) = self.authorized_route(caller, device).await?;
+        let result = self.commands.read(route, session, cursor, max_bytes).await;
+        self.inventory
+            .require_incarnation(caller, device, incarnation)
+            .await?;
+        result
     }
     /// List current and retained sessions on an authorized device.
     /// # Errors
@@ -155,8 +180,12 @@ impl TerminalControl {
         caller: &PrincipalRef,
         device: DeviceUuid,
     ) -> Result<Vec<TerminalSession>, TerminalError> {
-        let route = self.authorized_route(caller, device).await?;
-        self.commands.list(route).await
+        let (route, incarnation) = self.authorized_route(caller, device).await?;
+        let result = self.commands.list(route).await;
+        self.inventory
+            .require_incarnation(caller, device, incarnation)
+            .await?;
+        result
     }
 
     /// Inspect one authorized session without renewing its idle lease.
@@ -188,8 +217,11 @@ impl TerminalControl {
         if input.is_empty() || input.len() > 8192 {
             return Err(TerminalError::InvalidInput);
         }
-        let route = self.authorized_route(caller, device).await?;
-        self.commands.write(route, session, input).await
+        let (route, incarnation) = self.authorized_route(caller, device).await?;
+        let result = self.commands.write(route, session, input).await;
+        self.require_mutation_access(caller, device, incarnation)
+            .await?;
+        result
     }
 
     /// Terminate one caller-authorized managed session; never arbitrary OS PIDs.
@@ -202,7 +234,10 @@ impl TerminalControl {
         device: DeviceUuid,
         session: TerminalSessionUuid,
     ) -> Result<(), TerminalError> {
-        let route = self.authorized_route(caller, device).await?;
-        self.commands.terminate(route, session).await
+        let (route, incarnation) = self.authorized_route(caller, device).await?;
+        let result = self.commands.terminate(route, session).await;
+        self.require_mutation_access(caller, device, incarnation)
+            .await?;
+        result
     }
 }

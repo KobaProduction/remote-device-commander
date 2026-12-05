@@ -26,6 +26,17 @@ describe("inventory transport to UI boundary", () => {
       false,
     );
   });
+  it("masks a suspended device's stale online projection", () => {
+    const result = mapDevice({ ...device, enrollment_status: "suspended" });
+    expect(result.approval).toBe("suspended");
+    expect(result.online).toBe(false);
+    expect(result.generation).toBeNull();
+    expect(result.capabilities).toEqual({
+      terminal: false,
+      files: false,
+      proxy: false,
+    });
+  });
   it("rejects malformed or independently versioned remote responses", () => {
     for (const invalid of [
       null,

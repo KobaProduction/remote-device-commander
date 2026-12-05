@@ -131,6 +131,7 @@ pub fn dispatch(files: &mut Files, envelope: wire::Envelope) -> Result<wire::Env
         trace_context: envelope.trace_context,
         payload: Some(wire::envelope::Payload::CommandResult(Box::new(
             wire::CommandResult {
+                handler_duration_us: None,
                 state: state.into(),
                 result: Some(response),
             },

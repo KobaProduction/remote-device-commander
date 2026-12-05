@@ -68,7 +68,28 @@ Instrument MCP/API requests, authorization outcome, device connect/disconnect/re
 
 Client instrumentation and cross-process context propagation are required too. Carry validated, size-bounded W3C trace context in HTTP/gRPC metadata and the versioned private envelope for multiplexed device operations; context never grants authorization. Keep telemetry out of domain models. Choose direct OTLP export or an authenticated, bounded server-mediated telemetry adapter according to measured embedded budgets; do not pull the server/MCP/ORM stack into the client to obtain telemetry. Collector availability is not a precondition for running an approved device.
 
-Acceptance must demonstrate correlated traces across MCP/server/device, metric export, real OTLP log records with trace correlation, queue limits during collector failure, redaction, and shutdown flushing. No such runtime acceptance is claimed by the documentation-only bootstrap.
+The server records actual MCP tool outcomes and HTTP admission outcomes at the adapter boundary using `rdc.requests` (counter) and `rdc.request.duration` (histogram in milliseconds). The bounded dimensions are transport, operation and outcome. HTTP names come from fixed route templates; no raw request paths, query values, tool arguments, output or identity IDs enter those dimensions. A successful streamed HTTP admission is not a successful stream completion. WSS proof/attach and pairing exchange use the same operation instruments; successful exchange does not imply pairing approval. Accepted WSS sockets have separate `rdc.wss.active_channels`, `rdc.wss.channel.events` and `rdc.wss.channel.duration` instruments. These count control/data channels, not unique devices. The bounded disconnect reason describes the observed boundary; combined idle/revalidation paths do not claim a precise underlying cause.
+
+The native client measures monotonic control-command handler duration
+(including local dispatch and queue overhead, not terminal process lifetime)
+and returns the optional diagnostic `handler_duration_us` in the matching
+authenticated result. This is a server-mediated adapter: the server exports
+`rdc.client.command.reports` and `rdc.client.command.handler.duration` (ms)
+using only fixed command/outcome dimensions. Reports are advisory and
+bounded to the 30-second reply budget; absent/oversized reports are ignored
+without changing business results. The server injects SDK-generated W3C
+traceparent into the existing command TraceContext, retains the expected
+context and records whether the client echoed it on the matched reply.
+The `rdc.device.command` span measures the server-side command roundtrip;
+the measured client duration is a separate attribute and histogram. This
+is not an independently exported device span or proof of OS effect.
+No collector credentials, additional SDK dependency, baggage or separate
+device telemetry connection are required. Data-stream handler timing and
+independent client-side lifecycle telemetry remain separate work.
+
+Runtime handles Unix SIGTERM and Ctrl+C, drains listeners with a bounded deadline and attempts all three provider flushes. Export failure is reported locally and does not replace the actual service shutdown outcome. No collector availability check grants or denies device operations.
+
+Acceptance must demonstrate correlated traces across MCP/server/device, metric export, real OTLP log records with trace correlation, queue limits during collector failure, redaction, and shutdown flushing. The opt-in [actual receiver fixture](../scripts/test-live-telemetry.py) exercises real server operations and WSS channels; server-side correlation alone does not establish client instrumentation or cross-process trace propagation.
 
 ## Storage and migrations
 

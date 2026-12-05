@@ -3,7 +3,8 @@ import { computed, onMounted, ref } from "vue";
 import { Button } from "@/shared/ui/button/index.ts";
 import { endBrowserSession, readBrowserSession, type SessionResult } from "../api/session.ts";
 
-const props = defineProps<{ loginError?: unknown }>();
+const props = defineProps<{ loginError?: unknown; pairingId?: string | null }>();
+const emit = defineEmits<{ session: [csrf: string | null] }>();
 const state = ref<SessionResult | { kind: "loading" }>({ kind: "loading" });
 const busy = ref(false);
 const logoutFailed = ref(false);
@@ -22,11 +23,13 @@ const failureText = computed(() => {
 async function refreshSession(): Promise<void> {
   state.value = { kind: "loading" };
   state.value = await readBrowserSession();
+  emit("session", state.value.kind === "authenticated" ? state.value.csrfToken : null);
 }
 onMounted(refreshSession);
 
 function signIn(): void {
-  globalThis.location.assign("/auth/login");
+  const destination = props.pairingId ? `/auth/login?pairing=${encodeURIComponent(props.pairingId)}` : "/auth/login";
+  globalThis.location.assign(destination);
 }
 
 async function signOut(): Promise<void> {

@@ -2,7 +2,7 @@ export type Device = {
   id: string;
   label: string;
   platform: string;
-  approval: "pending" | "approved" | "rejected" | "revoked";
+  approval: "pending" | "approved" | "suspended" | "rejected" | "revoked";
   online: boolean;
   lastSeen: string | null;
   generation: string | null;

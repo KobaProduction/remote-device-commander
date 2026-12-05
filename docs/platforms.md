@@ -31,35 +31,88 @@ The [stack decision](stack.md) selects mainstream Rust TLS/network adapter libra
 
 The portable executable and native installer payload for each target/profile
 are the **same compiled client**. Installation, uninstallation, PATH changes,
-account/directory preparation and service registration belong exclusively to
-external package recipes. The client does not install itself, invoke package
+OS service-account preparation and service registration belong exclusively to
+external package recipes. The executable prepares its own per-user or
+portable runtime profile. The client does not install itself, invoke package
 managers, elevate itself or register OS services.
 
-Configured WSS startup reuses an already approved identity. A bare
+Configured WSS startup reuses the saved identity. A bare
 `rdc-client` loads the per-user profile from
 `$XDG_DATA_HOME/rdc-client` (absolute XDG path) or
 `$HOME/.local/share/rdc-client` on Unix, and
 `%LOCALAPPDATA%/rdc-client` on Windows. The executable launched with
 `--portable` instead selects `rdc-data` beside its actual executable
 path, not the current directory. Alternatively use `--data-dir PATH`.
-The two directory selectors are mutually exclusive.
+The two directory selectors are mutually exclusive. If the selected profile
+is absent, the interactive client prompts for the server HTTPS origin;
+automation passes `--server HTTPS_ORIGIN` (or the exact control WSS URL).
+The client validates the origin and generates a random UUID and a signed
+P-256 enrollment request using built-in Rust crypto. No hardware UUID or
+external key generator is required. An existing profile is never replaced
+when another server is selected or preparation is interrupted.
 
 The profile contains:
 
-- `device.env`: bounded, literal UTF-8 data with exactly
-  `RDC_SERVER=wss://host/device/v1/connect` and
-  `RDC_DEVICE_UUID=<approved UUID>`. Blank lines and comments are allowed.
-  No shell evaluation, secret values or persistent HTTP proxy switch.
-- `device.key`: operator-provisioned approved P-256 PKCS#8 private key.
-- `files/`: the explicit local transfer root.
-- `runtime.lock`: an OS-locked file maintained by the runtime. Never delete
-  it to recover a lock; it is released on exit. This prevents simultaneous
-  configured launches of the **same profile**, not copies of an identity
-  placed in different profiles.
+- `device.json`: one versioned bounded JSON document with `version`,
+  `server`, `device_uuid`, `private_key_base64`, `csr_base64`,
+  optional `file_root` (null means launch directory), and a legacy
+  provisioning compatibility marker. Base64 encodes bytes; it is not
+  encryption. Unix profiles use mode 0700 and the JSON uses mode 0600.
+  Windows-generated/migrated private key bytes use current-user DPAPI
+  protection bound to the server origin and UUID.
+- `runtime.lock`: an empty OS synchronization file, not a second
+  configuration. Never delete it to recover a lock. It is released on
+  exit; independent copies of a profile are not fenced by this local lock.
 
-`--config FILE` selects an explicit separately provisioned configuration
-file. The Linux service recipe uses
-`rdc-client --data-dir /var/lib/rdc-client --config /etc/rdc-client/device.env`.
+There is no mandatory `files/` for a new native profile. The terminal
+starts in the process launch directory unless its caller specifies a working
+directory. The default transfer root is also the launch directory;
+`--file-root PATH` chooses an existing directory, persisted when creating a
+profile, and overrides it for the current launch thereafter. A configured
+relative file root is resolved against the profile directory. Ordinary file
+transfers exclude the nested private profile by its direct and resolved
+paths; terminal commands retain the client's OS privileges. Live sessions,
+tokens, reconnect fences and running-process handles are not restored from
+JSON.
+
+A native legacy profile is converted under the existing runtime lock:
+validate and preserve the original key/UUID, preserve the signed CSR (or
+generate it from the same key if absent), atomically publish and read back
+the private JSON, then remove the redundant native identity files. Keep
+the existing `files/` root and all user content; its access scope is not
+silently broadened. Interrupted or malformed profiles fail closed.
+
+The canonical native JSON can also be explicitly selected with
+`--config FILE` in its data directory. Both Linux service recipes now use
+`/var/lib/rdc-client/device.json` as the authoritative profile, with
+`--legacy-config /etc/rdc-client/device.env` solely as a migration source
+when JSON is absent. Migration validates the old key and signed request
+(or recreates the public request from the same key), uses the existing
+profile lock, publishes and verifies JSON, then removes redundant private
+identity files owned by the service account. The external administrator-owned
+legacy config is retained; the runtime does not edit or remove it.
+A malformed existing JSON never falls back to legacy credentials.
+
+The dedicated service account has an explicit work/transfer directory
+`/var/lib/rdc-client/files`, separate from private profile data. This is
+a service-only boundary, not a requirement for ordinary portable/user
+launches. External packages prepare this empty directory without generating
+identity or enabling a service. Explicit foreground setup (run as root
+on Linux, substituting the intended HTTPS origin) is:
+
+```sh
+su -s /bin/sh -c 'cd /var/lib/rdc-client/files && exec /usr/bin/rdc-client --data-dir /var/lib/rdc-client --file-root /var/lib/rdc-client/files --server https://your-rdc-server --once' rdc-client
+```
+
+Open the confirmation link and enter its one-time code before starting the
+service. For offline preparation add `--init` instead of `--once` and
+complete pairing in a later foreground launch. The package-created empty
+work directory is accepted only when explicitly selected; nonempty
+unrecognized state still fails closed. Service-mode startup never creates
+a new identity or displays pairing codes in the journal. Explicitly
+start/enable the systemd or OpenRC service only after approval. An existing
+service is migrated at its next deliberate restart, not during package
+installation.
 The current full explicit CLI identity flags remain supported for existing
 operator automation and legacy gRPC; mixing those flags with profile
 selection is rejected. Explicit CA trust input remains supported for test
@@ -70,9 +123,43 @@ Profile loading rejects linked/reparse-point leaf objects, malformed or
 oversized config, and on Unix state/key permissions accessible to other
 users or writable shared configuration/root metadata. Existing Windows
 profiles require operator/installer-protected OS ACLs; native ACL validation
-and Windows profile acceptance remain open. No missing key is silently
-generated or enrolled by this startup path. Self-service browser pairing
-and explicit identity migration remain separate work. The Linux local WSS
+and Windows native profile acceptance remain open. A missing key in an
+existing profile does not trigger automatic replacement. Native profile
+creation does not approve the device: a separate TLS/WSS pairing exchange
+proves the saved key, then prints a same-origin HTTPS confirmation link and
+one-time code. The client waits for authenticated browser confirmation before
+connecting the control channel. `--init` is the offline preparation mode.
+`--pair` explicitly requests restoration of a self-removed account grant on
+the same approved device; administrator revocations cannot be restored by
+this flow. Service-mode `--config` consumes an already prepared identity;
+legacy explicit identity flags remain operator-provisioned. Migration
+between different machines/users or
+rotation to another key remains a separate explicit operation.
+
+Local connection management is a separate offline CLI mode:
+`--status`, `--logout`, and `--resume` accept only the existing profile
+selectors (`--portable`, `--data-dir`, and canonical `--config`).
+`--status` reports validated local identity, connection intent and a
+best-effort runtime lock snapshot, not remote presence. A missing native
+profile is not generated. Logout/resume require the exclusive runtime lock
+and an existing validated native document; they atomically replace only
+the connection-intent field, retaining UUID, protected key, CSR and files.
+An optional `connection_paused: true` field is absent on older documents
+and omitted again on resume. This is a local pause, not account unlink or
+device-key revocation; it is not an OS-level security boundary against a
+separately provisioned client. Stop an installed service before changing
+its profile, then start it explicitly after resume. The CLI does not stop,
+start or install OS services. A normal paused invocation exits successfully
+without connecting; explicit `--once` and `--pair` fail until resumed.
+`--init` remains offline and does not clear a pause. Do not downgrade a
+paused profile to a client that does not understand the field.
+
+`--info` reports native OS/hostname/CPU/memory and executable target/build
+facts as JSON. It does not create identity, connect to the server or expose
+credentials. These are descriptive facts, not authorization proofs. Missing
+platform facts remain unavailable. First-run confirmation shows bounded
+system facts; persistent inventory currently retains hostname, OS and
+architecture, not the complete machine-information snapshot. The Linux local WSS
 E2E exercises launch through PATH, competing profile rejection, and the same
 executable in portable mode after moving an isolated test profile.
 

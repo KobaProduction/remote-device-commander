@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Local Coolify-TLS relay + signed device WSS proof, SQLite, HTTP/MCP/SSE."""
-import json, os, secrets, shutil, signal, socket, socketserver, ssl, select, subprocess, sys, tempfile, threading, time, urllib.request, urllib.error
+import base64, json, os, shlex, secrets, shutil, signal, socket, socketserver, ssl, select, subprocess, sys, tempfile, threading, time, urllib.request, urllib.error, uuid
+from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parent.parent
 TARGET=os.environ.get('CARGO_TARGET_DIR')
 SERVER=(Path(TARGET) if TARGET else ROOT/'services/server/target')/'debug/rdc-server'
-CLIENT=(Path(TARGET) if TARGET else ROOT/'services/client/target')/'debug/rdc-client'
+CLIENT=Path(os.environ['RDC_E2E_CLIENT_BINARY']).resolve() if os.environ.get('RDC_E2E_CLIENT_BINARY') else (Path(TARGET) if TARGET else ROOT/'services/client/target')/'debug/rdc-client'
+LEGACY_CLIENT=Path(os.environ['RDC_E2E_LEGACY_CLIENT_BINARY']).resolve(strict=True) if os.environ.get('RDC_E2E_LEGACY_CLIENT_BINARY') else None
+SERVICE=Path(os.environ['RDC_E2E_SERVICE_FILE']).resolve() if os.environ.get('RDC_E2E_SERVICE_FILE') else ROOT/'services/client/packaging/linux/rdc-client.service'
 TEMPDIR=tempfile.TemporaryDirectory(prefix='rdc-real-wss-e2e-')
 P=Path(TEMPDIR.name)
 procs=[]
-DEV='5d4d04a2-90be-4c5c-ab80-517e4d3bcdfa'
+DEV=None
 GATEWAY_TOKEN=None
 UPSTREAM_TOKEN=None
 HTTP=ThreadingHTTPServer
@@ -66,9 +69,9 @@ def cmd(label,args,env=None):
     print(f'PASS {label}',flush=True)
     return cp.stdout
 
-def spawned(label,args,env):
+def spawned(label,args,env,cwd=ROOT):
     log=open(P/(label+'.log'),'w')
-    proc=subprocess.Popen(args,env=env,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+    proc=subprocess.Popen(args,env=env,cwd=cwd,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
     procs.append((label,proc,log))
     return proc
 
@@ -165,6 +168,23 @@ def terminal_checks():
     assert len(sessions)<=8 and all(s['state']!='running' for s in sessions),sessions
     print('PASS isolated parallel sessions, explicit termination and bounded history',flush=True)
 
+def service_launch(state, config):
+    unit = dict(line.split('=', 1) for line in SERVICE.read_text().splitlines()
+                if '=' in line and not line.startswith('#'))
+    substitutions = {
+        '/usr/bin/rdc-client': str(CLIENT),
+        '/var/lib/rdc-client': str(state),
+        '/var/lib/rdc-client/device.json': str(state/'device.json'),
+        '/etc/rdc-client/device.env': str(config),
+        '/var/lib/rdc-client/files': str(state/'files'),
+    }
+    arguments = [substitutions.get(value, value) for value in shlex.split(unit['ExecStart'])]
+    assert arguments[0] == str(CLIENT)
+    assert unit['User'] == unit['Group'] == 'rdc-client'
+    assert unit['WorkingDirectory'] == '/var/lib/rdc-client/files'
+    return arguments + ['--ca-cert', str(P/'ca.pem')], Path(substitutions[unit['WorkingDirectory']])
+
+
 def wait_started(url,token,deadline=30):
     limit=time.monotonic()+deadline
     while time.monotonic()<limit:
@@ -177,13 +197,45 @@ def wait_started(url,token,deadline=30):
 
 try:
     print('START local HTTPS edge relay + signed P-256 WSS proof + SQLite; no Docker',flush=True)
-    for basename in ['ca','server','device']:
+    for basename in ['ca','server']:
         cmd(basename+'-p256',['openssl','genpkey','-algorithm','EC','-pkeyopt','ec_paramgen_curve:P-256','-out',str(P/(basename+'.key'))])
     cmd('root CA',['openssl','req','-x509','-new','-sha256','-days','15','-key',str(P/'ca.key'),'-out',str(P/'ca.pem'),'-subj','/CN=RDC E2E Test CA','-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign,digitalSignature'])
     cmd('server CSR',['openssl','req','-new','-sha256','-key',str(P/'server.key'),'-out',str(P/'server.csr'),'-subj','/CN=localhost'])
     (P/'server.ext').write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n')
     cmd('server TLS certificate',['openssl','x509','-req','-in',str(P/'server.csr'),'-CA',str(P/'ca.pem'),'-CAkey',str(P/'ca.key'),'-CAcreateserial','-out',str(P/'server.pem'),'-days','15','-sha256','-extfile',str(P/'server.ext')])
-    cmd('device CSR',['openssl','req','-new','-sha256','-key',str(P/'device.key'),'-out',str(P/'device.csr'),'-subj','/CN=RDC e2e device'])
+    work=P/'client-work'
+    work.mkdir(mode=0o700)
+    profile_home=P/'user-state'
+    profile=profile_home/'rdc-client'
+    # Release artifacts may have a target suffix instead of the installed
+    # basename. Stage exactly the selected bytes before testing PATH mode;
+    # never fall through to an unrelated installed client.
+    path_bin=P/'path-bin'
+    path_bin.mkdir(mode=0o700)
+    path_client=path_bin/'rdc-client'
+    shutil.copy2(CLIENT,path_client)
+    client_env=os.environ.copy()
+    client_env.update({'XDG_DATA_HOME':str(profile_home),'PATH':str(path_bin)+os.pathsep+client_env.get('PATH','')})
+    assert shutil.which('rdc-client',path=client_env['PATH'])==str(path_client)
+    first=subprocess.run([str(CLIENT),'--init','--server',f'https://localhost:{TLS_PROXY}'],env=client_env,cwd=work,
+                         stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=10)
+    assert first.returncode==0 and 'generated P-256' in first.stderr and 'No server connection was requested' in first.stderr, 'offline init must create and validate the native identity'
+    assert profile.is_dir() and (profile/'device.json').is_file()
+    config=json.loads((profile/'device.json').read_text())
+    DEV=str(uuid.UUID(config['device_uuid']))
+    assert config['server']==f'wss://localhost:{TLS_PROXY}/device/v1/connect'
+    assert config['version']==1 and config['file_root'] is None
+    assert (profile.stat().st_mode & 0o777)==0o700 and ((profile/'device.json').stat().st_mode & 0o777)==0o600
+    assert not any((profile/name).exists() for name in ['device.env','device.key','device.csr','files'])
+    assert base64.b64decode(config['private_key_base64']).startswith(b'-----BEGIN PRIVATE KEY-----')
+    # The legacy administrative CLI fixture consumes a public CSR file; the
+    # actual client retains only its JSON and does not create this test file.
+    public_request=P/'public-request.csr'
+    public_request.write_bytes(base64.b64decode(config['csr_base64']))
+    del config
+    info=json.loads(cmd('native client system information',[str(CLIENT),'--info'],client_env))
+    assert info['os']=='linux' and info['binary_architecture'] and info['logical_cpus'] and info['memory_bytes']
+    print('PASS native first-run UUID, P-256 key, signed enrollment request and protected profile; no external device-key generation',flush=True)
     env=os.environ.copy()
     # Never inherit the removed issuer/subject settings from the operator shell.
     env.pop('RDC_SERVICE_ISSUER', None)
@@ -193,8 +245,8 @@ try:
     assert len(GATEWAY_TOKEN)==43
     env['RDC_DATABASE_URL']=f'sqlite://{P}/registry.db?mode=rwc'
     env['RDC_OPERATOR_SUBJECT']='e2e-operator'
-    cmd('SQLite signed CSR enrollment',[str(SERVER),'enroll','--device-uuid',DEV,'--csr',str(P/'device.csr'),'--label','e2e-loopback-device','--os','linux','--architecture','x86_64'],env)
-    cmd('approve device public key without client certificate',[str(SERVER),'approve','--device-uuid',DEV,'--csr',str(P/'device.csr')],env)
+    cmd('SQLite signed CSR enrollment',[str(SERVER),'enroll','--device-uuid',DEV,'--csr',str(public_request),'--label','e2e-loopback-device','--os','linux','--architecture','x86_64'],env)
+    cmd('approve device public key without client certificate',[str(SERVER),'approve','--device-uuid',DEV,'--csr',str(public_request)],env)
     cmd('grant principal access to device',[str(SERVER),'grant-access','--device-uuid',DEV,'--issuer','rdc-local','--subject','api'],env)
     service=env.copy(); service.update({'RDC_DEVICE_WSS_BIND':f'127.0.0.1:{WSS}'})
     spawned('rdc-server',[str(SERVER),'serve','--bind',f'127.0.0.1:{MGMT}'],service)
@@ -213,16 +265,7 @@ try:
     wait_started(f'http://127.0.0.1:{MGMT}/api/v1/devices',GATEWAY_TOKEN)
     wait_started(f'http://127.0.0.1:{MCP}/api/v1/devices',UPSTREAM_TOKEN)
     print('PASS both actual RDC server HTTP listeners + local HTTP/SSE fixture',flush=True)
-    profile_home=P/'user-state'
-    profile=profile_home/'rdc-client'
-    profile.mkdir(mode=0o700,parents=True)
-    (P/'device.key').rename(profile/'device.key')
-    (profile/'device.key').chmod(0o600)
-    (profile/'files').mkdir(mode=0o700)
-    (profile/'device.env').write_text(f'RDC_SERVER=wss://localhost:{TLS_PROXY}/device/v1/connect\nRDC_DEVICE_UUID={DEV}\n')
-    client_env=os.environ.copy()
-    client_env.update({'XDG_DATA_HOME':str(profile_home),'PATH':str(CLIENT.resolve().parent)+os.pathsep+client_env.get('PATH','')})
-    cli=spawned('rdc-client',['rdc-client','--ca-cert',str(P/'ca.pem'),'--enable-http-proxy'],client_env)
+    cli=spawned('rdc-client',['rdc-client','--ca-cert',str(P/'ca.pem'),'--enable-http-proxy'],client_env,cwd=work)
     deadline=time.monotonic()+27
     while time.monotonic()<deadline:
         _,body,_=fetch(f'http://127.0.0.1:{MGMT}/api/v1/devices',token=GATEWAY_TOKEN)
@@ -238,6 +281,14 @@ try:
     duplicate=subprocess.run([str(CLIENT),'--data-dir',str(profile),'--ca-cert',str(P/'ca.pem'),'--once'],env=client_env,cwd=ROOT,capture_output=True,text=True,timeout=5)
     assert duplicate.returncode!=0 and 'ResourceExhausted' in duplicate.stderr, 'concurrent profile was not rejected'
     print('PASS default user profile starts via PATH and concurrent profile is rejected',flush=True)
+    page,output=finish_terminal(terminal_call('start_process',command='pwd',timeout_ms=500))
+    assert page['exit_code']==0 and output.strip()==str(work), 'terminal default must be launch cwd'
+    payload=b'rdc-cwd-file-fixture\x00\xff'
+    terminal_call('upload_file',path='cwd-fixture.bin',data_base64=base64.b64encode(payload).decode(),overwrite=False)
+    assert (work/'cwd-fixture.bin').read_bytes()==payload
+    downloaded=terminal_call('download_file',path='cwd-fixture.bin',max_bytes=len(payload))
+    assert base64.b64decode(downloaded['data_base64'])==payload
+    print('PASS default terminal cwd and binary file transfers use the isolated launch directory',flush=True)
     terminal_checks()
     base=f'http://127.0.0.1:{MGMT}/devices/{DEV}'
     result,body,_=fetch(f'{base}/{SSE}/http/health',GATEWAY_TOKEN,timeout=13)
@@ -282,18 +333,62 @@ try:
     result,body,_=fetch(f'{base}/{SSE}/http/health',GATEWAY_TOKEN,timeout=9)
     assert result==200 and body==b'rdc-e2e-http-ok',(result,body[:50])
     print('PASS next HTTP request after SSE stream completes reuses live RDC control/data connection',flush=True)
+    # A new grant must not resurrect the already admitted SSE operation.
+    # These are isolated fixture CLI calls against the same SQLite registry.
+    SSE_RELEASE.clear()
+    with urllib.request.urlopen(sse_req,timeout=12) as stream:
+        assert stream.read(len(b'data: first\n\n'))==b'data: first\n\n'
+        grant=[str(SERVER),'grant-access','--device-uuid',DEV,'--issuer','rdc-local','--subject','api']
+        cmd('withdraw fixture caller grant',grant+['--revoke'],env)
+        cmd('reissue fixture caller grant',grant,env)
+        SSE_RELEASE.set()
+        try:
+            remaining=stream.read(len(b'data: second\n\n'))
+        except IncompleteRead as error:
+            remaining=error.partial
+        except ConnectionResetError:
+            remaining=b''
+        assert not remaining, 'old stream delivered bytes under a replacement grant'
+    result,body,_=fetch(f'{base}/{SSE}/http/health',GATEWAY_TOKEN,timeout=9)
+    assert result==200 and body==b'rdc-e2e-http-ok',(result,body[:50])
+    print('PASS replaced grant cancels old SSE stream and permits fresh authorized request',flush=True)
     # The client startup flag is the sole opt-in. A fresh authenticated
     # control connection without it must disable every proxy route.
+    before_pause=(profile/'device.json').read_bytes()
+    assert 'runtime_lock=held' in cmd('inspect running client profile',[str(CLIENT),'--status'],client_env)
+    denied=subprocess.run([str(CLIENT),'--logout'],env=client_env,cwd=work,capture_output=True,text=True,timeout=5)
+    assert denied.returncode!=0 and 'ResourceExhausted' in denied.stderr
+    assert (profile/'device.json').read_bytes()==before_pause
     os.killpg(cli.pid,signal.SIGTERM)
     cli.wait(timeout=6)
+    deadline=time.monotonic()+12
+    while time.monotonic()<deadline:
+        _,body,_=fetch(f'http://127.0.0.1:{MGMT}/api/v1/devices',token=GATEWAY_TOKEN)
+        if any(i.get('device_uuid')==DEV and i.get('connectivity')=='offline' for i in json.loads(body).get('items',[])):
+            break
+        time.sleep(0.25)
+    else:raise AssertionError('stopped fixture client did not become offline')
+    assert 'connection_intent=paused' in cmd('pause stopped user-profile client',[str(CLIENT),'--logout'],client_env)
+    paused=(profile/'device.json').read_bytes()
+    expected=json.loads(before_pause)|{'connection_paused':True}
+    assert json.loads(paused)==expected
+    cmd('paused foreground launch exits without connection',[str(CLIENT)],client_env)
+    _,body,_=fetch(f'http://127.0.0.1:{MGMT}/api/v1/devices',token=GATEWAY_TOKEN)
+    assert any(i.get('device_uuid')==DEV and i.get('connectivity')=='offline' for i in json.loads(body).get('items',[]))
+    assert (profile/'device.json').read_bytes()==paused
     portable=P/'portable'
     portable.mkdir(mode=0o700)
     shutil.copy2(CLIENT,portable/'rdc-client')
     # Explicit migration of an isolated fixture, not duplication of a live identity.
     profile.rename(portable/'rdc-data')
+    portable_binary=str(portable/'rdc-client')
+    assert 'connection_intent=paused' in cmd('inspect moved portable profile',[portable_binary,'--portable','--status'],client_env)
+    cmd('paused portable launch exits without connection',[portable_binary,'--portable'],client_env)
+    assert 'connection_intent=enabled' in cmd('resume same portable identity',[portable_binary,'--portable','--resume'],client_env)
+    assert (portable/'rdc-data'/'device.json').read_bytes()==before_pause
     off=spawned('rdc-client-proxy-disabled',[
         str(portable/'rdc-client'),'--portable','--ca-cert',str(P/'ca.pem'),
-    ],client_env)
+    ],client_env,cwd=portable)
     deadline=time.monotonic()+22
     while time.monotonic()<deadline:
         _,body,_=fetch(f'http://127.0.0.1:{MGMT}/api/v1/devices',token=GATEWAY_TOKEN)
@@ -309,6 +404,142 @@ try:
     assert code==409,(code,body[:100])
     print('PASS same client executable connects in portable mode after explicit profile move',flush=True)
     print('PASS proxy disabled after client restart without opt-in; server rejects HTTP Gateway with 409',flush=True)
+    # Recreate the historical split Linux service layout from the same
+    # already approved fixture after stopping its portable incarnation.
+    os.killpg(off.pid,signal.SIGTERM)
+    off.wait(timeout=6)
+    service_state=P/'service-state'
+    (portable/'rdc-data').rename(service_state)
+    identity=json.loads((service_state/'device.json').read_bytes())
+    private=base64.b64decode(identity['private_key_base64'])
+    external=P/'etc-service'
+    external.mkdir(mode=0o700)
+    legacy=external/'device.env'
+    legacy.write_text(f"RDC_SERVER={identity['server']}\nRDC_DEVICE_UUID={identity['device_uuid']}\n")
+    legacy.chmod(0o640)
+    (service_state/'device.key').write_bytes(private)
+    (service_state/'device.key').chmod(0o600)
+    (service_state/'device.json').unlink()
+    service_files=service_state/'files'
+    service_files.mkdir(mode=0o700)
+    (service_files/'keep.txt').write_text('legacy-user-content')
+    legacy_contents=legacy.read_bytes()
+    if LEGACY_CLIENT is not None:
+        # Use the actual historical executable and its original service
+        # invocation, not a synthetic lower package version of new code.
+        assert LEGACY_CLIENT.read_bytes()!=CLIENT.read_bytes(), 'legacy executable must differ from candidate'
+        old=spawned('rdc-client-legacy',[
+            str(LEGACY_CLIENT),'--data-dir',str(service_state),'--config',str(legacy),
+            '--ca-cert',str(P/'ca.pem'),
+        ],client_env,cwd=service_state)
+        deadline=time.monotonic()+25
+        while time.monotonic()<deadline:
+            if old.poll() is not None:raise RuntimeError('historical service client exited unexpectedly')
+            _,body,_=fetch(f'http://127.0.0.1:{MGMT}/api/v1/devices',token=GATEWAY_TOKEN)
+            if 'connected http_proxy=off' in (P/'rdc-client-legacy.log').read_text() and any(
+                    i.get('device_uuid')==DEV and i.get('connectivity')=='online'
+                    for i in json.loads(body).get('items',[])):
+                break
+            time.sleep(0.25)
+        else:raise RuntimeError('historical service client did not connect')
+        page,output=finish_terminal(terminal_call('start_process',command='printf old-runtime-ok',timeout_ms=500))
+        assert page['exit_code']==0 and output.strip()=='old-runtime-ok'
+        assert base64.b64decode(terminal_call('download_file',path='keep.txt',max_bytes=100)['data_base64'])==b'legacy-user-content'
+        old_payload=b'written-by-old-runtime\x00\xff'
+        terminal_call('upload_file',path='old-runtime.bin',data_base64=base64.b64encode(old_payload).decode(),overwrite=False)
+        assert (service_files/'old-runtime.bin').read_bytes()==old_payload
+        os.killpg(old.pid,signal.SIGTERM)
+        old.wait(timeout=6)
+        assert not (service_state/'device.json').exists()
+        assert (service_state/'device.key').read_bytes()==private and legacy.read_bytes()==legacy_contents
+        print('PASS actual historical runtime attaches and executes MCP before upgrade; old profile and files preserved',flush=True)
+    args,cwd=service_launch(service_state,legacy)
+    daemon=spawned('rdc-client-service',args,client_env,cwd=cwd)
+    deadline=time.monotonic()+25
+    while time.monotonic()<deadline:
+        if daemon.poll() is not None:raise RuntimeError('service-mode client exited unexpectedly')
+        _,body,_=fetch(f'http://127.0.0.1:{MGMT}/api/v1/devices',token=GATEWAY_TOKEN)
+        if 'connected http_proxy=off' in (P/'rdc-client-service.log').read_text() and any(
+                i.get('device_uuid')==DEV and i.get('connectivity')=='online'
+                for i in json.loads(body).get('items',[])):
+            break
+        time.sleep(0.25)
+    else:raise RuntimeError('migrated service client did not connect')
+    migrated=json.loads((service_state/'device.json').read_bytes())
+    assert migrated['device_uuid']==DEV and base64.b64decode(migrated['private_key_base64'])==private
+    assert not (service_state/'device.key').exists() and legacy.is_file()
+    assert migrated['legacy_provisioned'] is True
+    assert (service_files/'keep.txt').read_text()=='legacy-user-content'
+    page,output=finish_terminal(terminal_call('start_process',command='pwd',timeout_ms=500))
+    assert page['exit_code']==0 and output.strip()==str(service_files)
+    assert base64.b64decode(terminal_call('download_file',path='keep.txt',max_bytes=100)['data_base64'])==b'legacy-user-content'
+    assert 'Verification code:' not in (P/'rdc-client-service.log').read_text()
+    assert legacy.read_bytes()==legacy_contents
+    if LEGACY_CLIENT is not None:
+        assert base64.b64decode(terminal_call('download_file',path='old-runtime.bin',max_bytes=len(old_payload))['data_base64'])==old_payload
+        print('PASS migrated runtime reads bytes written by historical runtime with the same registered identity',flush=True)
+    del private,identity,migrated
+    print('PASS actual packaged service command migrates split profile, reuses approved UUID/key, connects without pairing, and preserves file root',flush=True)
+    service_document=service_state/'device.json'
+    before_service_pause=service_document.read_bytes()
+    os.killpg(daemon.pid,signal.SIGTERM)
+    daemon.wait(timeout=6)
+    selector=['--data-dir',str(service_state),'--config',str(service_document)]
+    cmd('pause stopped installed-service profile',[str(CLIENT),'--logout',*selector],client_env)
+    cmd('paused packaged service invocation exits without connecting',args,client_env)
+    assert json.loads(service_document.read_bytes())==json.loads(before_service_pause)|{'connection_paused':True}
+    cmd('resume installed-service profile',[str(CLIENT),'--resume',*selector],client_env)
+    assert service_document.read_bytes()==before_service_pause
+    assert (service_files/'keep.txt').read_text()=='legacy-user-content'
+    daemon=spawned('rdc-client-service-resumed',args,client_env,cwd=cwd)
+    deadline=time.monotonic()+25
+    while time.monotonic()<deadline:
+        if daemon.poll() is not None:raise AssertionError('resumed service exited')
+        _,body,_=fetch(f'http://127.0.0.1:{MGMT}/api/v1/devices',token=GATEWAY_TOKEN)
+        if 'connected http_proxy=off' in (P/'rdc-client-service-resumed.log').read_text() and any(
+                i.get('device_uuid')==DEV and i.get('connectivity')=='online' for i in json.loads(body).get('items',[])):
+            break
+        time.sleep(0.25)
+    else:raise AssertionError('resumed service did not connect')
+    print('PASS local pause/resume preserves service identity and files; same grant reconnects',flush=True)
+    # Administrative suspension is durable across CLI/server processes and
+    # does not change the local profile or caller grants.
+    _,body,_=fetch(f'http://127.0.0.1:{MGMT}/api/v1/devices',token=GATEWAY_TOKEN)
+    old_generation=next(i['connection_generation'] for i in json.loads(body)['items'] if i['device_uuid']==DEV)
+    cmd('suspend live device administratively',[str(SERVER),'suspend-device','--device-uuid',DEV],env)
+    _,body,_=fetch(f'http://127.0.0.1:{MGMT}/api/v1/devices',token=GATEWAY_TOKEN)
+    suspended=next(i for i in json.loads(body)['items'] if i['device_uuid']==DEV)
+    assert suspended['enrollment_status']=='suspended' and suspended['connectivity']=='offline',suspended
+    assert not any(suspended['capabilities'].values()) and suspended['connection_generation'] is None
+    blocked={'jsonrpc':'2.0','id':43,'method':'tools/call',
+             'params':{'name':'start_process','arguments':{'device_id':DEV,'command':'printf forbidden > suspended-command.txt'},
+                       '_meta':{'io.modelcontextprotocol/protocolVersion':'2026-07-28',
+                                'io.modelcontextprotocol/clientCapabilities':{}}}}
+    code,body,_=fetch(f'http://127.0.0.1:{MGMT}/mcp',GATEWAY_TOKEN,'POST',json.dumps(blocked).encode(),
+                        extra={'Mcp-Method':'tools/call','Mcp-Name':'start_process'},timeout=12)
+    assert code==200 and json.loads(body)['result']['isError']
+    assert not (service_files/'suspended-command.txt').exists()
+    if daemon.poll() is None:
+        os.killpg(daemon.pid,signal.SIGTERM)
+        daemon.wait(timeout=6)
+    denied=subprocess.run(args+['--once'],env=client_env,cwd=cwd,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=15)
+    assert denied.returncode!=0 and 'heartbeat=ok' not in denied.stdout
+    cmd('resume administratively suspended device',[str(SERVER),'resume-device','--device-uuid',DEV],env)
+    daemon=spawned('rdc-client-admin-resumed',args,client_env,cwd=cwd)
+    deadline=time.monotonic()+25
+    while time.monotonic()<deadline:
+        if daemon.poll() is not None:raise AssertionError('admin resumed client exited')
+        _,body,_=fetch(f'http://127.0.0.1:{MGMT}/api/v1/devices',token=GATEWAY_TOKEN)
+        current=next(i for i in json.loads(body)['items'] if i['device_uuid']==DEV)
+        if current['connectivity']=='online' and current['enrollment_status']=='approved':
+            assert int(current['connection_generation'])>int(old_generation)
+            break
+        time.sleep(0.25)
+    else:raise AssertionError('admin resumed device did not connect')
+    assert service_document.read_bytes()==before_service_pause
+    page,output=finish_terminal(terminal_call('start_process',command='printf admin-resume-ok',timeout_ms=500))
+    assert page['exit_code']==0 and output.strip()=='admin-resume-ok'
+    print('PASS admin suspension masks capabilities, denies dispatch and reconnect, and resume requires a new route',flush=True)
     cmd('revoke registered device public key',[str(SERVER),'revoke-device','--device-uuid',DEV],env)
     deadline=time.monotonic()+15
     while time.monotonic()<deadline:
@@ -320,13 +551,21 @@ try:
         time.sleep(0.35)
     else:
         raise RuntimeError('revoked device retained its live route')
-    # The client keeps reconnecting with a real P-256 signature, but a
-    # previously approved now-revoked key must not restore connectivity.
-    time.sleep(1.5)
+    # Prove a new connection attempt, rather than depending on retry timing.
+    # Stop only the owned fixture process so its profile lock is released.
+    if daemon.poll() is None:
+        os.killpg(daemon.pid,signal.SIGTERM)
+        daemon.wait(timeout=6)
+    denied=subprocess.run(args+['--once'],env=client_env,cwd=cwd,
+                          stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=15)
+    assert denied.returncode!=0 and 'heartbeat=ok' not in denied.stdout, 'revoked client attached'
     _,body,_=fetch(f'http://127.0.0.1:{MGMT}/api/v1/devices',token=GATEWAY_TOKEN)
     view=json.loads(body)
     matching=[item for item in view.get('items',[]) if item.get('device_uuid')==DEV]
     assert matching and matching[0].get('connectivity')=='offline',matching
+    refused=subprocess.run([str(SERVER),'resume-device','--device-uuid',DEV],env=env,cwd=ROOT,
+                           capture_output=True,text=True,timeout=10)
+    assert refused.returncode!=0, 'permanent revocation was incorrectly reversible'
     print('PASS device revocation closes live WSS route and rejects signed reconnect',flush=True)
     print('ALL LIVE E2E CHECKS PASSED',flush=True)
 except BaseException as error:

@@ -9,7 +9,10 @@ export const router = createRouter({
       path: "/devices",
       name: "devices",
       component: DevicesPage,
-      props: (route) => ({ loginError: route.query.auth_error }),
+      props: (route) => ({
+        loginError: route.query.auth_error,
+        pairing: route.query.pairing,
+      }),
     },
     { path: "/:pathMatch(.*)*", redirect: "/devices" },
   ],

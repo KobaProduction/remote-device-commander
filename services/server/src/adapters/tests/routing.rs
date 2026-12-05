@@ -43,9 +43,10 @@ async fn authenticated_reconnect_fences_late_packets_and_bounds_dead_routes()
             ConnectionProjection::default(),
         )
         .map_err(|e| format!("{e:?}"))?;
-    let routes = Arc::new(LiveRoutes::new(ServerEpochUuid::new(
-        "00000000-0000-0000-0000-000000000002".parse()?,
-    )?));
+    let routes = Arc::new(LiveRoutes::new(
+        ServerEpochUuid::new("00000000-0000-0000-0000-000000000002".parse()?)?,
+        store.clone(),
+    ));
     let clock = Arc::new(TestClock(AtomicU64::new(1000)));
     let lifecycle = ConnectionLifecycle::new(store, routes.clone(), clock);
     let device = VerifiedDevice {

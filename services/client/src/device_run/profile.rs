@@ -1,8 +1,9 @@
-//! Runtime profile loading only. Installers and pairing/provisioning own
-//! creation of the executable, directories, and approved identity.
+//! Runtime profile loading and native local identity preparation.
+//! Installers own executable placement; the server alone approves device access.
+use rdc_client_adapters::identity::profile::IdentityDocument;
 use rdc_client_domain::Error;
 use std::fs::{self, File, Metadata, OpenOptions};
-use std::io::{ErrorKind, Read};
+use std::io::{BufRead, ErrorKind, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
 const MAX_PROFILE_BYTES: u64 = 4096;
@@ -10,11 +11,43 @@ const MAX_PROFILE_BYTES: u64 = 4096;
 pub(super) struct Profile {
     pub(super) server: String,
     pub(super) device_uuid: String,
-    pub(super) key: PathBuf,
+    pub(super) key: KeySource,
+    pub(super) directory: PathBuf,
     pub(super) root: PathBuf,
+    pub(super) fresh: bool,
     // Keep an OS lock for the entire runtime; the empty lock file is harmless
     // after exit or crash and must not be deleted to recover a stale lock.
     pub(super) lock: ProfileLock,
+}
+
+pub(super) enum KeySource {
+    Separate(PathBuf),
+    Document {
+        path: PathBuf,
+        document: Box<IdentityDocument>,
+    },
+}
+
+impl KeySource {
+    pub(super) fn path(&self) -> &Path {
+        match self {
+            Self::Separate(path) | Self::Document { path, .. } => path,
+        }
+    }
+
+    pub(super) fn legacy_provisioned(&self) -> bool {
+        match self {
+            Self::Separate(path) => !path.with_file_name("device.csr").exists(),
+            Self::Document { document, .. } => document.legacy_provisioned(),
+        }
+    }
+
+    pub(super) fn connection_paused(&self) -> bool {
+        match self {
+            Self::Separate(_) => false,
+            Self::Document { document, .. } => document.connection_paused(),
+        }
+    }
 }
 
 pub(super) struct ProfileLock(File);
@@ -155,6 +188,10 @@ fn parse_profile(text: &str) -> Result<(String, String), Error> {
 }
 
 fn lock_profile(directory: &Path) -> Result<ProfileLock, Error> {
+    open_profile_lock(directory, true)
+}
+
+fn open_profile_lock(directory: &Path, create: bool) -> Result<ProfileLock, Error> {
     let path = directory.join("runtime.lock");
     match fs::symlink_metadata(&path) {
         Ok(metadata) => {
@@ -167,7 +204,11 @@ fn lock_profile(directory: &Path) -> Result<ProfileLock, Error> {
         Err(_) => return Err(Error::Io),
     }
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
+    options
+        .read(true)
+        .write(true)
+        .create(create)
+        .truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -186,33 +227,469 @@ fn lock_profile(directory: &Path) -> Result<ProfileLock, Error> {
     Ok(ProfileLock(file))
 }
 
-pub(super) fn load(
-    portable: bool,
-    data_dir: Option<&str>,
-    config: Option<&str>,
+fn create_directory(path: &Path, recursive: bool) -> Result<(), Error> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(recursive);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path).map_err(|_| Error::Io)
+}
+
+fn directory_root(path: &Path) -> Result<PathBuf, Error> {
+    let path = fs::canonicalize(path).map_err(|_| Error::InvalidArgument)?;
+    if !path.is_dir() {
+        return Err(Error::InvalidArgument);
+    }
+    Ok(path)
+}
+
+fn selected_root(
+    directory: &Path,
+    configured: Option<&Path>,
+    override_root: Option<&Path>,
+) -> Result<PathBuf, Error> {
+    if let Some(path) = override_root {
+        return directory_root(path);
+    }
+    if let Some(path) = configured {
+        return directory_root(&directory.join(path));
+    }
+    directory_root(&std::env::current_dir().map_err(|_| Error::Io)?)
+}
+
+fn open_private(path: &Path) -> Result<File, Error> {
+    checked_path(path, false, true)?;
+    let file = File::open(path).map_err(|error| io_error(&error))?;
+    check_permissions(&file.metadata().map_err(|_| Error::Io)?, true)?;
+    Ok(file)
+}
+
+fn optional_file(path: &Path) -> Result<Option<File>, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {
+            checked_path(path, false, false)?;
+            Ok(Some(File::open(path).map_err(|_| Error::Io)?))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(Error::Io),
+    }
+}
+
+fn verify_server(expected: Option<&str>, actual: &str) -> Result<(), Error> {
+    if expected.is_some_and(|server| server != actual) {
+        Err(Error::InvalidArgument)
+    } else {
+        Ok(())
+    }
+}
+
+fn from_document(
+    directory: PathBuf,
+    path: PathBuf,
+    document: IdentityDocument,
+    lock: ProfileLock,
+    fresh: bool,
+    override_root: Option<&Path>,
 ) -> Result<Profile, Error> {
-    let directory = selected_directory(portable, data_dir)?;
-    checked_path(&directory, true, true)?;
-    let directory = fs::canonicalize(directory).map_err(|_| Error::Io)?;
+    let root = selected_root(&directory, document.file_root(), override_root)?;
+    Ok(Profile {
+        server: document.server().to_owned(),
+        device_uuid: document.device_uuid().to_owned(),
+        key: KeySource::Document {
+            path,
+            document: Box::new(document),
+        },
+        directory,
+        root,
+        fresh,
+        lock,
+    })
+}
+
+fn legacy_service(
+    directory: PathBuf,
+    config: &Path,
+    lock: ProfileLock,
+    override_root: Option<&Path>,
+) -> Result<Profile, Error> {
+    let (server, device_uuid) = parse_profile(&read_profile(config)?)?;
     let key = directory.join("device.key");
     checked_path(&key, false, true)?;
     let root = directory.join("files");
     checked_path(&root, true, false)?;
-    let config = config.map_or_else(|| directory.join("device.env"), PathBuf::from);
-    let (server, device_uuid) = parse_profile(&read_profile(&config)?)?;
-    let lock = lock_profile(&directory)?;
+    let root = selected_root(&directory, Some(&root), override_root)?;
     Ok(Profile {
         server,
         device_uuid,
-        key,
+        key: KeySource::Separate(key),
+        directory,
         root,
+        fresh: false,
         lock,
     })
+}
+
+fn migrate_legacy(
+    directory: PathBuf,
+    legacy: &Path,
+    lock: ProfileLock,
+    expected_server: Option<&str>,
+    override_root: Option<&Path>,
+) -> Result<Profile, Error> {
+    let (server, device_uuid) = parse_profile(&read_profile(legacy)?)?;
+    verify_server(expected_server, &server)?;
+    // Preserve the existing file capability rather than silently broadening it.
+    let old_root = directory.join("files");
+    checked_path(&old_root, true, false)?;
+    selected_root(&directory, Some(Path::new("files")), override_root)?;
+    let key = directory.join("device.key");
+    let csr = directory.join("device.csr");
+    let public = optional_file(&csr)?;
+    let had_csr = public.is_some();
+    let document = IdentityDocument::migrate(
+        server,
+        device_uuid,
+        open_private(&key)?,
+        public,
+        Some(PathBuf::from("files")),
+    )?;
+    let path = directory.join("device.json");
+    document.publish(&path)?;
+    // Read back and validate the atomically published document before discarding
+    // redundant native-profile files. Never remove the old user file root.
+    let persisted = IdentityDocument::read(open_private(&path)?)?;
+    if persisted.device_uuid() != document.device_uuid()
+        || persisted.server() != document.server()
+        || persisted.stored_key()?.as_slice() != document.stored_key()?.as_slice()
+        || persisted.csr()? != document.csr()?
+    {
+        return Err(Error::IntegrityMismatch);
+    }
+    // Only remove the owned native configuration, never the administrator's
+    // external service configuration. The service user cannot own that file.
+    let native_config = (legacy == directory.join("device.env")).then(|| legacy.to_path_buf());
+    for old in [native_config, Some(key), had_csr.then_some(csr)]
+        .into_iter()
+        .flatten()
+    {
+        if fs::remove_file(&old).is_err() {
+            eprintln!(
+                "[config] Migrated profile; redundant legacy file retained: {}",
+                old.display()
+            );
+        }
+    }
+    eprintln!("[config] Migrated native identity to {}", path.display());
+    from_document(directory, path, persisted, lock, false, override_root)
+}
+
+fn prepare_new(
+    directory: PathBuf,
+    lock: ProfileLock,
+    server: String,
+    override_root: Option<&Path>,
+) -> Result<Profile, Error> {
+    let explicit = override_root.map(directory_root).transpose()?;
+    let document = IdentityDocument::generate(server, explicit)?;
+    // Resolve the working/file directory before publishing credentials.
+    selected_root(&directory, document.file_root(), None)?;
+    let path = directory.join("device.json");
+    document.publish(&path)?;
+    from_document(directory, path, document, lock, true, override_root)
+}
+
+fn exists(path: &Path) -> Result<bool, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(Error::Io),
+    }
+}
+
+fn empty_profile(directory: &Path, override_root: Option<&Path>) -> Result<bool, Error> {
+    let prepared_root = directory.join("files");
+    let selected = override_root.map(directory_root).transpose()?;
+    for entry in fs::read_dir(directory).map_err(|_| Error::Io)? {
+        let entry = entry.map_err(|_| Error::Io)?;
+        if entry.file_name() == "runtime.lock" {
+            continue;
+        }
+        // External package preparation creates one empty, private work
+        // directory. Only an explicit choice of that directory permits it.
+        if entry.path() == prepared_root && selected.as_ref() == Some(&prepared_root) {
+            checked_path(&prepared_root, true, true)?;
+            if fs::read_dir(&prepared_root)
+                .map_err(|_| Error::Io)?
+                .next()
+                .is_none()
+            {
+                continue;
+            }
+        }
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+fn load_explicit_config(
+    directory: PathBuf,
+    lock: ProfileLock,
+    config: &Path,
+    legacy_config: Option<&Path>,
+    override_root: Option<&Path>,
+) -> Result<Profile, Error> {
+    let path = directory.join("device.json");
+    if config.extension().is_some_and(|ext| ext == "json") {
+        // Require the canonical document in the locked profile directory,
+        // including when it does not exist yet.
+        let parent = config
+            .parent()
+            .filter(|value| !value.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        if config.file_name().and_then(|name| name.to_str()) != Some("device.json")
+            || fs::canonicalize(parent).map_err(|_| Error::Io)? != directory
+        {
+            return Err(Error::InvalidArgument);
+        }
+        if exists(&path)? {
+            checked_path(config, false, true)?;
+            let document = IdentityDocument::read(open_private(&path)?)?;
+            return from_document(directory, path, document, lock, false, override_root);
+        }
+        return migrate_legacy(
+            directory,
+            legacy_config.ok_or(Error::Unauthenticated)?,
+            lock,
+            None,
+            override_root,
+        );
+    }
+    if legacy_config.is_some() || exists(&path)? {
+        return Err(Error::InvalidArgument);
+    }
+    legacy_service(directory, config, lock, override_root)
+}
+
+fn first_run_server(server: Option<String>) -> Result<String, Error> {
+    if let Some(server) = server {
+        return Ok(server);
+    }
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        return Err(Error::Unauthenticated);
+    }
+    eprint!("RDC server HTTPS origin: ");
+    std::io::stderr().flush().map_err(|_| Error::Io)?;
+    read_server_origin(stdin.lock())
+}
+
+fn read_server_origin(input: impl BufRead) -> Result<String, Error> {
+    let mut origin = String::new();
+    input
+        .take(2049)
+        .read_line(&mut origin)
+        .map_err(|_| Error::Io)?;
+    if origin.len() > 2048 {
+        return Err(Error::InvalidArgument);
+    }
+    rdc_client_adapters::transport::normalize_server(origin.trim())
+}
+
+pub(super) fn load_or_prepare(
+    portable: bool,
+    data_dir: Option<&str>,
+    config: Option<&str>,
+    legacy_config: Option<&str>,
+    server: Option<&str>,
+    file_root: Option<&str>,
+) -> Result<Profile, Error> {
+    if (config.is_some() && server.is_some()) || (legacy_config.is_some() && config.is_none()) {
+        return Err(Error::InvalidArgument);
+    }
+    let server = server
+        .map(rdc_client_adapters::transport::normalize_server)
+        .transpose()?;
+    let directory = selected_directory(portable, data_dir)?;
+    let override_root = file_root.map(Path::new);
+    if let Some(root) = override_root {
+        directory_root(root)?;
+    }
+    // Ask for a server before creating any state in an unconfigured profile.
+    let initial_server = if !exists(&directory)? && config.is_none() {
+        let origin = first_run_server(server.clone())?;
+        let parent = directory.parent().ok_or(Error::InvalidArgument)?;
+        if !parent.as_os_str().is_empty() {
+            create_directory(parent, true)?;
+        }
+        create_directory(&directory, false)?;
+        Some(origin)
+    } else {
+        None
+    };
+    checked_path(&directory, true, true)?;
+    let directory = fs::canonicalize(directory).map_err(|_| Error::Io)?;
+    let lock = lock_profile(&directory)?;
+    let path = directory.join("device.json");
+    if let Some(config) = config {
+        return load_explicit_config(
+            directory,
+            lock,
+            Path::new(config),
+            legacy_config.map(Path::new),
+            override_root,
+        );
+    }
+    if exists(&path)? {
+        let document = IdentityDocument::read(open_private(&path)?)?;
+        verify_server(server.as_deref(), document.server())?;
+        return from_document(directory, path, document, lock, false, override_root);
+    }
+    let legacy = directory.join("device.env");
+    if exists(&legacy)? {
+        return migrate_legacy(directory, &legacy, lock, server.as_deref(), override_root);
+    }
+    if !empty_profile(&directory, override_root)? {
+        return Err(Error::Unauthenticated);
+    }
+    let origin = initial_server.map_or_else(|| first_run_server(server), Ok)?;
+    prepare_new(directory, lock, origin, override_root)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LocalAction {
+    Status,
+    Logout,
+    Resume,
+}
+
+fn management_directory(
+    portable: bool,
+    data_dir: Option<&str>,
+    config: Option<&str>,
+) -> Result<PathBuf, Error> {
+    let directory = selected_directory(portable, data_dir)?;
+    if let Some(config) = config {
+        let config = Path::new(config);
+        if config.file_name().and_then(|name| name.to_str()) != Some("device.json") {
+            return Err(Error::InvalidArgument);
+        }
+        let parent = config
+            .parent()
+            .filter(|value| !value.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        if fs::canonicalize(parent).map_err(|_| Error::Io)?
+            != fs::canonicalize(&directory).map_err(|_| Error::Io)?
+        {
+            return Err(Error::InvalidArgument);
+        }
+    }
+    Ok(directory)
+}
+
+fn report_status(directory: &Path) -> Result<(), Error> {
+    println!("profile={}", directory.display());
+    if !exists(directory)? {
+        println!("connection_intent=unconfigured");
+        return Ok(());
+    }
+    checked_path(directory, true, true)?;
+    let path = directory.join("device.json");
+    if !exists(&path)? {
+        println!("connection_intent=unconfigured");
+        println!("No native device.json. Prepare or migrate the profile with --init.");
+        return Ok(());
+    }
+    let document = IdentityDocument::read(open_private(&path)?)?;
+    let lock_state = if exists(&directory.join("runtime.lock"))? {
+        match open_profile_lock(directory, false) {
+            Ok(lock) => {
+                drop(lock);
+                "free"
+            }
+            Err(Error::ResourceExhausted) => "held",
+            Err(error) => return Err(error),
+        }
+    } else {
+        "absent"
+    };
+    println!("server={}", document.server());
+    println!("device_uuid={}", document.device_uuid());
+    println!("identity=valid");
+    println!(
+        "connection_intent={}",
+        if document.connection_paused() {
+            "paused"
+        } else {
+            "enabled"
+        }
+    );
+    println!("runtime_lock={lock_state}");
+    println!("server_presence=not_checked");
+    Ok(())
+}
+
+pub(super) fn manage(
+    action: LocalAction,
+    portable: bool,
+    data_dir: Option<&str>,
+    config: Option<&str>,
+) -> Result<(), Error> {
+    let directory = management_directory(portable, data_dir, config)?;
+    if action == LocalAction::Status {
+        return report_status(&directory);
+    }
+    checked_path(&directory, true, true)?;
+    let directory = fs::canonicalize(directory).map_err(|_| Error::Io)?;
+    let path = directory.join("device.json");
+    if !exists(&path)? {
+        eprintln!("No native device.json. Prepare or migrate the profile with --init first.");
+        return Err(Error::Unauthenticated);
+    }
+    let _lock = lock_profile(&directory).inspect_err(|error| {
+        if *error == Error::ResourceExhausted {
+            eprintln!("Stop the running client or service before changing its connection intent.");
+        }
+    })?;
+    let mut document = IdentityDocument::read(open_private(&path)?)?;
+    let paused = action == LocalAction::Logout;
+    document.set_connection_paused(&path, paused)?;
+    if paused {
+        println!("connection_intent=paused");
+        println!(
+            "Local connection disabled. Identity and files retained; server grants unchanged."
+        );
+    } else {
+        println!("connection_intent=enabled");
+        println!("Connection enabled. Start the client or service explicitly.");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interactive_server_origin_accepts_https_and_rejects_bad_input() {
+        assert_eq!(
+            read_server_origin(std::io::Cursor::new(b"https://fixture.invalid\r\n")),
+            Ok("wss://fixture.invalid/device/v1/connect".into())
+        );
+        for malformed in [
+            "",
+            "http://fixture.invalid",
+            "https://user@fixture.invalid",
+            "https://fixture.invalid?other=value",
+            "https://fixture.invalid/#fragment",
+            "https://fixture.invalid/other",
+        ] {
+            assert!(read_server_origin(std::io::Cursor::new(malformed)).is_err());
+        }
+        assert!(read_server_origin(std::io::Cursor::new("x".repeat(2049))).is_err());
+    }
 
     #[test]
     fn plain_profile_is_data_not_a_shell_script() {

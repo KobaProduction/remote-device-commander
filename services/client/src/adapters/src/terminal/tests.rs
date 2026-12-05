@@ -1,4 +1,5 @@
 //! Native supervision regressions; real processes are short and owned by the fixture.
+#[cfg(target_os = "linux")]
 use super::*;
 
 #[cfg(target_os = "linux")]
@@ -18,6 +19,52 @@ fn wait_reaped(pid: u32) {
         assert!(Instant::now() < deadline, "owned child was not reaped");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn independent_hosts_can_launch_native_pty_concurrently() -> Result<(), Error> {
+    let root = tempfile::tempdir().map_err(|_| Error::Io)?;
+    let hosts = (0..8)
+        .map(|_| PortableTerminals::new(1, 65536))
+        .collect::<Result<Vec<_>, _>>()?;
+    let gate = std::sync::Barrier::new(hosts.len());
+    let root = root.path();
+    thread::scope(|scope| {
+        let handles = hosts
+            .into_iter()
+            .map(|mut host| {
+                let gate = &gate;
+                scope.spawn(move || {
+                    gate.wait();
+                    for _ in 0..8 {
+                        // portable-pty drops its Unix writer by sending newline/EOF.
+                        // Disable terminal echo so the fixture measures child output,
+                        // not incidental line-discipline echo after child exit.
+                        let sid = host.start(&request(
+                            root,
+                            "stty -echo -echonl && printf rdc-pty-fixture",
+                        ))?;
+                        let deadline = Instant::now() + Duration::from_secs(8);
+                        loop {
+                            let snapshot = host.snapshot(sid)?;
+                            if snapshot.output_complete {
+                                assert_eq!(snapshot.exit_code, Some(0));
+                                assert_eq!(host.read(sid, 0, 256)?, b"rdc-pty-fixture");
+                                break;
+                            }
+                            assert!(Instant::now() < deadline, "owned PTY did not complete");
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                    }
+                    Ok(())
+                })
+            })
+            .collect::<Vec<_>>();
+        handles
+            .into_iter()
+            .try_for_each(|handle| handle.join().map_err(|_| Error::Io)?)
+    })
 }
 
 #[cfg(target_os = "linux")]

@@ -6,7 +6,9 @@ Owner-required direction recorded on 2026-11-11. The Rust server now exports ver
 
 `GET /auth/login` and `GET /auth/callback` are browser navigation endpoints.
 Successful callback issues only the opaque secure session cookie and redirects
-with 303 to `/devices`; failure clears the temporary login cookie and redirects
+with 303 to `/devices` (or `/devices?pairing=<UUID>` when the validated
+pairing locator was captured in the one-use login state); failure clears the
+temporary login cookie and redirects
 with 303 to `/devices?auth_error=` followed by one fixed category: `failed`,
 `cancelled`, `unavailable`, `busy` or `unconfigured`. No arbitrary provider
 message or redirect is reflected. API session reads preserve HTTP semantics:
@@ -15,6 +17,42 @@ when browser OIDC is disabled, or 503 for an unavailable session store.
 `POST /auth/logout` retains the exact Origin/CSRF boundary and 204 on success.
 Neither an error redirect nor any UI state grants access. All auth responses
 use no-store and no-referrer; callback access logs omit query and Referer.
+
+## Self-service device registration and removal
+
+The generated OpenAPI includes browser-session-only pairing operations.
+`GET /api/v1/pairings/{pairing_uuid}` returns the pending device preview
+without its one-time code. `POST /api/v1/pairings/{pairing_uuid}/confirm`
+requires the exact configured Origin, the session CSRF header and JSON
+`{"verification_code":"…"}`. Only confirmation consumes the transaction and
+commits an approved device and account grant. The confirmation response is
+204; malformed codes, missing/expired requests and conflicts return bounded
+400/404/409 responses. The code is independently delivered on the live
+device socket, not carried in the URL or returned by the browser API.
+
+`DELETE /api/v1/devices/{device_uuid}` uses the same browser mutation
+boundary and unlinks only the current account, returning 204. Other
+accounts and device files are untouched; absent/inaccessible grants are
+masked as 404. Explicit device-side re-pairing restores only a previously
+self-removed grant for the same approved key. Administrative revocation
+remains independent. No local technical Bearer or forwarded identity can
+substitute for a browser session on these endpoints.
+
+`DELETE /api/v1/devices` unlinks the current account's active grants as a
+single audited transaction, including devices outside the loaded inventory
+page. It uses the same browser mutation boundary and returns 204, including
+an empty account. The operation applies to the grants selected in the
+transaction; a subsequent registration or explicit re-pair can add access
+again. At most 1000 active grants may be removed in one transaction; larger
+sets return 400 without changes. Persistence conflicts or failures return
+503 without partial removal. Other accounts, device registration and
+administrative revocations are unchanged.
+
+The read-only inventory reports `suspended` for an administratively disabled
+device. Connectivity is offline, generation null and all current capabilities
+false while suspended. Suspend/resume is available only through the existing
+privileged local server CLI; the ordinary browser session and per-device grant
+do not authorize global device lifecycle mutations.
 
 ## One boundary, one schema owner
 
@@ -52,7 +90,7 @@ Freeze one meaningful read-only inventory contract before a remote-control UI. T
 | `getDevice` | `GET /api/v1/devices/{device_uuid}` | `DeviceSummary`; absent/inaccessible device both use masked 404 |
 | `listTerminals` | `GET /api/v1/devices/{device_uuid}/terminals` | Read-only terminal session inventory with explicit UUIDs, lossless decimal PID/output offsets and nullable exit code; requires authorized, online terminal-capable device |
 
-Proposed required `DeviceSummary` fields: `device_uuid` (UUID string), `label`, `platform` (`os: windows|linux|unknown`, `architecture: string`), `enrollment_status` (`pending|approved|rejected|revoked`), `connectivity` (`online|offline`), `last_seen_at` (UTC RFC3339 string or null), `capabilities` (`terminal`, `files`, `http_proxy` booleans) and `connection_generation` (decimal string or null). Required-nullable and optional fields are distinct. Capabilities describe current effective negotiated availability; offline execution is unavailable, regardless of cached advertised support. Do not expose credential/key material or infer online status from a stale UI record.
+Proposed required `DeviceSummary` fields: `device_uuid` (UUID string), `label`, `platform` (`os: windows|linux|unknown`, `architecture: string`), `enrollment_status` (`pending|approved|suspended|rejected|revoked`), `connectivity` (`online|offline`), `last_seen_at` (UTC RFC3339 string or null), `capabilities` (`terminal`, `files`, `http_proxy` booleans) and `connection_generation` (decimal string or null). Required-nullable and optional fields are distinct. Capabilities describe current effective negotiated availability; offline execution is unavailable, regardless of cached advertised support. Do not expose credential/key material or infer online status from a stale UI record.
 
 Encode UUIDs as strings and potentially unsafe JavaScript integers (u64 sizes/offsets/generation/cursors) losslessly as documented decimal strings. The proposed error envelope is `{code,message,request_id,retry,details}` with code-discriminated bounded details and retry `never|safe_read|same_operation`; messages are display-only. Use 400 for malformed/invalid input, 401 for unauthenticated callers, masked 404 for inaccessible ordinary reads, 403 for denied administration, 409 for conflicts/stale resources, 429 for bounded concurrency/resource rejection and 503 for unavailable execution targets. Inventory may return offline records normally. Tests must prove errors do not reveal hidden device metadata.
 

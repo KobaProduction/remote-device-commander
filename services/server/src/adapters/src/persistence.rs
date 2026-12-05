@@ -9,7 +9,8 @@ use rdc_server_application::{
     UseCaseError, registry::RegistryStore,
 };
 use rdc_server_domain::{
-    DeviceRegistration, DeviceUuid, EnrollmentStatus, KeyFingerprint, PrincipalRef,
+    DeviceRegistration, DeviceUuid, EnrollmentStatus, GrantIncarnation, KeyFingerprint,
+    PrincipalRef,
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection,
@@ -158,6 +159,31 @@ impl AccessGrantRepository for SeaRegistry {
             .is_some_and(|g| g.active))
         })
     }
+
+    fn active_incarnation<'a>(
+        &'a self,
+        principal: &'a PrincipalRef,
+        device_uuid: DeviceUuid,
+    ) -> PortFuture<'a, Option<GrantIncarnation>> {
+        Box::pin(async move {
+            let grant = grant::Entity::find_by_id((
+                principal.issuer().to_owned(),
+                principal.subject().to_owned(),
+                device_uuid.value().to_string(),
+            ))
+            .one(&self.db)
+            .await
+            .map_err(|_| UseCaseError::Unavailable)?;
+            grant
+                .filter(|g| g.active)
+                .map(|g| {
+                    uuid::Uuid::parse_str(&g.incarnation)
+                        .map(GrantIncarnation::new)
+                        .map_err(|_| UseCaseError::Unavailable)
+                })
+                .transpose()
+        })
+    }
 }
 impl RegistryStore for SeaRegistry {
     fn insert_pending<'a>(
@@ -165,22 +191,95 @@ impl RegistryStore for SeaRegistry {
         record: &'a RegisteredDevice,
         csr_sha256: [u8; 32],
     ) -> PortFuture<'a, bool> {
+        Box::pin(
+            async move { insert_registration(&self.db, record, &self.cipher, csr_sha256).await },
+        )
+    }
+    fn insert_paired<'a>(
+        &'a self,
+        record: &'a RegisteredDevice,
+        csr_sha256: [u8; 32],
+        principal: &'a PrincipalRef,
+    ) -> PortFuture<'a, bool> {
         Box::pin(async move {
-            let mut model = encode(record, &self.cipher)?;
-            model.csr_sha256 = Set(csr_sha256.to_vec());
-            let result = device::Entity::insert(model)
-                .on_conflict(
-                    OnConflict::column(device::Column::DeviceUuid)
-                        .do_nothing()
-                        .to_owned(),
-                )
-                .try_insert()
-                .exec(&self.db)
+            if record.registration.status() != EnrollmentStatus::Approved {
+                return Err(UseCaseError::InvalidInput);
+            }
+            let transaction = self
+                .db
+                .begin()
                 .await
                 .map_err(|_| UseCaseError::Unavailable)?;
-            Ok(matches!(result, sea_orm::TryInsertResult::Inserted(_)))
+            if !insert_registration(&transaction, record, &self.cipher, csr_sha256).await? {
+                return Ok(false);
+            }
+            let device_uuid = record.registration.device_uuid();
+            grant_model(principal, device_uuid, true)
+                .insert(&transaction)
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            write_audit(&transaction, principal, device_uuid, "device.approved").await?;
+            write_audit(&transaction, principal, device_uuid, "access.granted").await?;
+            transaction
+                .commit()
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            Ok(true)
         })
     }
+    fn restore_unlinked<'a>(
+        &'a self,
+        device_uuid: DeviceUuid,
+        key: KeyFingerprint,
+        principal: &'a PrincipalRef,
+    ) -> PortFuture<'a, bool> {
+        Box::pin(async move {
+            let transaction = self
+                .db
+                .begin()
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            // Lock the current approved registration before touching the grant.
+            // A concurrent device revoke cannot be overwritten by this operation.
+            let approved = status_code(EnrollmentStatus::Approved);
+            let current = device::Entity::update_many()
+                .col_expr(device::Column::Status, Expr::value(approved))
+                .filter(device::Column::DeviceUuid.eq(device_uuid.value().to_string()))
+                .filter(device::Column::Status.eq(approved))
+                .filter(device::Column::KeySha256.eq(key.bytes().to_vec()))
+                .exec(&transaction)
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            if current.rows_affected != 1 {
+                return Ok(false);
+            }
+            let changed = grant::Entity::update_many()
+                .col_expr(grant::Column::Active, Expr::value(true))
+                .col_expr(grant::Column::RelinkAllowed, Expr::value(false))
+                .col_expr(
+                    grant::Column::Incarnation,
+                    Expr::value(uuid::Uuid::new_v4().to_string()),
+                )
+                .filter(grant::Column::Issuer.eq(principal.issuer()))
+                .filter(grant::Column::Subject.eq(principal.subject()))
+                .filter(grant::Column::DeviceUuid.eq(device_uuid.value().to_string()))
+                .filter(grant::Column::Active.eq(false))
+                .filter(grant::Column::RelinkAllowed.eq(true))
+                .exec(&transaction)
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            if changed.rows_affected != 1 {
+                return Ok(false);
+            }
+            write_audit(&transaction, principal, device_uuid, "access.relinked").await?;
+            transaction
+                .commit()
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            Ok(true)
+        })
+    }
+
     fn csr_digest(&self, device_uuid: DeviceUuid) -> PortFuture<'_, Option<[u8; 32]>> {
         Box::pin(async move {
             device::Entity::find_by_id(device_uuid.value().to_string())
@@ -241,7 +340,9 @@ impl RegistryStore for SeaRegistry {
                 actor,
                 record.registration.device_uuid(),
                 match record.registration.status() {
-                    EnrollmentStatus::Approved => "device.approved",
+                    EnrollmentStatus::Approved if expected_revision == 0 => "device.approved",
+                    EnrollmentStatus::Approved => "device.resumed",
+                    EnrollmentStatus::Suspended => "device.suspended",
                     EnrollmentStatus::Revoked => "device.revoked",
                     EnrollmentStatus::Rejected => "device.rejected",
                     EnrollmentStatus::Pending => "device.pending",
@@ -253,6 +354,60 @@ impl RegistryStore for SeaRegistry {
                 .await
                 .map_err(|_| UseCaseError::Unavailable)?;
             Ok(true)
+        })
+    }
+    fn unlink_grant<'a>(
+        &'a self,
+        principal: &'a PrincipalRef,
+        device_uuid: DeviceUuid,
+    ) -> PortFuture<'a, bool> {
+        Box::pin(async move {
+            let transaction = self
+                .db
+                .begin()
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            if !unlink_active_grant(&transaction, principal, device_uuid).await? {
+                return Ok(false);
+            }
+            transaction
+                .commit()
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            Ok(true)
+        })
+    }
+
+    fn unlink_all_grants<'a>(&'a self, principal: &'a PrincipalRef) -> PortFuture<'a, ()> {
+        Box::pin(async move {
+            let transaction = self
+                .db
+                .begin()
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            let active = grant::Entity::find()
+                .filter(grant::Column::Issuer.eq(principal.issuer()))
+                .filter(grant::Column::Subject.eq(principal.subject()))
+                .filter(grant::Column::Active.eq(true))
+                .order_by_asc(grant::Column::DeviceUuid)
+                .limit(1001)
+                .all(&transaction)
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            if active.len() > 1000 {
+                return Err(UseCaseError::InvalidInput);
+            }
+            for grant in active {
+                let device_uuid = parse_device(&grant.device_uuid)?;
+                if !unlink_active_grant(&transaction, principal, device_uuid).await? {
+                    return Err(UseCaseError::Unavailable);
+                }
+            }
+            transaction
+                .commit()
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            Ok(())
         })
     }
     fn set_grant<'a>(
@@ -268,12 +423,7 @@ impl RegistryStore for SeaRegistry {
                 .begin()
                 .await
                 .map_err(|_| UseCaseError::Unavailable)?;
-            let model = grant::ActiveModel {
-                issuer: Set(principal.issuer().into()),
-                subject: Set(principal.subject().into()),
-                device_uuid: Set(device_uuid.value().to_string()),
-                active: Set(active),
-            };
+            let model = grant_model(principal, device_uuid, active);
             grant::Entity::insert(model)
                 .on_conflict(
                     OnConflict::columns([
@@ -282,6 +432,8 @@ impl RegistryStore for SeaRegistry {
                         grant::Column::DeviceUuid,
                     ])
                     .update_column(grant::Column::Active)
+                    .update_column(grant::Column::RelinkAllowed)
+                    .update_column(grant::Column::Incarnation)
                     .to_owned(),
                 )
                 .exec_without_returning(&transaction)
@@ -306,6 +458,40 @@ impl RegistryStore for SeaRegistry {
         })
     }
 }
+fn grant_model(
+    principal: &PrincipalRef,
+    device_uuid: DeviceUuid,
+    active: bool,
+) -> grant::ActiveModel {
+    grant::ActiveModel {
+        issuer: Set(principal.issuer().into()),
+        subject: Set(principal.subject().into()),
+        device_uuid: Set(device_uuid.value().to_string()),
+        active: Set(active),
+        relink_allowed: Set(false),
+        incarnation: Set(uuid::Uuid::new_v4().to_string()),
+    }
+}
+async fn insert_registration<C: ConnectionTrait>(
+    connection: &C,
+    record: &RegisteredDevice,
+    cipher: &FieldCipher,
+    csr_sha256: [u8; 32],
+) -> Result<bool, UseCaseError> {
+    let mut model = encode(record, cipher)?;
+    model.csr_sha256 = Set(csr_sha256.to_vec());
+    let result = device::Entity::insert(model)
+        .on_conflict(
+            OnConflict::column(device::Column::DeviceUuid)
+                .do_nothing()
+                .to_owned(),
+        )
+        .try_insert()
+        .exec(connection)
+        .await
+        .map_err(|_| UseCaseError::Unavailable)?;
+    Ok(matches!(result, sea_orm::TryInsertResult::Inserted(_)))
+}
 fn parse_device(value: &str) -> Result<DeviceUuid, UseCaseError> {
     value
         .parse()
@@ -326,30 +512,22 @@ fn decode(model: device::Model, cipher: &FieldCipher) -> Result<RegisteredDevice
             .try_into()
             .map_err(|_| UseCaseError::Unavailable)?,
     );
-    let mut registration =
-        DeviceRegistration::pending(parse_device(&model.device_uuid)?, label, key)
-            .map_err(|_| UseCaseError::Unavailable)?;
-    match model.status {
-        0 => {}
-        1 => registration
-            .approve(key)
-            .map_err(|_| UseCaseError::Unavailable)?,
-        2 => registration
-            .reject()
-            .map_err(|_| UseCaseError::Unavailable)?,
-        3 => {
-            registration
-                .approve(key)
-                .map_err(|_| UseCaseError::Unavailable)?;
-            registration
-                .revoke()
-                .map_err(|_| UseCaseError::Unavailable)?;
-        }
+    let status = match model.status {
+        0 => EnrollmentStatus::Pending,
+        1 => EnrollmentStatus::Approved,
+        2 => EnrollmentStatus::Rejected,
+        3 => EnrollmentStatus::Revoked,
+        4 => EnrollmentStatus::Suspended,
         _ => return Err(UseCaseError::Unavailable),
-    }
-    if i64::try_from(registration.revision()).ok() != Some(model.revision) {
-        return Err(UseCaseError::Unavailable);
-    }
+    };
+    let registration = DeviceRegistration::restore(
+        parse_device(&model.device_uuid)?,
+        label,
+        key,
+        status,
+        u64::try_from(model.revision).map_err(|_| UseCaseError::Unavailable)?,
+    )
+    .map_err(|_| UseCaseError::Unavailable)?;
     Ok(RegisteredDevice {
         registration,
         os: match model.os {
@@ -366,6 +544,7 @@ fn status_code(status: EnrollmentStatus) -> i32 {
         EnrollmentStatus::Approved => 1,
         EnrollmentStatus::Rejected => 2,
         EnrollmentStatus::Revoked => 3,
+        EnrollmentStatus::Suspended => 4,
     }
 }
 fn encode(
@@ -414,4 +593,30 @@ async fn write_audit<C: ConnectionTrait>(
     .await
     .map_err(|_| UseCaseError::Unavailable)?;
     Ok(())
+}
+
+async fn unlink_active_grant<C: ConnectionTrait>(
+    connection: &C,
+    principal: &PrincipalRef,
+    device_uuid: DeviceUuid,
+) -> Result<bool, UseCaseError> {
+    let changed = grant::Entity::update_many()
+        .col_expr(grant::Column::Active, Expr::value(false))
+        .col_expr(grant::Column::RelinkAllowed, Expr::value(true))
+        .col_expr(
+            grant::Column::Incarnation,
+            Expr::value(uuid::Uuid::new_v4().to_string()),
+        )
+        .filter(grant::Column::Issuer.eq(principal.issuer()))
+        .filter(grant::Column::Subject.eq(principal.subject()))
+        .filter(grant::Column::DeviceUuid.eq(device_uuid.value().to_string()))
+        .filter(grant::Column::Active.eq(true))
+        .exec(connection)
+        .await
+        .map_err(|_| UseCaseError::Unavailable)?;
+    if changed.rows_affected != 1 {
+        return Ok(false);
+    }
+    write_audit(connection, principal, device_uuid, "access.unlinked").await?;
+    Ok(true)
 }

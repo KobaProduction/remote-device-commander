@@ -127,6 +127,10 @@ impl TerminalQueries {
         caller: &PrincipalRef,
         device_uuid: DeviceUuid,
     ) -> Result<Vec<TerminalSession>, TerminalError> {
+        let incarnation = self
+            .inventory
+            .grant_incarnation(caller, device_uuid)
+            .await?;
         let view = self.inventory.get(caller, device_uuid).await?;
         if !view.connection.online {
             return Err(TerminalError::DeviceUnavailable);
@@ -142,6 +146,13 @@ impl TerminalQueries {
         if route.device_uuid != device_uuid {
             return Err(TerminalError::Unavailable);
         }
-        self.reader.list(route).await
+        self.inventory
+            .require_incarnation(caller, device_uuid, incarnation)
+            .await?;
+        let result = self.reader.list(route).await;
+        self.inventory
+            .require_incarnation(caller, device_uuid, incarnation)
+            .await?;
+        result
     }
 }

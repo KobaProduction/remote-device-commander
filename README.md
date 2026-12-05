@@ -165,13 +165,67 @@ The current binaries include authenticated device connection, enrollment, limite
 
 ## Run or package the native client
 
-Once an approved device profile exists, run `rdc-client` from PATH or
-`./rdc-client --portable` directly (on Windows,
-`rdc-client.exe --portable`). Use `--data-dir PATH` for explicitly selected
-state. The client never installs itself. Separate native packaging scripts
-consume the same built executable; the opt-in Linux service reads the
-externally provisioned profile. First-run browser pairing is not yet
-implemented. See the [startup and external packaging contract](docs/platforms.md#native-client-startup-and-packaging).
+Run the client from PATH, or run the downloaded executable directly:
+
+```sh
+rdc-client --help
+rdc-client --info
+./rdc-client --portable
+```
+
+On Windows use `rdc-client.exe --portable`. With no profile, an interactive
+terminal prompts for the chosen server HTTPS origin. For unattended initial
+setup, specify `--server https://your-rdc-server` explicitly. The client
+creates its own random UUID, P-256 key, signed public enrollment request
+and local profile. No OpenSSL or UUID-generating command is required.
+A later launch reuses the saved identity. `--data-dir PATH` selects an explicit
+profile, instead of the default per-user or portable directory.
+
+**First-run enrollment:** open the HTTPS link printed by the client, sign in
+to your account, and confirm using the independently displayed one-time code.
+The request expires after ten minutes. The client waits for approval and
+connects automatically; subsequent starts reuse the saved identity. The
+portable profile is stored as one private `rdc-data/device.json` beside the
+executable. It contains the versioned server/UUID, Base64-encoded protected
+key and signed public request, and optional explicit file root. The empty
+`runtime.lock` is only an OS synchronization file. `--init` prepares or
+checks the profile without connecting. Terminal working directory and the
+default file-transfer root are the launch directory; `--file-root PATH`
+selects another existing transfer root. Existing native profiles migrate
+without replacing identity or deleting user files. Linux system services use the same canonical JSON profile and can migrate
+the old external service configuration on an explicit restart. Foreground
+pairing is required before starting a new service. The console reports
+generation or reuse, paths,
+the selected server, registration and connection outcomes.
+
+The Devices page provides Add device instructions, pairing confirmation and
+Remove device. Removal only unlinks the signed-in account; `--pair` on the
+same device can restore its self-removed grant with a fresh browser confirmation.
+It cannot override an administrator's revocation. Never copy a private key or
+account token to the server. Existing operator-provisioned profiles remain
+supported. Self-service pairing has local acceptance; deployed browser and
+native Windows acceptance remain release gates.
+
+The privileged server operator can temporarily disable a device with
+`rdc-server suspend-device --device-uuid UUID` and re-enable it with
+`rdc-server resume-device --device-uuid UUID`. These preserve identity and
+account grants and require a fresh authenticated route after resume. The
+Devices page reports the suspended state. Permanent `revoke-device` is not
+reversible. Ordinary account grants do not authorize these global changes.
+
+Local management uses the same profile selector as startup.
+`--status` inspects the native profile and OS runtime lock without connecting
+or creating a profile. Stop the client (or stop its OS service) before
+`--logout`: it persists a local connection pause without deleting identity,
+files or server-side account grants. `--resume` clears the pause; it does not
+start the client. A normal paused launch exits without connecting, while
+`--once` and `--pair` fail. To revoke account access use the server's Devices
+page instead. These commands do not change externally provisioned keys.
+
+`--info` is read-only and returns locally detected OS, hostname, CPU,
+memory and executable build information as JSON without creating a profile
+or connecting to a server. Installation and OS service registration remain
+the responsibility of external packages. See the [startup and external packaging contract](docs/platforms.md#native-client-startup-and-packaging).
 
 The manually dispatched **Client release candidates** workflow builds the
 target matrix and checks the package payloads and native installer paths.

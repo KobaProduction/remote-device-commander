@@ -14,7 +14,7 @@ export interface paths {
     get: operations["listDevices"];
     put?: never;
     post?: never;
-    delete?: never;
+    delete: operations["unlinkAllDevices"];
     options?: never;
     head?: never;
     patch?: never;
@@ -30,7 +30,7 @@ export interface paths {
     get: operations["getDevice"];
     put?: never;
     post?: never;
-    delete?: never;
+    delete: operations["unlinkDevice"];
     options?: never;
     head?: never;
     patch?: never;
@@ -46,6 +46,38 @@ export interface paths {
     get: operations["listTerminals"];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/pairings/{pairing_uuid}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations["getPairing"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/pairings/{pairing_uuid}/confirm": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["confirmPairing"];
     delete?: never;
     options?: never;
     head?: never;
@@ -106,7 +138,12 @@ export interface components {
      * @description Device enrollment approval state.
      * @enum {string}
      */
-    EnrollmentDto: "pending" | "approved" | "rejected" | "revoked";
+    EnrollmentDto:
+      | "pending"
+      | "approved"
+      | "suspended"
+      | "rejected"
+      | "revoked";
     /**
      * @description Stable error code; messages carry no programmatic semantics.
      * @enum {string}
@@ -118,7 +155,8 @@ export interface components {
       | "NOT_FOUND"
       | "DEVICE_UNAVAILABLE"
       | "CAPABILITY_DISABLED"
-      | "OUTCOME_INDETERMINATE";
+      | "OUTCOME_INDETERMINATE"
+      | "OPERATION_CONFLICT";
     /** @description Bounded machine-readable boundary details. */
     ErrorDetails: {
       /** @enum {string} */
@@ -146,6 +184,23 @@ export interface components {
      * @enum {string}
      */
     OsDto: "windows" | "linux" | "unknown";
+    PairingConfirmation: {
+      /** @description Independent one-time code displayed on the device. */
+      verification_code: string;
+    };
+    /** @description Descriptive facts from the proved device, not authorization claims. */
+    PairingPreview: {
+      architecture: string;
+      client_version: string;
+      cpu_model: string;
+      device_uuid: string;
+      hostname: string;
+      /** Format: int32 */
+      logical_cpus: number;
+      memory_bytes: string;
+      os: string;
+      os_version: string;
+    };
     /** @description Descriptive platform metadata. */
     PlatformDto: {
       /** @description Architecture description. */
@@ -246,6 +301,57 @@ export interface operations {
       };
     };
   };
+  unlinkAllDevices: {
+    parameters: {
+      query?: never;
+      header: {
+        "x-rdc-csrf": string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+    };
+  };
   getDevice: {
     parameters: {
       query?: never;
@@ -300,6 +406,68 @@ export interface operations {
       };
     };
   };
+  unlinkDevice: {
+    parameters: {
+      query?: never;
+      header: {
+        "x-rdc-csrf": string;
+      };
+      path: {
+        /** @description Device to remove from this account */
+        device_uuid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+    };
+  };
   listTerminals: {
     parameters: {
       query?: never;
@@ -329,6 +497,134 @@ export interface operations {
         };
       };
       401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+    };
+  };
+  getPairing: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description One-time pairing request */
+        pairing_uuid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PairingPreview"];
+        };
+      };
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+    };
+  };
+  confirmPairing: {
+    parameters: {
+      query?: never;
+      header: {
+        "x-rdc-csrf": string;
+      };
+      path: {
+        /** @description One-time pairing request */
+        pairing_uuid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PairingConfirmation"];
+      };
+    };
+    responses: {
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      403: {
         headers: {
           [name: string]: unknown;
         };

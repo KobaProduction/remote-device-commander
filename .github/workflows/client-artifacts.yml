@@ -73,6 +73,7 @@ jobs:
           cargo build --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
           cargo test --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
           "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" --self-check
+          python3 "$GITHUB_WORKSPACE/scripts/test-client-linux-native.py" "$CARGO_TARGET_DIR/$TARGET/release/rdc-client"
       - name: Cross-build ARMv7 and exercise the emulated executable
         if: matrix.execution == 'emulated'
         shell: bash
@@ -81,6 +82,7 @@ jobs:
           cross build --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
           cross test --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
           qemu-arm-static "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" --self-check
+          python3 "$GITHUB_WORKSPACE/scripts/test-client-linux-native.py" "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" "$(command -v qemu-arm-static)"
       - name: Package portable and systemd installers from identical bytes
         shell: bash
         run: |
@@ -241,10 +243,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Rust target unavailable" }
           cargo build --locked --release --target $env:TARGET -p rdc-client --no-default-features --features wss,http-proxy
           if ($LASTEXITCODE -ne 0) { throw "Client build failed" }
-          cargo test --locked --release --target $env:TARGET -p rdc-client --no-default-features --features wss,http-proxy
+          cargo test --locked --release --target $env:TARGET --workspace --all-targets --no-default-features --features wss,http-proxy
           if ($LASTEXITCODE -ne 0) { throw "Client tests failed" }
           & "$env:CARGO_TARGET_DIR/$env:TARGET/release/rdc-client.exe" --self-check
           if ($LASTEXITCODE -ne 0) { throw "Native self-check failed" }
+      - name: Verify native Windows profile and DPAPI
+        shell: pwsh
+        run: |
+          python "$env:GITHUB_WORKSPACE/scripts/test-client-windows-native.py" "$env:CARGO_TARGET_DIR/$env:TARGET/release/rdc-client.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Native Windows profile acceptance failed" }
       - name: Build external MSI and verify its payload
         shell: pwsh
         run: |

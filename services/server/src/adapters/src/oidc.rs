@@ -165,6 +165,8 @@ pub struct VerifiedIdentity {
     pub principal: PrincipalRef,
     /// ID token expiration; it limits the locally issued BFF session.
     pub expires_unix_ms: u64,
+    /// Optional non-secret pairing locator bound to the consumed login transaction.
+    pub pairing_uuid: Option<uuid::Uuid>,
 }
 
 /// An authorization redirect and its browser-bound, short-lived login cookie.
@@ -179,6 +181,7 @@ struct PendingLogin {
     nonce: Nonce,
     verifier: PkceCodeVerifier,
     started: Instant,
+    pairing_uuid: Option<uuid::Uuid>,
 }
 
 struct PendingLogins {
@@ -293,6 +296,20 @@ impl OidcFlow {
     /// # Errors
     /// Rejects exhausted login capacity or failed secure random generation.
     pub fn start(&self) -> Result<StartedLogin, OidcError> {
+        self.start_for_pairing(None)
+    }
+
+    /// Starts browser login with an optional same-origin pairing return locator.
+    ///
+    /// # Errors
+    /// Rejects exhausted login capacity or invalid locator.
+    pub fn start_for_pairing(
+        &self,
+        pairing_uuid: Option<uuid::Uuid>,
+    ) -> Result<StartedLogin, OidcError> {
+        if pairing_uuid.is_some_and(|id| id.is_nil()) {
+            return Err(OidcError::Unauthenticated);
+        }
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
         let (url, state, nonce) = self
             .client
@@ -310,6 +327,7 @@ impl OidcFlow {
             nonce,
             verifier,
             started: Instant::now(),
+            pairing_uuid,
         };
         self.pending.insert(state.secret().clone(), pending)?;
         Ok(StartedLogin {
@@ -366,7 +384,9 @@ impl OidcFlow {
                 );
                 OidcError::ProviderUnavailable
             })?;
-        self.verify_identity(&token, &pending.nonce)
+        let mut identity = self.verify_identity(&token, &pending.nonce)?;
+        identity.pairing_uuid = pending.pairing_uuid;
+        Ok(identity)
     }
 
     fn verify_identity(
@@ -422,6 +442,7 @@ impl OidcFlow {
         Ok(VerifiedIdentity {
             principal,
             expires_unix_ms,
+            pairing_uuid: None,
         })
     }
 
@@ -574,6 +595,7 @@ mod tests {
                         nonce: Nonce::new_random(),
                         verifier,
                         started: Instant::now(),
+                        pairing_uuid: None,
                     }
                 )
                 .is_ok()
@@ -601,6 +623,7 @@ mod tests {
                         nonce: Nonce::new_random(),
                         verifier,
                         started: Instant::now(),
+                        pairing_uuid: None,
                     }
                 )
                 .is_ok()
@@ -614,6 +637,7 @@ mod tests {
                     nonce: Nonce::new_random(),
                     verifier,
                     started: Instant::now(),
+                    pairing_uuid: None,
                 }
             ),
             Err(OidcError::CapacityExceeded)

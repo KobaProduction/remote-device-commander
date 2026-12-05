@@ -28,6 +28,7 @@ fn frame(payload: v1::envelope::Payload) -> v1::Envelope {
 fn result(value: v1::command_result::Result) -> v1::Envelope {
     frame(v1::envelope::Payload::CommandResult(Box::new(
         v1::CommandResult {
+            handler_duration_us: None,
             state: v1::OperationState::Completed.into(),
             result: Some(value),
         },
@@ -571,6 +572,7 @@ fn typed_failure_details_are_validated_through_nested_projections() {
         })),
         frame(v1::envelope::Payload::CommandResult(Box::new(
             v1::CommandResult {
+                handler_duration_us: None,
                 state: v1::OperationState::Failed.into(),
                 result: Some(v1::command_result::Result::Failure(bad)),
             },

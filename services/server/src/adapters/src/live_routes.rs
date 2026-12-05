@@ -1,17 +1,18 @@
 //! Atomic runtime connection projections; stale channels cannot overwrite replacements.
 use rdc_server_application::{
-    Capabilities, ConnectionDirectory, ConnectionProjection, PortFuture, UseCaseError,
+    Capabilities, ConnectionDirectory, ConnectionProjection, DeviceRegistry, PortFuture,
+    UseCaseError,
     registry::RouteRevoker,
     routing::{Clock, ConnectionLease, ConnectionOffer, ConnectionStore, VerifiedDevice},
     terminals::CurrentTerminalRoute,
 };
 use rdc_server_domain::{
-    DeviceUuid,
+    DeviceUuid, EnrollmentStatus,
     route::{ConnectionUuid, ServerEpochUuid},
 };
 use std::{
     collections::BTreeMap,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 /// Runtime UTC clock, never imported by domain/application.
@@ -39,6 +40,7 @@ impl Clock for SystemClock {
 }
 struct Route {
     lease: ConnectionLease,
+    registration_revision: u64,
     projection: ConnectionProjection,
     expires_unix_ms: u64,
     last_heartbeat_mono_ms: u64,
@@ -51,14 +53,16 @@ struct State {
 /// One fresh process epoch and serialized per-device generation.
 pub struct LiveRoutes {
     epoch: ServerEpochUuid,
+    registry: Arc<dyn DeviceRegistry>,
     state: Mutex<State>,
 }
 impl LiveRoutes {
     /// Starts a fresh server epoch; the runtime supplies its random UUID.
     #[must_use]
-    pub fn new(epoch: ServerEpochUuid) -> Self {
+    pub fn new(epoch: ServerEpochUuid, registry: Arc<dyn DeviceRegistry>) -> Self {
         Self {
             epoch,
+            registry,
             state: Mutex::new(State {
                 routes: BTreeMap::new(),
                 generations: BTreeMap::new(),
@@ -83,21 +87,53 @@ impl LiveRoutes {
     ///
     /// # Errors
     /// Returns unavailable for a poisoned runtime lock.
-    pub fn is_current(&self, lease: ConnectionLease) -> Result<bool, UseCaseError> {
+    pub async fn is_current(&self, lease: ConnectionLease) -> Result<bool, UseCaseError> {
+        let revision = self
+            .state
+            .lock()
+            .map_err(|_| UseCaseError::Unavailable)?
+            .routes
+            .get(&lease.device_uuid)
+            .filter(|route| route.lease == lease)
+            .map(|route| route.registration_revision);
+        let Some(revision) = revision else {
+            return Ok(false);
+        };
+        let approved = self
+            .registry
+            .get(lease.device_uuid)
+            .await?
+            .is_some_and(|record| {
+                record.registration.status() == EnrollmentStatus::Approved
+                    && record.registration.revision() == revision
+            });
+        if !approved {
+            self.close_if_current(lease).await?;
+            return Ok(false);
+        }
         Ok(self
             .state
             .lock()
             .map_err(|_| UseCaseError::Unavailable)?
             .routes
             .get(&lease.device_uuid)
-            .is_some_and(|r| r.lease == lease))
+            .is_some_and(|route| route.lease == lease))
     }
 }
 impl CurrentTerminalRoute for LiveRoutes {
     fn current(&self, device_uuid: DeviceUuid) -> PortFuture<'_, Option<ConnectionLease>> {
         Box::pin(async move {
-            let state = self.state.lock().map_err(|_| UseCaseError::Unavailable)?;
-            Ok(state.routes.get(&device_uuid).map(|route| route.lease))
+            let lease = self
+                .state
+                .lock()
+                .map_err(|_| UseCaseError::Unavailable)?
+                .routes
+                .get(&device_uuid)
+                .map(|route| route.lease);
+            match lease {
+                Some(lease) if self.is_current(lease).await? => Ok(Some(lease)),
+                _ => Ok(None),
+            }
         })
     }
 }
@@ -105,6 +141,7 @@ impl ConnectionStore for LiveRoutes {
     fn accept(
         &self,
         device: VerifiedDevice,
+        registration_revision: u64,
         offer: ConnectionOffer,
         now_ms: u64,
         monotonic_ms: u64,
@@ -133,6 +170,7 @@ impl ConnectionStore for LiveRoutes {
                 device.device_uuid,
                 Route {
                     lease,
+                    registration_revision,
                     expires_unix_ms: device.expires_unix_ms,
                     last_heartbeat_mono_ms: monotonic_ms,
                     projection: ConnectionProjection {
@@ -153,6 +191,9 @@ impl ConnectionStore for LiveRoutes {
         monotonic_ms: u64,
     ) -> PortFuture<'_, bool> {
         Box::pin(async move {
+            if !self.is_current(lease).await? {
+                return Ok(false);
+            }
             let mut state = self.state.lock().map_err(|_| UseCaseError::Unavailable)?;
             let Some(route) = state
                 .routes
@@ -185,16 +226,21 @@ impl ConnectionStore for LiveRoutes {
 impl ConnectionDirectory for LiveRoutes {
     fn projection(&self, device_uuid: DeviceUuid) -> PortFuture<'_, ConnectionProjection> {
         Box::pin(async move {
+            let current = self.current(device_uuid).await?;
             let state = self.state.lock().map_err(|_| UseCaseError::Unavailable)?;
-            Ok(state.routes.get(&device_uuid).map_or_else(
-                || ConnectionProjection {
-                    online: false,
-                    last_seen_unix_ms: state.last_seen.get(&device_uuid).copied(),
-                    generation: None,
-                    capabilities: Capabilities::default(),
-                },
-                |r| r.projection,
-            ))
+            Ok(state
+                .routes
+                .get(&device_uuid)
+                .filter(|route| Some(route.lease) == current)
+                .map_or_else(
+                    || ConnectionProjection {
+                        online: false,
+                        last_seen_unix_ms: state.last_seen.get(&device_uuid).copied(),
+                        generation: None,
+                        capabilities: Capabilities::default(),
+                    },
+                    |r| r.projection,
+                ))
         })
     }
 }

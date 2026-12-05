@@ -6,7 +6,9 @@ pub mod http_proxy;
 #[cfg(not(feature = "http-proxy"))]
 #[path = "http_proxy_disabled.rs"]
 pub mod http_proxy;
+pub mod identity;
 pub mod self_check;
+pub mod system_info;
 pub mod transport;
 pub mod wire_files;
 pub mod wire_terminal;

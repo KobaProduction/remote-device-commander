@@ -1,5 +1,8 @@
 //! Typed device command routing over the authenticated transport-agnostic connection.
-use crate::device_transport::{FrameHandler, HandlerFuture, TransportError};
+use crate::{
+    device_transport::{FrameHandler, HandlerFuture, TransportError},
+    telemetry::device::{self, ClientCommandMetrics},
+};
 use rdc_protocol_wire::v1;
 use rdc_server_application::{
     control::{OutputSnapshot, StartRequest, TerminalCommandPort},
@@ -10,6 +13,7 @@ use rdc_server_application::{
     },
 };
 use rdc_server_domain::route::TerminalSessionUuid;
+use tracing::Instrument as _;
 
 /// Command routing failures, kept separate from authenticated frame errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,10 +36,15 @@ impl std::fmt::Display for GatewayIssueError {
 }
 impl std::error::Error for GatewayIssueError {}
 
+struct CommandReply {
+    result: v1::CommandResult,
+    trace_context: Option<v1::TraceContext>,
+}
+
 struct DeviceRoute {
     lease: ConnectionLease,
     outgoing: tokio::sync::mpsc::Sender<v1::Envelope>,
-    pending: std::collections::HashMap<uuid::Uuid, tokio::sync::oneshot::Sender<v1::CommandResult>>,
+    pending: std::collections::HashMap<uuid::Uuid, tokio::sync::oneshot::Sender<CommandReply>>,
     input_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     launch_sequence: u64,
 }
@@ -45,6 +54,7 @@ struct DeviceRoute {
 pub struct DeviceCommandGateway {
     routes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<uuid::Uuid, DeviceRoute>>>,
     authority: Option<std::sync::Arc<dyn CurrentTerminalRoute>>,
+    client_metrics: ClientCommandMetrics,
 }
 struct PendingCleanup {
     routes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<uuid::Uuid, DeviceRoute>>>,
@@ -68,6 +78,7 @@ impl DeviceCommandGateway {
         Self {
             routes: std::sync::Arc::default(),
             authority: Some(authority),
+            client_metrics: ClientCommandMetrics::default(),
         }
     }
     /// Deliver one already authorized control-plane notification without
@@ -113,17 +124,66 @@ impl DeviceCommandGateway {
             .map_err(|_| GatewayIssueError::Unavailable)
     }
 
+    /// Issues a command and records a bounded, advisory native handler measurement.
+    ///
+    /// # Errors
+    /// Reports admission failures and indeterminate delivery without replay.
+    pub async fn issue(
+        &self,
+        lease: ConnectionLease,
+        action: v1::command::Action,
+    ) -> Result<v1::CommandResult, GatewayIssueError> {
+        let operation = device::operation_name(&action);
+        let span = tracing::info_span!(
+            "rdc.device.command",
+            operation,
+            outcome = tracing::field::Empty,
+            client_handler_duration_us = tracing::field::Empty,
+            trace_context_echoed = tracing::field::Empty,
+            otel.status_code = tracing::field::Empty,
+        );
+        async {
+            let context = device::trace_context();
+            match self.issue_inner(lease, action, context.clone()).await {
+                Ok(reply) => {
+                    self.client_metrics.record(
+                        operation,
+                        &reply.result,
+                        context.as_ref(),
+                        reply.trace_context.as_ref(),
+                    );
+                    Ok(reply.result)
+                }
+                Err(error) => {
+                    tracing::Span::current().record(
+                        "outcome",
+                        match error {
+                            GatewayIssueError::Unavailable => "unavailable",
+                            GatewayIssueError::ResourceExhausted => "exhausted",
+                            GatewayIssueError::OutcomeIndeterminate => "indeterminate",
+                        },
+                    );
+                    tracing::Span::current().record("otel.status_code", "ERROR");
+                    Err(error)
+                }
+            }
+        }
+        .instrument(span)
+        .await
+    }
+
     /// Sends a new operation and waits for its final reply on exactly this route.
     ///
     /// # Errors
     /// Returns unavailable if the route is missing or cannot queue the command,
     /// resource exhausted if too many commands are pending, and indeterminate
     /// if an already queued command loses its reply or exceeds the deadline.
-    pub async fn issue(
+    async fn issue_inner(
         &self,
         lease: ConnectionLease,
         mut action: v1::command::Action,
-    ) -> Result<v1::CommandResult, GatewayIssueError> {
+        trace_context: Option<v1::TraceContext>,
+    ) -> Result<CommandReply, GatewayIssueError> {
         const MAX_PENDING_PER_DEVICE: usize = 64;
         const REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -165,10 +225,10 @@ impl DeviceCommandGateway {
                 message_uuid: Some(wire_uuid(uuid::Uuid::new_v4())),
                 fence: Some(route_fence(lease)),
                 operation_uuid: Some(wire_uuid(operation_uuid)),
+                trace_context,
                 payload: Some(v1::envelope::Payload::Command(Box::new(v1::Command {
                     action: Some(action),
                 }))),
-                ..Default::default()
             };
             if route.outgoing.try_send(command).is_err() {
                 route.pending.remove(&operation_uuid);
@@ -256,7 +316,10 @@ impl FrameHandler for DeviceCommandGateway {
                     ) =>
                 {
                     if let Some(sender) = route.pending.remove(&operation) {
-                        let _ = sender.send(*result);
+                        let _ = sender.send(CommandReply {
+                            result: *result,
+                            trace_context: frame.trace_context,
+                        });
                     }
                     Ok(())
                 }
@@ -618,6 +681,7 @@ mod tests {
         gateway.received(current, accepted).await?;
         assert!(!task.is_finished());
         let result = v1::CommandResult {
+            handler_duration_us: None,
             state: v1::OperationState::Completed.into(),
             result: Some(v1::command_result::Result::Terminals(v1::TerminalList {
                 sessions: vec![],
@@ -684,6 +748,7 @@ mod tests {
                         operation_uuid: Some(operation),
                         payload: Some(v1::envelope::Payload::CommandResult(Box::new(
                             v1::CommandResult {
+                                handler_duration_us: None,
                                 state: v1::OperationState::Completed.into(),
                                 result: Some(v1::command_result::Result::Acknowledged(
                                     v1::Empty {},
@@ -752,6 +817,7 @@ mod tests {
             operation_uuid: Some(operation_uuid.clone()),
             payload: Some(v1::envelope::Payload::CommandResult(Box::new(
                 v1::CommandResult {
+                    handler_duration_us: None,
                     state: v1::OperationState::Completed.into(),
                     result: Some(v1::command_result::Result::Terminals(v1::TerminalList {
                         sessions: vec![],
@@ -843,6 +909,7 @@ mod tests {
                     operation_uuid: operation,
                     payload: Some(v1::envelope::Payload::CommandResult(Box::new(
                         v1::CommandResult {
+                            handler_duration_us: None,
                             state: v1::OperationState::Completed.into(),
                             result: Some(result),
                         },
@@ -967,6 +1034,7 @@ mod tests {
             operation_uuid: outgoing.operation_uuid,
             payload: Some(v1::envelope::Payload::CommandResult(Box::new(
                 v1::CommandResult {
+                    handler_duration_us: None,
                     state: v1::OperationState::Completed.into(),
                     result: Some(v1::command_result::Result::Terminals(v1::TerminalList {
                         sessions: vec![v1::TerminalSession {

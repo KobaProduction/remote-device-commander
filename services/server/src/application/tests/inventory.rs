@@ -44,6 +44,19 @@ impl AccessGrantRepository for Fake {
     ) -> PortFuture<'a, bool> {
         Box::pin(async move { Ok(self.grants.contains(&device_uuid)) })
     }
+
+    fn active_incarnation<'a>(
+        &'a self,
+        principal: &'a PrincipalRef,
+        device_uuid: DeviceUuid,
+    ) -> PortFuture<'a, Option<rdc_server_domain::GrantIncarnation>> {
+        Box::pin(async move {
+            Ok(self
+                .permits(principal, device_uuid)
+                .await?
+                .then_some(rdc_server_domain::GrantIncarnation::LEGACY))
+        })
+    }
 }
 impl ConnectionDirectory for Fake {
     fn projection(&self, _device_uuid: DeviceUuid) -> PortFuture<'_, ConnectionProjection> {

@@ -12,7 +12,7 @@ use rdc_server_application::{
     },
     routing::ConnectionLease,
 };
-use rdc_server_domain::{DeviceUuid, PrincipalRef, route::ProxySessionUuid};
+use rdc_server_domain::{DeviceUuid, GrantIncarnation, PrincipalRef, route::ProxySessionUuid};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -86,17 +86,25 @@ impl ProxyGateway {
         }
     }
 
+    async fn capture_grant(
+        &self,
+        caller: &PrincipalRef,
+        route: ConnectionLease,
+    ) -> Result<GrantIncarnation, ProxyError> {
+        self.access
+            .active_incarnation(caller, route.device_uuid)
+            .await
+            .map_err(|_| ProxyError::Unavailable)?
+            .ok_or(ProxyError::NotFound)
+    }
+
     async fn verify_caller(
         &self,
         caller: &PrincipalRef,
         route: ConnectionLease,
+        incarnation: GrantIncarnation,
     ) -> Result<(), ProxyError> {
-        if self
-            .access
-            .permits(caller, route.device_uuid)
-            .await
-            .map_err(|_| ProxyError::Unavailable)?
-        {
+        if self.capture_grant(caller, route).await? == incarnation {
             Ok(())
         } else {
             Err(ProxyError::NotFound)
@@ -110,8 +118,9 @@ impl ProxyGateway {
         port: u16,
         base_path: &str,
     ) -> Result<ProxySessionUuid, ProxyError> {
-        self.verify_caller(caller, route).await?;
+        let incarnation = self.capture_grant(caller, route).await?;
         let _opening = self.open_lock.lock().await;
+        self.verify_caller(caller, route, incarnation).await?;
         {
             let mut routes = self.routes.lock().map_err(|_| ProxyError::Unavailable)?;
             routes.retain(|(device, _), item| *device != route.device_uuid || item.lease == route);
@@ -161,24 +170,29 @@ impl ProxyGateway {
             .and_then(|id| uuid::Uuid::from_slice(&id.value).ok())
             .ok_or(ProxyError::Unavailable)?;
         let id = ProxySessionUuid::new(id).map_err(|_| ProxyError::Unavailable)?;
-        let mut routes = self.routes.lock().map_err(|_| ProxyError::Unavailable)?;
-        if routes
-            .keys()
-            .filter(|(device, _)| *device == route.device_uuid)
-            .count()
-            >= MAX_ROUTES_PER_DEVICE
         {
-            return Err(ProxyError::ResourceExhausted);
+            let mut routes = self.routes.lock().map_err(|_| ProxyError::Unavailable)?;
+            if routes
+                .keys()
+                .filter(|(device, _)| *device == route.device_uuid)
+                .count()
+                >= MAX_ROUTES_PER_DEVICE
+            {
+                return Err(ProxyError::ResourceExhausted);
+            }
+            routes.insert(
+                (route.device_uuid, id),
+                SavedRoute {
+                    lease: route,
+                    caller: caller.clone(),
+                    port,
+                    base_path: base_path.to_owned(),
+                },
+            );
         }
-        routes.insert(
-            (route.device_uuid, id),
-            SavedRoute {
-                lease: route,
-                caller: caller.clone(),
-                port,
-                base_path: base_path.to_owned(),
-            },
-        );
+        self.verify_caller(caller, route, incarnation)
+            .await
+            .map_err(|_| ProxyError::OutcomeIndeterminate)?;
         Ok(id)
     }
 
@@ -205,10 +219,12 @@ impl ProxyGateway {
         input: ProxyRequestInput,
     ) -> Result<ProxyResponse, ProxyError> {
         self.owned_route(caller, route, input.session)?;
-        self.verify_caller(caller, route).await?;
+        let incarnation = self.capture_grant(caller, route).await?;
         let stream = uuid::Uuid::new_v4();
         let request = request_frame(input, stream, false);
-        let result = self.request_started(caller, route, request).await;
+        let result = self
+            .request_started(caller, route, incarnation, request)
+            .await;
         if result.is_err() {
             self.data.cancel_http(route, stream, Instant::now());
         }
@@ -224,7 +240,7 @@ impl ProxyGateway {
         input: ProxyRequestInput,
     ) -> Result<ProxyStreamResponse, ProxyError> {
         self.owned_route(caller, route, input.session)?;
-        self.verify_caller(caller, route).await?;
+        let incarnation = self.capture_grant(caller, route).await?;
         let stream = uuid::Uuid::new_v4();
         let request = request_frame(input, stream, true);
         let (wake, demand, events) = self
@@ -236,10 +252,11 @@ impl ProxyGateway {
             data: self.data.clone(),
             access: self.access.clone(),
             caller: caller.clone(),
+            incarnation,
             route,
             stream,
             timeout: self.data.policy().http_stream_timeout,
-            permission_check: tokio::time::interval(self.data.policy().file_progress_timeout),
+            permission_check: tokio::time::interval(Duration::from_secs(3)),
             finished: false,
         };
         if wake {
@@ -263,6 +280,7 @@ impl ProxyGateway {
         &self,
         caller: &PrincipalRef,
         route: ConnectionLease,
+        incarnation: GrantIncarnation,
         request: v1::RequestProxy,
     ) -> Result<ProxyResponse, ProxyError> {
         let (wake, demand, receiver) = self
@@ -277,7 +295,7 @@ impl ProxyGateway {
         }
         receive_response(
             receiver,
-            || async { self.verify_caller(caller, route).await },
+            || async { self.verify_caller(caller, route, incarnation).await },
             self.data.policy().http_stream_timeout,
         )
         .await
@@ -290,7 +308,7 @@ impl ProxyGateway {
         session: ProxySessionUuid,
     ) -> Result<(), ProxyError> {
         self.owned_route(caller, route, session)?;
-        self.verify_caller(caller, route).await?;
+        let incarnation = self.capture_grant(caller, route).await?;
         let result = self
             .gateway
             .issue(
@@ -313,6 +331,9 @@ impl ProxyGateway {
             .lock()
             .map_err(|_| ProxyError::Unavailable)?
             .remove(&(route.device_uuid, session));
+        self.verify_caller(caller, route, incarnation)
+            .await
+            .map_err(|_| ProxyError::OutcomeIndeterminate)?;
         Ok(())
     }
 }
@@ -363,6 +384,7 @@ struct StreamingHttp {
     data: Arc<DataChannelAdmissions>,
     access: Arc<dyn AccessGrantRepository>,
     caller: PrincipalRef,
+    incarnation: GrantIncarnation,
     route: ConnectionLease,
     stream: uuid::Uuid,
     timeout: Duration,
@@ -381,9 +403,10 @@ impl StreamingHttp {
     async fn permitted(&self) -> Result<(), ProxyError> {
         if self
             .access
-            .permits(&self.caller, self.route.device_uuid)
+            .active_incarnation(&self.caller, self.route.device_uuid)
             .await
             .map_err(|_| ProxyError::Unavailable)?
+            == Some(self.incarnation)
         {
             Ok(())
         } else {
@@ -391,13 +414,33 @@ impl StreamingHttp {
         }
     }
 
+    async fn receive(&mut self) -> Result<v1::ProxyEvent, ProxyError> {
+        self.permitted().await?;
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        loop {
+            let event = tokio::select! {
+                biased;
+                () = tokio::time::sleep_until(deadline) => return Err(ProxyError::Unavailable),
+                _ = self.permission_check.tick() => {
+                    self.permitted().await?;
+                    continue;
+                }
+                event = self.events.recv() => event.ok_or(ProxyError::Unavailable)?,
+            };
+            self.permitted().await?;
+            return Ok(event);
+        }
+    }
+
+    fn fail(&mut self, error: ProxyError) -> Result<Vec<u8>, ProxyError> {
+        self.finished = true;
+        self.data
+            .cancel_http(self.route, self.stream, Instant::now());
+        Err(error)
+    }
+
     async fn head(&mut self) -> Result<(u16, Vec<(String, String)>), ProxyError> {
-        self.permitted().await?;
-        let first = tokio::time::timeout(self.timeout, self.events.recv())
-            .await
-            .map_err(|_| ProxyError::Unavailable)?
-            .ok_or(ProxyError::Unavailable)?;
-        self.permitted().await?;
+        let first = self.receive().await?;
         let Some(v1::proxy_event::Event::Head(head)) = first.event else {
             return Err(ProxyError::Unavailable);
         };
@@ -415,50 +458,29 @@ impl StreamingHttp {
         if self.finished {
             return None;
         }
-        loop {
-            let message = tokio::select! {
-                _ = self.permission_check.tick() => {
-                    if let Err(error) = self.permitted().await {
-                        self.finished = true;
-                        return Some(Err(error));
-                    }
-                    continue;
+        let event = match self.receive().await {
+            Ok(event) => event,
+            Err(error) => return Some(self.fail(error)),
+        };
+        match event.event {
+            Some(v1::proxy_event::Event::Body(body)) => {
+                let Ok(size) = u32::try_from(body.data.len()) else {
+                    return Some(self.fail(ProxyError::Unavailable));
+                };
+                if self
+                    .data
+                    .grant_http_credit(self.route, self.stream, size)
+                    .is_err()
+                {
+                    return Some(self.fail(ProxyError::Unavailable));
                 }
-                result = tokio::time::timeout(self.timeout, self.events.recv()) => result,
-            };
-            let Ok(Some(event)) = message else {
-                self.finished = true;
-                return Some(Err(ProxyError::Unavailable));
-            };
-            if let Err(error) = self.permitted().await {
-                self.finished = true;
-                return Some(Err(error));
+                Some(Ok(body.data))
             }
-            match event.event {
-                Some(v1::proxy_event::Event::Body(body)) => {
-                    if self
-                        .data
-                        .grant_http_credit(
-                            self.route,
-                            self.stream,
-                            u32::try_from(body.data.len()).ok()?,
-                        )
-                        .is_err()
-                    {
-                        self.finished = true;
-                        return Some(Err(ProxyError::Unavailable));
-                    }
-                    return Some(Ok(body.data));
-                }
-                Some(v1::proxy_event::Event::Complete(_)) => {
-                    self.finished = true;
-                    return None;
-                }
-                _ => {
-                    self.finished = true;
-                    return Some(Err(ProxyError::Unavailable));
-                }
+            Some(v1::proxy_event::Event::Complete(_)) => {
+                self.finished = true;
+                None
             }
+            _ => Some(self.fail(ProxyError::Unavailable)),
         }
     }
 }
@@ -505,12 +527,17 @@ where
     let mut headers = Vec::new();
     let mut bytes = Vec::new();
     let mut permission_check = tokio::time::interval(Duration::from_secs(3));
+    authorized().await?;
+    let mut deadline = tokio::time::Instant::now() + idle_timeout;
     loop {
         tokio::select! {
+            biased;
+            () = tokio::time::sleep_until(deadline) => return Err(ProxyError::Unavailable),
             _ = permission_check.tick() => authorized().await?,
-            event = tokio::time::timeout(idle_timeout, frames.recv()) => {
-                let event = event.map_err(|_| ProxyError::Unavailable)?
-                    .ok_or(ProxyError::Unavailable)?;
+            event = frames.recv() => {
+                let event = event.ok_or(ProxyError::Unavailable)?;
+                authorized().await?;
+                deadline = tokio::time::Instant::now() + idle_timeout;
                 match event.event.ok_or(ProxyError::Unavailable)? {
                     v1::proxy_event::Event::Head(head) if status.is_none() => {
                         let value = u16::try_from(head.status).map_err(|_| ProxyError::Unavailable)?;
@@ -667,5 +694,162 @@ mod tests {
             .err(),
             Some(ProxyError::NotFound)
         );
+    }
+
+    #[tokio::test]
+    async fn silent_proxy_response_expires_even_when_access_checks_continue() {
+        let (_sender, receiver) = tokio::sync::mpsc::channel(4);
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            receive_response(receiver, || async { Ok(()) }, Duration::from_millis(3300)),
+        )
+        .await;
+        assert!(matches!(result, Ok(Err(ProxyError::Unavailable))));
+    }
+
+    #[tokio::test]
+    async fn silent_proxy_response_detects_revocation_before_idle_timeout() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (_sender, receiver) = tokio::sync::mpsc::channel(4);
+        let checks = AtomicUsize::new(0);
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            receive_response(
+                receiver,
+                || async {
+                    if checks.fetch_add(1, Ordering::SeqCst) == 0 {
+                        Ok(())
+                    } else {
+                        Err(ProxyError::NotFound)
+                    }
+                },
+                Duration::from_mins(1),
+            ),
+        )
+        .await;
+        assert!(matches!(result, Ok(Err(ProxyError::NotFound))));
+    }
+
+    struct SwitchableAccess {
+        allowed: std::sync::atomic::AtomicBool,
+        generation: std::sync::atomic::AtomicUsize,
+        checked: tokio::sync::Notify,
+    }
+
+    impl AccessGrantRepository for SwitchableAccess {
+        fn granted_after<'a>(
+            &'a self,
+            _: &'a PrincipalRef,
+            _: Option<DeviceUuid>,
+            _: usize,
+        ) -> rdc_server_application::PortFuture<'a, Vec<DeviceUuid>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn permits<'a>(
+            &'a self,
+            _: &'a PrincipalRef,
+            _: DeviceUuid,
+        ) -> rdc_server_application::PortFuture<'a, bool> {
+            Box::pin(async {
+                let allowed = self.allowed.load(std::sync::atomic::Ordering::SeqCst);
+                self.checked.notify_one();
+                Ok(allowed)
+            })
+        }
+
+        fn active_incarnation<'a>(
+            &'a self,
+            principal: &'a PrincipalRef,
+            device: DeviceUuid,
+        ) -> rdc_server_application::PortFuture<'a, Option<rdc_server_domain::GrantIncarnation>>
+        {
+            Box::pin(async move {
+                Ok(self.permits(principal, device).await?.then(|| {
+                    GrantIncarnation::new(uuid::Uuid::from_u128(
+                        self.generation.load(std::sync::atomic::Ordering::SeqCst) as u128,
+                    ))
+                }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn revoked_silent_stream_cancels_only_its_pending_http_request()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_old_stream_cancelled(false).await
+    }
+
+    #[tokio::test]
+    async fn replaced_grant_cancels_old_http_stream_without_touching_other_stream()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_old_stream_cancelled(true).await
+    }
+
+    async fn assert_old_stream_cancelled(replace: bool) -> Result<(), Box<dyn std::error::Error>> {
+        use rdc_server_domain::route::{ConnectionUuid, DeviceBootUuid, ServerEpochUuid};
+        let route = ConnectionLease {
+            device_uuid: DeviceUuid::new(uuid::Uuid::from_u128(1))?,
+            boot_uuid: DeviceBootUuid::new(uuid::Uuid::from_u128(2))?,
+            connection_uuid: ConnectionUuid::new(uuid::Uuid::from_u128(3))?,
+            server_epoch_uuid: ServerEpochUuid::new(uuid::Uuid::from_u128(4))?,
+            generation: 1,
+        };
+        let data = Arc::new(DataChannelAdmissions::default());
+        let access = Arc::new(SwitchableAccess {
+            allowed: std::sync::atomic::AtomicBool::new(true),
+            generation: std::sync::atomic::AtomicUsize::new(0),
+            checked: tokio::sync::Notify::new(),
+        });
+        let stream = uuid::Uuid::new_v4();
+        let other_stream = uuid::Uuid::new_v4();
+        let request = |id| v1::RequestProxy {
+            proxy_session_uuid: Some(wire_uuid(uuid::Uuid::new_v4())),
+            stream_uuid: Some(wire_uuid(id)),
+            method: "GET".into(),
+            relative_path: "/events".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            end_of_body: true,
+            stream_response: true,
+        };
+        let (_, _, events) = data.request_http(route, request(stream), Instant::now())?;
+        let (_, _, other_events) =
+            data.request_http(route, request(other_stream), Instant::now())?;
+        let mut reader = StreamingHttp {
+            events,
+            data: data.clone(),
+            access: access.clone(),
+            caller: PrincipalRef::new("issuer".into(), "alice".into())?,
+            incarnation: GrantIncarnation::LEGACY,
+            route,
+            stream,
+            timeout: Duration::from_mins(1),
+            permission_check: tokio::time::interval(Duration::from_millis(100)),
+            finished: false,
+        };
+        let revoke = async {
+            access.checked.notified().await;
+            if replace {
+                access
+                    .generation
+                    .store(1, std::sync::atomic::Ordering::SeqCst);
+            } else {
+                access
+                    .allowed
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        };
+        let (result, ()) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(2), reader.head()),
+            revoke,
+        );
+        assert!(matches!(result, Ok(Err(ProxyError::NotFound))));
+        drop(reader);
+        assert!(data.has_pending(route.device_uuid, Instant::now()));
+        assert!(!other_events.is_closed());
+        data.cancel_http(route, other_stream, Instant::now());
+        assert!(!data.has_pending(route.device_uuid, Instant::now()));
+        Ok(())
     }
 }

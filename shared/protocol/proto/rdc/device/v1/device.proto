@@ -22,6 +22,41 @@ message DeviceAuthProof {
   bytes signature = 3;
 }
 
+// Pairing uses a separate purpose-bound authenticated socket. No routed
+// device command or application envelope is accepted on this socket.
+message DevicePairingRequest {
+  bytes csr = 1;
+  string hostname = 2;
+  string os = 3;
+  string architecture = 4;
+  string os_version = 5;
+  string cpu_model = 6;
+  uint64 memory_bytes = 7;
+  uint32 logical_cpus = 8;
+  string client_version = 9;
+  // Explicit local request to restore a previously self-removed account grant.
+  bool relink = 10;
+}
+
+enum DevicePairingStatus {
+  DEVICE_PAIRING_STATUS_UNSPECIFIED = 0;
+  DEVICE_PAIRING_STATUS_PENDING = 1;
+  DEVICE_PAIRING_STATUS_APPROVED = 2;
+  DEVICE_PAIRING_STATUS_REJECTED = 3;
+  DEVICE_PAIRING_STATUS_EXPIRED = 4;
+  DEVICE_PAIRING_STATUS_UNAVAILABLE = 5;
+  DEVICE_PAIRING_STATUS_DISABLED = 6;
+  DEVICE_PAIRING_STATUS_BUSY = 7;
+}
+
+message DevicePairingReply {
+  DevicePairingStatus status = 1;
+  Uuid pairing_uuid = 2;
+  // Only transmitted to the proved device, never to the browser preview.
+  string verification_code = 3;
+  uint32 expires_seconds = 4;
+}
+
 // The server assigns epoch and generation only after authenticating the device.
 message RouteFence {
   Uuid device_uuid = 1;
@@ -451,6 +486,8 @@ message DataEnvelope {
 
 message CommandResult {
   OperationState state = 1;
+  // Optional monotonic client handler time; diagnostic only, never authority.
+  optional uint64 handler_duration_us = 2;
   oneof result {
     Empty acknowledged = 10;
     TerminalSession terminal = 11;
