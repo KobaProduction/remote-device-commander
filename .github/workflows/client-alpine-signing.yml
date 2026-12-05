@@ -1,26 +1,18 @@
 name: Sign Alpine client packages
 
-# Reusable protected signing gate; manual promotion remains explicit.
+# Sign only the already verified bundle from the calling release run.
 on:
   workflow_call:
     inputs:
-      candidate_run_id:
-        required: false
-        type: string
-        default: ""
       expected_public_key_sha256:
         required: true
         type: string
-  workflow_dispatch:
-    inputs:
-      candidate_run_id:
-        description: Successful Client release candidates workflow run ID
+      require_signature:
         required: true
-        type: string
-      expected_public_key_sha256:
-        description: SHA256 of DER public key (empty only for initial key verification)
-        required: false
-        type: string
+        type: boolean
+    outputs:
+      signed:
+        value: ${{ jobs.sign.outputs.signed }}
 
 permissions:
   contents: read
@@ -32,58 +24,42 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release
+    outputs:
+      signed: ${{ steps.availability.outputs.available }}
     env:
       ALPINE_TEST_IMAGE: alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Admit exact successful candidate run
-        id: candidate
+      - name: Check protected signing availability
+        id: availability
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.candidate_run_id }}
+          SIGNING_KEY: ${{ secrets.RDC_ALPINE_APK_SIGNING_KEY }}
+          REQUIRED: ${{ inputs.require_signature }}
         run: |
-          if [[ -z "$RUN_ID" ]]; then
-            # Reusable call follows the successful bundle job of this exact run.
-            [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]
-            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-            echo "run_id=$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
-            exit 0
+          if [[ -z "$SIGNING_KEY" ]]; then
+            if [[ "$REQUIRED" == true ]]; then
+              echo "::error::Stable requires the configured Alpine signing key."
+              exit 1
+            fi
+            echo "::warning::Alpine APKs withheld: release signing key is not configured."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=true" >> "$GITHUB_OUTPUT"
           fi
-          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
-          sha=$(jq -er --arg repo "$GITHUB_REPOSITORY" '
-            select(.head_repository.full_name == $repo and
-              .path == ".github/workflows/client-artifacts.yml" and
-              .head_branch == "main" and (.event == "workflow_dispatch" or .event == "push") and
-              .status == "completed" and .conclusion == "success")
-            | .head_sha | select(test("^[0-9a-f]{40}$"))
-          ' <<< "$run")
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
+        if: steps.availability.outputs.available == 'true'
         with:
-          github-token: ${{ github.token }}
-          run-id: ${{ steps.candidate.outputs.run_id }}
-          pattern: rdc-client-*-linux-*-${{ steps.candidate.outputs.sha }}
-          path: candidates
-          merge-multiple: false
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ steps.candidate.outputs.run_id }}
-          pattern: rdc-client-*-windows-*-${{ steps.candidate.outputs.sha }}
-          path: candidates
-          merge-multiple: false
-      - name: Revalidate candidate set and prepare isolated builders
+          name: rdc-client-bundle-${{ github.sha }}
+          path: validated
+      - name: Revalidate bundle and prepare isolated builders
+        if: steps.availability.outputs.available == 'true'
         shell: bash
-        env:
-          CANDIDATE_SHA: ${{ steps.candidate.outputs.sha }}
         run: |
-          python3 scripts/stage-client-release.py candidates validated "$CANDIDATE_SHA"
           (cd validated && sha256sum -c SHA256SUMS)
+          jq -e --arg sha "$GITHUB_SHA" '.channel == "candidate" and .commit == $sha' validated/catalog.json
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-user-static binfmt-support
           for emulator in qemu-arm qemu-aarch64; do
@@ -99,6 +75,7 @@ jobs:
           DOCKERFILE
           done
       - name: Sign all Alpine packages with the protected release key
+        if: steps.availability.outputs.available == 'true'
         shell: bash
         env:
           RDC_ALPINE_APK_SIGNING_KEY: ${{ secrets.RDC_ALPINE_APK_SIGNING_KEY }}
@@ -106,11 +83,13 @@ jobs:
         run: |
           bash scripts/sign-client-alpine.sh validated signed
       - name: Verify signed packages without the private key
+        if: steps.availability.outputs.available == 'true'
         shell: bash
         run: |
           bash scripts/verify-signed-client-alpine.sh validated signed "$ALPINE_TEST_IMAGE"
       - uses: actions/upload-artifact@v4
+        if: steps.availability.outputs.available == 'true'
         with:
-          name: rdc-alpine-signed-${{ steps.candidate.outputs.sha }}
+          name: rdc-alpine-signed-${{ github.sha }}
           path: signed/
           if-no-files-found: error

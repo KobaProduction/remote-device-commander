@@ -60,7 +60,7 @@ def metadata(path):
     return result
 
 
-def prepare(candidate, signed, destination, commit, fingerprint):
+def prepare(candidate, signed, destination, commit, fingerprint, stable_version=None):
     candidate_sums = verified_tree(candidate)
     signed_sums = verified_tree(signed) if signed is not None else {}
     catalog = json.loads((candidate / "catalog.json").read_text())
@@ -80,7 +80,13 @@ def prepare(candidate, signed, destination, commit, fingerprint):
         for field in ("signature_verification", "unknown_key_rejection",
                       "installed_payload_identity", "install_self_check_remove"):
             require(evidence.get(field) == "passed", f"Missing signing acceptance: {field}")
-    prefix = "nightly-" + version.replace("+", "-") + "-"
+    channel = "nightly"
+    if stable_version is not None:
+        require(re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", stable_version)
+                and version == stable_version + "+" + commit[:12], "Wrong stable version")
+        require(signed is not None, "Stable requires permanently signed APKs")
+        channel = "stable"
+    prefix = channel + "-" + version.replace("+", "-") + "-"
     entries = catalog["targets"]
     require(len(entries) == len(TARGETS) and
             {entry["target"] for entry in entries} == set(TARGETS), "Wrong target set")
@@ -134,7 +140,7 @@ def prepare(candidate, signed, destination, commit, fingerprint):
                               if signed is not None or not file["name"].endswith(".apk")]
             entry["apk_public_key"] = (
                 prefix + KEY if signed is not None and ".apk" in TARGETS[target] else None)
-        catalog.update(channel="nightly",
+        catalog.update(channel=channel,
                        alpine_signing_key_sha256=fingerprint if signed is not None else None,
                        alpine_packages="signed" if signed is not None else "withheld")
         (out / (prefix + "catalog.json")).write_text(json.dumps(catalog, indent=2) + "\n")
@@ -151,6 +157,7 @@ if __name__ == "__main__":
     parser.add_argument("fingerprint")
     parser.add_argument("--without-apk", action="store_true",
                         help="Omit APKs when protected signing did not succeed")
+    parser.add_argument("--stable-version")
     args = vars(parser.parse_args())
     if args.pop("without_apk"):
         args["signed"] = None

@@ -198,8 +198,7 @@ The caller supplies the signing key and only its public key accompanies
 the package. CI uses an ephemeral candidate key, not a public release
 trust root.
 
-The push-triggered and manually dispatchable `.github/workflows/client-artifacts.yml`
-defines the following candidate matrix. Each target is compiled once with WSS
+The Nightly workflow (`.github/workflows/client-artifacts.yml`) runs on main pushes and is reused by the explicitly dispatched Stable workflow. Both run the same release checks and following candidate matrix. Each target is compiled once with WSS
 and optional-at-runtime HTTP proxy support:
 
 | Target | Portable | External packages | Execution check |
@@ -235,13 +234,13 @@ file or failed gate prevents bundling.
 
 ### Protected Alpine package signing
 
-The protected `client-alpine-signing.yml` workflow is called after the
-successful Nightly bundle, or manually for an exact successful candidate run
-from `main`.
-It downloads the five per-target candidates, repeats the staging and
-checksum gates in the `release` GitHub Environment, and prepares isolated
-Alpine builders before using the private key. Only the signing step receives the owner-
-provisioned `RDC_ALPINE_APK_SIGNING_KEY` secret. The existing packager's
+The reusable protected `client-alpine-signing.yml` workflow is called after the
+successful bundle in Nightly or Stable. In the `release` GitHub Environment,
+it checks whether the existing owner-provisioned `RDC_ALPINE_APK_SIGNING_KEY`
+is available, downloads the exact verified bundle, verifies its checksums and
+commit, and prepares isolated Alpine builders before using the key. A missing
+key explicitly withholds APKs in Nightly and blocks Stable. If a configured
+key fails validation or signing, publication fails. The existing packager's
 `--offline` mode requires preinstalled dependencies and is run in a
 container without networking. The key stays in an owner-only temporary
 runner directory, mounted read-only and removed after signing; it is
@@ -251,10 +250,8 @@ The protected step validates RSA-4096, derives the common public key
 `rdc-alpine-apk-release.rsa.pub`, and signs APKs around the already
 accepted portable executable bytes. Supply `expected_public_key_sha256`
 (the SHA-256 of DER SubjectPublicKeyInfo) to reject a different key.
-An empty fingerprint is allowed only for a manual bootstrap candidate; its
-metadata records that matching is not confirmed. Development Nightly pins the
-previously verified public-key fingerprint for continuity with the existing
-owner-provisioned key. Independent comparison to the owner's archived public
+Both channels pin the previously verified public-key fingerprint for continuity
+with the existing owner-provisioned key. Independent comparison to the owner's archived public
 key remains a separate stable-release trust decision; continuity alone is
 not that independent proof.
 A clean Alpine rootfs rejects the package without the public key, then
@@ -264,21 +261,20 @@ signing/installation checks in this job are emulated. The resulting
 signed Alpine candidate archive includes only three APKs, the public
 key, checksums and signing/verification evidence. This does not sign
 Android APKs, Windows binaries/MSIs, RPM/DEB files or the global
-release manifest. The push-triggered Nightly publication job combines these
-verified signed APKs with the other candidate payloads; the manual signing
-workflow alone does not publish.
+release manifest. Nightly and Stable combine verified signed APKs with
+the other candidate payloads; the signing helper itself does not publish.
 
 Physical WSS, Windows profile ACLs, optional Windows service integration, booted Linux services, embedded runtime, release trust and the public download catalog require separate evidence. Remaining target and release gaps are tracked in Issues #5, #7 and #10. Candidate artifact upload is
 not public release publication or production server deployment.
 
 ## Release channels and portable launcher
 
-Every push to main starts the complete candidate matrix. A successful bundle
-is required to update the one rolling `nightly` GitHub prerelease; manual
-candidate runs remain unpublished. Include APKs only after successful
-protected signing; otherwise explicitly withhold APKs and their key while
-publishing the remaining verified native artifacts. Do not publish APKs
-signed with ephemeral CI keys.
+Every push to main starts Nightly, including the shared release quality gate
+and complete candidate matrix. A successful bundle is required to update
+the one rolling `nightly` GitHub prerelease. If the protected Alpine key is
+absent, explicitly withhold APKs and their key while publishing the remaining
+verified native artifacts. A configured key must pass signing and verification.
+Do not publish APKs signed with ephemeral CI keys.
 The native numeric package version adds the workflow run number to the base
 Cargo patch version and appends the short commit as build metadata. MSI/APK
 receive the numeric version; binary version and machine information report the
@@ -290,7 +286,13 @@ move the pointer backwards. Retain the current and previous prefix for
 in-flight downloads. A failed build never replaces the successful pointer.
 Nightly is never marked GitHub Latest, never updates a stable tag, and is
 not an independently accepted stable release. Stable publication is an
-explicit separate operation; no automatic stable promotion is configured.
+explicit separate operation: run the Stable workflow on main with a numeric
+`MAJOR.MINOR.PATCH` version. It rebuilds and tests all targets, requires
+protected APK signing and creates a new `vMAJOR.MINOR.PATCH` non-prerelease.
+Existing stable tags and releases cannot be overwritten. Build metadata
+retains the commit; package numeric versions are chosen explicitly and are
+not guaranteed to upgrade from a higher-numbered Nightly. No automatic
+stable promotion is configured.
 
 The hosted `/downloads` route points to the rolling prerelease. The
 `/scripts/connect.sh` launcher uses HTTPS, selects Linux x86-64/AArch64/ARMv7 hard-float,

@@ -1,10 +1,7 @@
-name: Foundation quality
+name: Release checks
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - '**/*.md'
+  workflow_call:
   pull_request:
     paths-ignore:
       - '**/*.md'
@@ -32,6 +29,6 @@ jobs:
       - name: Install locked project tooling
         working-directory: services/frontend
         run: bun install --frozen-lockfile --ignore-scripts
-      - name: Verify foundation (same gate as pre-push)
+      - name: Verify release (same gate as pre-push)
         shell: bash
         run: ./scripts/verify.sh

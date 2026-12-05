@@ -1,4 +1,4 @@
-import { expect, test as it, type Page } from "@playwright/test";
+import { expect, test as it } from "@playwright/test";
 
 const DEVICE = "00000000-0000-4000-8000-000000000001";
 const DATE = "2026-12-05T00:00:00.000Z";
@@ -56,7 +56,7 @@ function paged<T>(records: T[], query: URLSearchParams) {
       offset + limit < records.length ? String(offset + limit) : null,
   };
 }
-async function fixture(page: Page): Promise<void> {
+it.beforeEach(async ({ page }) => {
   let authenticated = true;
   await page.route("**/auth/me", (route) =>
     authenticated
@@ -85,13 +85,12 @@ async function fixture(page: Page): Promise<void> {
     const query = new URL(route.request().url()).searchParams;
     return route.fulfill({ json: paged(activities, query) });
   });
-}
+});
 
 it.use({ timezoneId: "America/New_York", locale: "en-US" });
 it("navigates device pages, device activity, local time and account controls", async ({
   page,
 }, testInfo) => {
-  await fixture(page);
   await page.goto("/");
   await expect(
     page.getByRole("heading", { name: "Fixture workstation" }),
@@ -162,7 +161,6 @@ it("navigates device pages, device activity, local time and account controls", a
 it("keeps authenticated mobile layout within viewport and clears account on logout", async ({
   page,
 }, testInfo) => {
-  await fixture(page);
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/");
   await expect(

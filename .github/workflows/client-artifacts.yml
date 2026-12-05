@@ -1,15 +1,22 @@
-name: Client release candidates
+name: Nightly
 
-# Build on every main push; publish only after the complete matrix succeeds.
+# Main pushes publish Nightly. Stable calls the same verified matrix explicitly.
 on:
   push:
     branches: [main]
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      stable_version:
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
+  quality:
+    uses: ./.github/workflows/ci.yml
+
   linux:
     strategy:
       fail-fast: false
@@ -52,10 +59,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Select nightly version
+      - name: Select release version
         shell: bash
+        env:
+          STABLE_VERSION: ${{ inputs.stable_version }}
         run: |
-          version=$(python3 scripts/client-nightly-version.py "$GITHUB_RUN_NUMBER" "$GITHUB_SHA")
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          version=$(python3 scripts/client-nightly-version.py "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$STABLE_VERSION")
           echo "RDC_BUILD_VERSION=$version" >> "$GITHUB_ENV"
       - name: Provision isolated build and packaging tools
         shell: bash
@@ -243,11 +253,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Select nightly version
+      - name: Select release version
         shell: pwsh
+        env:
+          STABLE_VERSION: ${{ inputs.stable_version }}
         run: |
-          $version = python scripts/client-nightly-version.py $env:GITHUB_RUN_NUMBER $env:GITHUB_SHA
-          if ($LASTEXITCODE -ne 0) { throw "Nightly version generation failed" }
+          if ($env:GITHUB_REF -ne "refs/heads/main") { throw "Releases require main" }
+          $version = python scripts/client-nightly-version.py $env:GITHUB_RUN_NUMBER $env:GITHUB_SHA "$env:STABLE_VERSION"
+          if ($LASTEXITCODE -ne 0) { throw "Release version generation failed" }
           "RDC_BUILD_VERSION=$version" >> $env:GITHUB_ENV
       - name: Build once and validate the native executable
         shell: pwsh
@@ -260,7 +273,7 @@ jobs:
           cargo test --locked --release --target $env:TARGET --workspace --all-targets --no-default-features --features wss,http-proxy
           if ($LASTEXITCODE -ne 0) { throw "Client tests failed" }
           $reported = & "$env:CARGO_TARGET_DIR/$env:TARGET/release/rdc-client.exe" --version
-          if ($LASTEXITCODE -ne 0 -or $reported -ne "rdc-client $env:RDC_BUILD_VERSION") { throw "Wrong nightly binary version" }
+          if ($LASTEXITCODE -ne 0 -or $reported -ne "rdc-client $env:RDC_BUILD_VERSION") { throw "Wrong release binary version" }
           & "$env:CARGO_TARGET_DIR/$env:TARGET/release/rdc-client.exe" --self-check
           if ($LASTEXITCODE -ne 0) { throw "Native self-check failed" }
       - name: Verify native Windows profile and DPAPI
@@ -366,7 +379,7 @@ jobs:
           if-no-files-found: error
 
   bundle:
-    needs: [linux, windows]
+    needs: [quality, linux, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -390,8 +403,7 @@ jobs:
           path: release/
           if-no-files-found: error
 
-  sign-nightly:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  sign:
     needs: bundle
     uses: ./.github/workflows/client-alpine-signing.yml
     permissions:
@@ -399,10 +411,11 @@ jobs:
       actions: read
     with:
       expected_public_key_sha256: 6179c6f0db143655af13bd4465ea29278e8cb072704f04b7e2e598d67c05ff57
+      require_signature: ${{ inputs.stable_version != '' }}
 
   publish-nightly:
-    if: always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.bundle.result == 'success'
-    needs: [bundle, sign-nightly]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.stable_version == ''
+    needs: [bundle, sign]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -420,7 +433,7 @@ jobs:
           name: rdc-client-bundle-${{ github.sha }}
           path: candidate
       - uses: actions/download-artifact@v4
-        if: needs.sign-nightly.result == 'success'
+        if: needs.sign.outputs.signed == 'true'
         with:
           name: rdc-alpine-signed-${{ github.sha }}
           path: signed
@@ -428,10 +441,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          ALPINE_SIGNING_RESULT: ${{ needs.sign-nightly.result }}
+          ALPINE_SIGNED: ${{ needs.sign.outputs.signed }}
         run: |
           fingerprint=6179c6f0db143655af13bd4465ea29278e8cb072704f04b7e2e598d67c05ff57
-          if [[ "$ALPINE_SIGNING_RESULT" == success ]]; then
+          if [[ "$ALPINE_SIGNED" == true ]]; then
             actual=$(openssl pkey -pubin -in signed/rdc-alpine-apk-release.rsa.pub -outform DER | sha256sum | cut -d ' ' -f1)
             test "$actual" = "$fingerprint"
             python3 scripts/prepare-client-nightly.py candidate signed nightly "$GITHUB_SHA" "$fingerprint"
@@ -440,3 +453,41 @@ jobs:
             python3 scripts/prepare-client-nightly.py candidate signed nightly "$GITHUB_SHA" "$fingerprint" --without-apk
           fi
           bash scripts/publish-client-nightly.sh nightly "$GITHUB_RUN_NUMBER"
+
+  publish-stable:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.stable_version != ''
+    needs: [bundle, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: rdc-stable-publication
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: rdc-client-bundle-${{ github.sha }}
+          path: candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: rdc-alpine-signed-${{ github.sha }}
+          path: signed
+      - name: Verify and publish explicit Stable release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.stable_version }}
+          ALPINE_SIGNED: ${{ needs.sign.outputs.signed }}
+        run: |
+          [[ "$ALPINE_SIGNED" == true ]]
+          fingerprint=6179c6f0db143655af13bd4465ea29278e8cb072704f04b7e2e598d67c05ff57
+          actual=$(openssl pkey -pubin -in signed/rdc-alpine-apk-release.rsa.pub -outform DER | sha256sum | cut -d ' ' -f1)
+          test "$actual" = "$fingerprint"
+          python3 scripts/prepare-client-nightly.py candidate signed stable "$GITHUB_SHA" "$fingerprint" --stable-version "$VERSION"
+          bash scripts/publish-client-stable.sh stable "$VERSION"

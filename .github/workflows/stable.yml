@@ -1,0 +1,35 @@
+name: Stable
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Explicit stable version (MAJOR.MINOR.PATCH)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  admit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate explicit release request
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main && -n "$VERSION" ]]
+          python3 scripts/client-nightly-version.py "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$VERSION"
+  release:
+    needs: admit
+    uses: ./.github/workflows/client-artifacts.yml
+    permissions:
+      contents: write
+      actions: read
+    with:
+      stable_version: ${{ inputs.version }}

@@ -243,15 +243,19 @@ memory and executable build information as JSON without creating a profile
 or connecting to a server. Installation and OS service registration remain
 the responsibility of external packages. See the [startup and external packaging contract](docs/platforms.md#native-client-startup-and-packaging).
 
-Each push to main starts the client candidate matrix. After all five targets
-and bundle verification succeed, CI updates the single `nightly` prerelease.
-Alpine APKs are included only after protected signing succeeds; a signing
-failure withholds APKs and does not block the other verified downloads. Its numeric package version is derived
-from the Cargo version and increasing workflow build number, with the exact
-commit in build metadata. Failed or older builds cannot replace a newer
-successful Nightly. Manual candidate/signing runs do not publish releases.
-Stable releases require separate explicit publication and independent
-acceptance; the Nightly job never marks them or itself as GitHub Latest.
+Each push to main starts **Nightly**, with the common release quality gate
+and all five target builds. After verification it updates the rolling
+`nightly` prerelease. If the protected Alpine key is absent, APKs are withheld;
+a configured key must pass signing and verification. Nightly's numeric
+package version derives from the Cargo version and increasing workflow build
+number, with exact commit metadata. Failed or older builds cannot replace a
+newer successful Nightly.
+
+**Stable** runs only when explicitly dispatched on main with a numeric
+`MAJOR.MINOR.PATCH` version. It rebuilds and verifies all targets, requires
+protected Alpine signing, and publishes a new non-prerelease `vMAJOR.MINOR.PATCH`
+without moving existing stable tags. Independent trust and product acceptance
+remain required before claiming stable support. Nightly never publishes Stable.
 See the platform contract for supported targets and release boundaries.
 
 ## License

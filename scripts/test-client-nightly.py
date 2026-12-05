@@ -93,6 +93,21 @@ class NightlyTests(unittest.TestCase):
         subprocess.run(["sha256sum", "-c", f"{PREFIX}-SHA256SUMS"],
                        cwd=self.output, check=True, stdout=subprocess.DEVNULL)
 
+    def test_stable_requires_exact_explicit_version_and_signed_apks(self):
+        for signed, version in ((None, "0.1.0"), (self.signed, "0.1.1"),
+                                (self.signed, "00.1.0")):
+            with self.assertRaises(ValueError):
+                nightly.prepare(self.candidate, signed, self.output, COMMIT,
+                                FINGERPRINT, stable_version=version)
+            self.assertFalse(self.output.exists())
+        nightly.prepare(self.candidate, self.signed, self.output, COMMIT,
+                        FINGERPRINT, stable_version="0.1.0")
+        prefix = "stable-0.1.0-" + COMMIT[:12]
+        catalog = json.loads((self.output / f"{prefix}-catalog.json").read_text())
+        self.assertEqual(catalog["channel"], "stable")
+        self.assertEqual(catalog["alpine_packages"], "signed")
+        self.assertEqual(sum(len(x["files"]) for x in catalog["targets"]), 15)
+
     def test_reject_corrupt_candidate(self):
         (self.candidate / "catalog.json").write_text("{}")
         with self.assertRaises(ValueError):
@@ -129,6 +144,13 @@ class VersionTests(unittest.TestCase):
                          "0.1.12+" + COMMIT[:12])
         self.assertEqual(versioning.nightly_version("0.1.0", 13, COMMIT),
                          "0.1.13+" + COMMIT[:12])
+
+    def test_explicit_stable_version(self):
+        self.assertEqual(versioning.stable_version("1.2.3", COMMIT),
+                         "1.2.3+" + COMMIT[:12])
+        for version in ("", "01.2.3", "1.2.3-rc", "256.0.0", "1.0.65536"):
+            with self.assertRaises(ValueError):
+                versioning.stable_version(version, COMMIT)
 
     def test_msi_limit_and_bad_inputs(self):
         for base, number, commit in (("0.1.0", 65536, COMMIT),
@@ -368,6 +390,95 @@ else:
         result, _ = self.publish(1, "a" * 40, event="workflow_dispatch")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.release.exists())
+
+
+class StablePublicationTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = NightlyTests()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.root = self.fixture.root
+        self.output = self.fixture.output
+        nightly.prepare(self.fixture.candidate, self.fixture.signed, self.output,
+                        COMMIT, FINGERPRINT, stable_version="0.1.0")
+        self.remote = self.root / "stable-remote"
+        self.remote.mkdir()
+        self.bin = self.root / "stable-bin"
+        self.bin.mkdir()
+        self.release = self.remote / "release.json"
+        self.tag = self.remote / "tag"
+        gh = self.bin / "gh"
+        gh.write_text("""#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+root = Path(os.environ["RDC_FIXTURE_REMOTE"])
+release = root / "release.json"
+tag = root / "tag"
+args = sys.argv[1:]
+if args[0] == "api":
+    endpoint = next(x for x in args if x.startswith("repos/"))
+    assert endpoint.endswith("/v0.1.0")
+    if "-i" in args:
+        print("HTTP/2 200 OK" if tag.exists() else "HTTP/2 404 Not Found")
+        sys.exit(0 if tag.exists() else 1)
+    assert tag.exists()
+    print(tag.read_text())
+    sys.exit(0)
+assert args[0] == "release" and args[2] == "v0.1.0"
+if args[1] == "view":
+    if not release.exists():
+        sys.exit(1)
+    print(release.read_text())
+elif args[1] == "create":
+    assert not release.exists() and not tag.exists()
+    assert "--draft" in args and "--prerelease" not in args and "--latest=false" in args
+    files = [Path(x) for x in args[3:args.index("--target")]]
+    release.write_text(json.dumps({
+        "isDraft": True, "isPrerelease": False, "tagName": args[2],
+        "targetCommitish": args[args.index("--target") + 1],
+        "assets": [{"name": p.name, "size": p.stat().st_size} for p in files]
+    }))
+elif args[1] == "edit":
+    assert "--draft=false" in args and "--latest=true" in args
+    data = json.loads(release.read_text())
+    data["isDraft"] = False
+    release.write_text(json.dumps(data))
+    tag.write_text(data["targetCommitish"])
+else:
+    raise AssertionError(args)
+""")
+        gh.chmod(0o700)
+
+    def publish(self, event="workflow_dispatch"):
+        return subprocess.run(
+            ["bash", str(ROOT / "scripts/publish-client-stable.sh"),
+             str(self.output), "0.1.0"],
+            env=dict(os.environ, PATH=str(self.bin) + ":" + os.environ["PATH"],
+                     RDC_FIXTURE_REMOTE=str(self.remote), GITHUB_SHA=COMMIT,
+                     GITHUB_EVENT_NAME=event, GITHUB_REF="refs/heads/main",
+                     GITHUB_REPOSITORY="KobaProduction/remote-device-commander"),
+            capture_output=True, text=True, timeout=30)
+
+    def test_explicit_publish_and_refuse_overwrite(self):
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = self.release.read_text()
+        self.assertFalse(json.loads(state)["isDraft"])
+        self.assertEqual(self.tag.read_text(), COMMIT)
+        self.assertNotEqual(self.publish().returncode, 0)
+        self.assertEqual(self.release.read_text(), state)
+
+    def test_push_cannot_publish_stable(self):
+        self.assertNotEqual(self.publish("push").returncode, 0)
+        self.assertFalse(self.release.exists())
+
+    def test_existing_tag_blocks_stable(self):
+        self.tag.write_text("b" * 40)
+        self.assertNotEqual(self.publish().returncode, 0)
+        self.assertFalse(self.release.exists())
+        self.assertEqual(self.tag.read_text(), "b" * 40)
 
 
 if __name__ == "__main__":
