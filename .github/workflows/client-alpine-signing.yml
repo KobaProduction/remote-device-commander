@@ -10,6 +10,9 @@ on:
       require_signature:
         required: true
         type: boolean
+    secrets:
+      RDC_ALPINE_APK_SIGNING_KEY:
+        required: true
     outputs:
       signed:
         value: ${{ jobs.sign.outputs.signed }}

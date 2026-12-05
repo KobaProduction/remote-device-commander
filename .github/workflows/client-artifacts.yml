@@ -9,6 +9,9 @@ on:
       stable_version:
         required: true
         type: string
+    secrets:
+      RDC_ALPINE_APK_SIGNING_KEY:
+        required: true
 
 permissions:
   contents: read
@@ -415,6 +418,8 @@ jobs:
   sign:
     needs: bundle
     uses: ./.github/workflows/client-alpine-signing.yml
+    secrets:
+      RDC_ALPINE_APK_SIGNING_KEY: ${{ secrets.RDC_ALPINE_APK_SIGNING_KEY }}
     permissions:
       contents: read
       actions: read

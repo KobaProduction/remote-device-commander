@@ -31,6 +31,8 @@ jobs:
   release:
     needs: admit
     uses: ./.github/workflows/client-artifacts.yml
+    secrets:
+      RDC_ALPINE_APK_SIGNING_KEY: ${{ secrets.RDC_ALPINE_APK_SIGNING_KEY }}
     permissions:
       contents: write
       actions: read

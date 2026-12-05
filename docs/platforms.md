@@ -237,8 +237,12 @@ file or failed gate prevents bundling.
 The reusable protected `client-alpine-signing.yml` workflow is called after the
 successful bundle in Nightly or Stable. In the `release` GitHub Environment,
 it checks whether the existing owner-provisioned `RDC_ALPINE_APK_SIGNING_KEY`
-is available, downloads the exact verified bundle, verifies its checksums and
-commit, and prepares isolated Alpine builders before using the key. A missing
+is available. Each reusable-workflow caller explicitly forwards this named
+secret; the signing job resolves it from its protected `release` environment,
+which takes precedence. Declaring a required workflow secret verifies the
+handoff, not that its value is nonempty. The job downloads the exact verified
+bundle, verifies its checksums and commit, and prepares isolated Alpine
+builders before using the key. A missing
 key explicitly withholds APKs in Nightly and blocks Stable. If a configured
 key fails validation or signing, publication fails. The existing packager's
 `--offline` mode requires preinstalled dependencies and is run in a
