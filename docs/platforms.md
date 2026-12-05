@@ -93,26 +93,22 @@ identity files owned by the service account. The external administrator-owned
 legacy config is retained; the runtime does not edit or remove it.
 A malformed existing JSON never falls back to legacy credentials.
 
-The dedicated service account has an explicit work/transfer directory
-`/var/lib/rdc-client/files`, separate from private profile data. This is
-a service-only boundary, not a requirement for ordinary portable/user
-launches. External packages prepare this empty directory without generating
-identity or enabling a service. Explicit foreground setup (run as root
-on Linux, substituting the intended HTTPS origin) is:
+Installed Linux services run as root, with the full operating-system privileges of the launching root process. The service uses `/var/lib/rdc-client/files` as its working directory and explicitly selects `/` as its transfer root. Private profile files are excluded from ordinary file transfers; this is not a shell sandbox. Portable/user launches retain the invoking user's privileges and their selected transfer root. Packages prepare root-owned private directories without generating identity or enabling a service. When upgrading an old service-account installation, stop that daemon before transferring ownership of the profile metadata to root; do not recursively change user files or remove the historical account. Explicit foreground setup (run as root on Linux, substituting the intended HTTPS origin) is:
 
 ```sh
-su -s /bin/sh -c 'cd /var/lib/rdc-client/files && exec /usr/bin/rdc-client --data-dir /var/lib/rdc-client --file-root /var/lib/rdc-client/files --server https://your-rdc-server --once' rdc-client
+cd /var/lib/rdc-client/files
+/usr/bin/rdc-client --data-dir /var/lib/rdc-client --file-root /var/lib/rdc-client/files --server https://your-rdc-server --once
 ```
 
 Open the confirmation link and enter its one-time code before starting the
-service. For offline preparation add `--init` instead of `--once` and
+service. Foreground preparation selects the empty package-created work directory;
+the root service explicitly overrides the transfer root to `/` at launch. For offline preparation add `--init` instead of `--once` and
 complete pairing in a later foreground launch. The package-created empty
 work directory is accepted only when explicitly selected; nonempty
 unrecognized state still fails closed. Service-mode startup never creates
 a new identity or displays pairing codes in the journal. Explicitly
 start/enable the systemd or OpenRC service only after approval. An existing
-service is migrated at its next deliberate restart, not during package
-installation.
+service's identity is migrated at its next deliberate restart, not during package installation. The root-account ownership transition may stop the historical daemon; it never starts the new one automatically.
 The current full explicit CLI identity flags remain supported for existing
 operator automation and legacy gRPC; mixing those flags with profile
 selection is rejected. Explicit CA trust input remains supported for test

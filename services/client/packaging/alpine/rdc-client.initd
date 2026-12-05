@@ -2,8 +2,8 @@
 # Optional service; package installation never enables or starts it.
 description="Remote Device Commander client"
 command="/usr/bin/rdc-client"
-command_args="--data-dir /var/lib/rdc-client --config /var/lib/rdc-client/device.json --legacy-config /etc/rdc-client/device.env --file-root /var/lib/rdc-client/files"
-command_user="rdc-client:rdc-client"
+command_args="--data-dir /var/lib/rdc-client --config /var/lib/rdc-client/device.json --legacy-config /etc/rdc-client/device.env --file-root /"
+command_user="root:root"
 directory="/var/lib/rdc-client/files"
 supervisor="supervise-daemon"
 respawn_delay=5

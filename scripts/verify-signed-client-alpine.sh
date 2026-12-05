@@ -58,16 +58,16 @@ for spec in \
             test "$(command -v rdc-client)" = /usr/bin/rdc-client
             cmp -s /usr/bin/rdc-client "/candidate/$1"
             rdc-client --self-check
-            test "$(id -u rdc-client)" != 0
-            test "$(stat -c "%U:%G:%a" /var/lib/rdc-client)" = rdc-client:rdc-client:700
-            test "$(stat -c "%U:%G:%a" /etc/rdc-client)" = root:rdc-client:750
+            grep -Fx "command_user=\"root:root\"" /etc/init.d/rdc-client
+            test "$(stat -c "%U:%G:%a" /var/lib/rdc-client)" = root:root:700
+            test "$(stat -c "%U:%G:%a" /etc/rdc-client)" = root:root:700
             test ! -e /var/lib/rdc-client/device.key
             test ! -e /etc/rdc-client/device.env
             test ! -e /run/openrc/started/rdc-client
             for entry in /etc/runlevels/*/rdc-client; do
                 test ! -e "$entry" && test ! -L "$entry" || exit 1
             done
-            install -m600 -o rdc-client -g rdc-client /dev/null /var/lib/rdc-client/device.key
+            install -m600 -o root -g root /dev/null /var/lib/rdc-client/device.key
             printf synthetic-signing-fixture > /var/lib/rdc-client/device.key
             apk del rdc-client
             test ! -e /usr/bin/rdc-client

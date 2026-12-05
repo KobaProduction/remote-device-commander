@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Package one previously built executable; no client/installer code is compiled here.
 set -euo pipefail
+# Package directory modes must not inherit a private operator umask.
+umask 022
 
 if [[ $# != 4 && $# != 5 ]]; then
     echo "usage: $0 TARGET VERSION BINARY OUTPUT_DIRECTORY [portable|deb|rpm|all]" >&2
@@ -84,8 +86,8 @@ if grep -Eq '\((RPATH|RUNPATH)\)' <<<"$dynamic"; then
     exit 1
 fi
 
-deb_depends='passwd, libc-bin, systemd'
-rpm_depends='shadow-utils, coreutils, glibc-common, systemd, util-linux'
+deb_depends='systemd'
+rpm_depends='coreutils, systemd'
 glibc=''
 case "$target" in
     *-musl|*-musleabihf)

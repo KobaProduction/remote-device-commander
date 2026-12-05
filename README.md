@@ -193,7 +193,10 @@ checks the profile without connecting. Terminal working directory and the
 default file-transfer root are the launch directory; `--file-root PATH`
 selects another existing transfer root. Existing native profiles migrate
 without replacing identity or deleting user files. Linux system services use the same canonical JSON profile and can migrate
-the old external service configuration on an explicit restart. Foreground
+the old external service configuration on an explicit restart. Installed Linux
+services run as root with the host's available OS privileges and `/` as the
+transfer root; portable launches inherit the launching user's privileges.
+Foreground
 pairing is required before starting a new service. The console reports
 generation or reuse, paths,
 the selected server, registration and connection outcomes.

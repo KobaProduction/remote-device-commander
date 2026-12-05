@@ -111,36 +111,40 @@ check_installed() {
     [[ "$(command -v rdc-client)" == /usr/bin/rdc-client ]]
     cmp -s /usr/bin/rdc-client "$portable"
     rdc-client --self-check
-    [[ "$(id -u rdc-client)" != 0 ]]
-    [[ "$(stat -c '%U:%G:%a' /var/lib/rdc-client)" == rdc-client:rdc-client:700 ]]
-    [[ "$(stat -c '%U:%G:%a' /var/lib/rdc-client/files)" == rdc-client:rdc-client:700 ]]
-    [[ "$(stat -c '%U:%G:%a' /etc/rdc-client)" == root:rdc-client:750 ]]
+    if [[ "$format" == apk ]]; then
+        grep -Fx 'command_user="root:root"' "$service"
+    else
+        grep -Fx 'User=root' "$service"
+        grep -Fx 'Group=root' "$service"
+        ! grep -Eq '^NoNewPrivileges=(true|yes|1)$' "$service"
+    fi
+    grep -Eq -- '--file-root /([[:space:]"]|$)' "$service"
+    [[ "$(stat -c '%U:%G:%a' /var/lib/rdc-client)" == root:root:700 ]]
+    [[ "$(stat -c '%U:%G:%a' /var/lib/rdc-client/files)" == root:root:700 ]]
+    [[ "$(stat -c '%U:%G:%a' /etc/rdc-client)" == root:root:700 ]]
     [[ -f "$service" ]]
     check_service_disabled
 }
 
 check_fixture() {
     [[ "$(sha256sum /var/lib/rdc-client/device.json | cut -d ' ' -f1)" == "$original_profile_hash" ]]
-    [[ "$(stat -c '%U:%G:%a' /var/lib/rdc-client/device.json)" == rdc-client:rdc-client:600 ]]
+    [[ "$(stat -c '%U:%G:%a' /var/lib/rdc-client/device.json)" == root:root:600 ]]
     [[ ! -e /var/lib/rdc-client/device.key && ! -e /var/lib/rdc-client/device.csr ]]
     [[ "$(cat /etc/rdc-client/device.env)" == installer-config-fixture ]]
-    [[ "$(stat -c '%U:%G:%a' /etc/rdc-client/device.env)" == root:rdc-client:640 ]]
+    [[ "$(stat -c '%U:%G:%a' /etc/rdc-client/device.env)" == root:root:600 ]]
     [[ "$(cat /var/lib/rdc-client/files/installer-fixture)" == installer-file-fixture ]]
-    [[ "$(id -u rdc-client)" == "$original_uid" ]]
+    [[ $original_uid == 0 ]]
 }
 
-# Run the actual installed executable under its package-owned OS account.
+# Root is the installed service's actual OS identity.
 # This is an offline profile check, not a booted init-system test.
 run_as_client() {
-    if command -v runuser >/dev/null 2>&1; then
-        runuser -u rdc-client -- /bin/sh -c "$1"
-    else
-        su -s /bin/sh -c "$1" rdc-client
-    fi
+    [[ $EUID == 0 ]]
+    /bin/sh -c "$1"
 }
 
 check_service_profile() {
-    run_as_client 'cd /var/lib/rdc-client/files && exec /usr/bin/rdc-client --init --data-dir /var/lib/rdc-client --config /var/lib/rdc-client/device.json --legacy-config /etc/rdc-client/device.env --file-root /var/lib/rdc-client/files'
+    run_as_client 'cd /var/lib/rdc-client/files && exec /usr/bin/rdc-client --init --data-dir /var/lib/rdc-client --config /var/lib/rdc-client/device.json --legacy-config /etc/rdc-client/device.env --file-root /'
     check_fixture
 }
 
@@ -154,6 +158,7 @@ check_running_systemd() {
     pid=$(systemctl show -p MainPID --value rdc-client.service) || return 1
     [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]] || return 1
     [[ "$(awk '/^Uid:/ {print $2}' "/proc/$pid/status")" == "$original_uid" ]] || return 1
+    [[ "$(awk '/^NoNewPrivs:/ {print $2}' "/proc/$pid/status")" == 0 ]] || return 1
     [[ "$(readlink -f "/proc/$pid/cwd")" == /var/lib/rdc-client/files ]] || return 1
     [[ "$(readlink -f "/proc/$pid/exe")" == /usr/bin/rdc-client ]] || return 1
     printf '%s\n' "$pid"
@@ -210,7 +215,7 @@ install_first
 [[ "$(installed_version)" == "$old_version" ]]
 check_installed
 [[ ! -e /etc/rdc-client/device.env && ! -e /var/lib/rdc-client/device.key && ! -e /var/lib/rdc-client/device.json ]]
-original_uid=$(id -u rdc-client)
+original_uid=0
 if "$booted_systemd"; then
     systemctl start rdc-client.service
     check_service_disabled
@@ -219,15 +224,15 @@ if "$booted_systemd"; then
 fi
 
 # Real native identity creation is explicitly requested, offline, as the
-# service user. The package itself must not have created any identity.
+# root service identity. The package itself must not have created any identity.
 run_as_client 'umask 077; cd /var/lib/rdc-client/files && exec /usr/bin/rdc-client --init --data-dir /var/lib/rdc-client --file-root /var/lib/rdc-client/files --server https://fixture.invalid'
 original_profile_hash=$(sha256sum /var/lib/rdc-client/device.json | cut -d ' ' -f1)
 
 # Preserve an administrator-owned legacy marker and user file. A stale
 # legacy config must not override the already valid canonical JSON.
-install -m640 -o root -g rdc-client /dev/null /etc/rdc-client/device.env
+install -m600 -o root -g root /dev/null /etc/rdc-client/device.env
 printf installer-config-fixture > /etc/rdc-client/device.env
-install -m600 -o rdc-client -g rdc-client /dev/null /var/lib/rdc-client/files/installer-fixture
+install -m600 -o root -g root /dev/null /var/lib/rdc-client/files/installer-fixture
 printf installer-file-fixture > /var/lib/rdc-client/files/installer-fixture
 
 # The predecessor has a synthetic lower package version but the same executable.

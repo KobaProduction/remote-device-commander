@@ -180,7 +180,9 @@ def service_launch(state, config):
     }
     arguments = [substitutions.get(value, value) for value in shlex.split(unit['ExecStart'])]
     assert arguments[0] == str(CLIENT)
-    assert unit['User'] == unit['Group'] == 'rdc-client'
+    assert unit['User'] == unit['Group'] == 'root'
+    assert unit.get('NoNewPrivileges', 'false') == 'false'
+    assert arguments[arguments.index('--file-root') + 1] == '/'
     assert unit['WorkingDirectory'] == '/var/lib/rdc-client/files'
     return arguments + ['--ca-cert', str(P/'ca.pem')], Path(substitutions[unit['WorkingDirectory']])
 
@@ -472,11 +474,11 @@ try:
     assert (service_files/'keep.txt').read_text()=='legacy-user-content'
     page,output=finish_terminal(terminal_call('start_process',command='pwd',timeout_ms=500))
     assert page['exit_code']==0 and output.strip()==str(service_files)
-    assert base64.b64decode(terminal_call('download_file',path='keep.txt',max_bytes=100)['data_base64'])==b'legacy-user-content'
+    assert base64.b64decode(terminal_call('download_file',path=str((service_files/'keep.txt').relative_to('/')),max_bytes=100)['data_base64'])==b'legacy-user-content'
     assert 'Verification code:' not in (P/'rdc-client-service.log').read_text()
     assert legacy.read_bytes()==legacy_contents
     if LEGACY_CLIENT is not None:
-        assert base64.b64decode(terminal_call('download_file',path='old-runtime.bin',max_bytes=len(old_payload))['data_base64'])==old_payload
+        assert base64.b64decode(terminal_call('download_file',path=str((service_files/'old-runtime.bin').relative_to('/')),max_bytes=len(old_payload))['data_base64'])==old_payload
         print('PASS migrated runtime reads bytes written by historical runtime with the same registered identity',flush=True)
     del private,identity,migrated
     print('PASS actual packaged service command migrates split profile, reuses approved UUID/key, connects without pairing, and preserves file root',flush=True)

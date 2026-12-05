@@ -6,47 +6,65 @@ fail() {
     exit 1
 }
 
-prepare_directory() {
-    directory=$1
-    owner=$2
-    group=$3
-    mode=$4
-    [ ! -L "$directory" ] || fail "refusing linked directory: $directory"
-    if [ ! -e "$directory" ]; then
-        install -d -m "$mode" -o "$owner" -g "$group" "$directory"
-    else
-        [ -d "$directory" ] || fail "expected directory: $directory"
-        [ "$(stat -c '%U:%G' "$directory")" = "$owner:$group" ] ||
-            fail "unexpected directory owner: $directory"
-        [ "$(stat -c '%a' "$directory")" = "${mode#0}" ] ||
-            fail "unexpected directory permissions: $directory"
+# Stop an old unprivileged daemon before transferring ownership. Never
+# start or enable remote execution during installation or upgrade.
+stop_legacy_service() {
+    if [ -d /run/systemd/system ] && systemctl is-active --quiet rdc-client.service; then
+        systemctl stop rdc-client.service
+    elif [ -e /run/openrc/started/rdc-client ]; then
+        rc-service rdc-client stop
     fi
 }
 
-if [ "${1:-}" = configure ]; then
-    # shadow-utils (RPM) / passwd (DEB): the same external preparation.
-    nologin=/usr/sbin/nologin
-    [ -x "$nologin" ] || nologin=/sbin/nologin
-    [ -x "$nologin" ] || fail "required nologin executable is missing"
-    if ! getent passwd rdc-client >/dev/null; then
-        useradd --system --user-group --home-dir /var/lib/rdc-client \
-            --no-create-home --shell "$nologin" rdc-client
+prepare_directory() {
+    directory=$1
+    [ ! -L "$directory" ] || fail "refusing linked directory: $directory"
+    if [ ! -e "$directory" ]; then
+        install -d -m 0700 -o root -g root "$directory"
+        return
     fi
-    # Never repurpose an unrelated or privileged existing account.
-    [ "$(id -u rdc-client)" -ne 0 ] || fail "refusing privileged client account"
-    [ "$(id -gn rdc-client)" = rdc-client ] || fail "unexpected client primary group"
-    [ "$(getent passwd rdc-client | cut -d: -f6)" = /var/lib/rdc-client ] ||
-        fail "unexpected client home directory"
-    shell=$(getent passwd rdc-client | cut -d: -f7)
-    [ -n "$shell" ] || fail "missing client account shell"
-    [ "$(readlink -f -- "$shell")" = "$(readlink -f -- "$nologin")" ] ||
-        fail "unexpected client account shell"
-    prepare_directory /var/lib/rdc-client rdc-client rdc-client 0700
-    prepare_directory /var/lib/rdc-client/files rdc-client rdc-client 0700
-    prepare_directory /etc/rdc-client root rdc-client 0750
+    [ -d "$directory" ] || fail "expected directory: $directory"
+    owner=$(stat -c '%U:%G' "$directory")
+    case "$owner" in
+        root:root) ;;
+        rdc-client:rdc-client|root:rdc-client) ;;
+        *) fail "unexpected directory owner: $directory" ;;
+    esac
+    chown root:root "$directory"
+    chmod 0700 "$directory"
+}
+
+protect_profile_file() {
+    path=$1
+    [ ! -L "$path" ] || fail "refusing linked profile file: $path"
+    [ -e "$path" ] || return 0
+    [ -f "$path" ] || fail "expected regular file: $path"
+    [ "$(stat -c '%h' "$path")" = 1 ] || fail "refusing multiply linked profile file: $path"
+    case "$(stat -c '%U:%G' "$path")" in
+        root:root|rdc-client:rdc-client|root:rdc-client) ;;
+        *) fail "unexpected profile file owner: $path" ;;
+    esac
+    chown root:root "$path"
+    chmod 0600 "$path"
+}
+
+if [ "${1:-}" = configure ]; then
+    # The historical service account must not retain write access to
+    # a profile that will be consumed by a root process.
+    if [ -d /var/lib/rdc-client ] && [ ! -L /var/lib/rdc-client ] &&
+       [ "$(stat -c '%U:%G' /var/lib/rdc-client)" = rdc-client:rdc-client ]; then
+        stop_legacy_service
+    fi
+    prepare_directory /var/lib/rdc-client
+    prepare_directory /var/lib/rdc-client/files
+    prepare_directory /etc/rdc-client
+    for name in device.json device.env device.key device.csr runtime.lock; do
+        protect_profile_file "/var/lib/rdc-client/$name"
+    done
+    protect_profile_file /etc/rdc-client/device.env
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload
     fi
 fi
-# Installation is not enrollment or consent to remote execution.
-# Start/enable explicitly after the device has been approved.
+# Do not delete the historical account or change ownership of user files.
+# Explicitly start/enable only after the device has been approved.

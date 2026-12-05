@@ -286,7 +286,7 @@ on account unlink.
 
 ## OS and capability boundaries
 
-Run clients with the least OS privilege needed. Terminal access can exercise those privileges and is not a sandbox. File-root restrictions alone cannot confine a user who can run arbitrary shell commands; stronger isolation requires OS policy/containers or separate credentials.
+The operator chooses the privileges of a portable/client launch. Installed Linux systemd/OpenRC services run as root by owner decision, without an additional NoNewPrivileges restriction, and select `/` as the file-transfer root. Only approve such a device for accounts trusted with host administration. Terminal access exercises the launching process's OS privileges and is not a sandbox. File-root restrictions alone cannot confine a user who can run arbitrary shell commands; stronger isolation requires OS policy/containers or separate credentials.
 
 Terminal and files are core capabilities. HTTP proxy belongs to the product MVP but is **off unless the device client starts with its explicit proxy flag**. Even when the binary supports the feature, the server must use the currently negotiated `http_proxy` capability rather than assuming it is enabled. No remote request can activate it. Later screenshot, input, and clipboard capabilities require both compiled support and explicit operator enablement at launch. Report enabled capabilities during negotiation and authorize every invocation. No implicit enablement based on desktop detection.
 
