@@ -13,6 +13,8 @@ describe("connection command", () => {
       "value",
       "portable",
     );
+    expect(panel.get("code").text()).toContain("--progress-bar");
+    expect(panel.get("code").text()).toContain("--connect-timeout 15");
     expect(panel.get("code").text()).not.toContain("--nightly");
     expect(panel.get("code").text()).not.toContain("--install");
     await panel.get("select#rdc-release-channel").setValue("nightly");

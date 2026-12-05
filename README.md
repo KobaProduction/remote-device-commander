@@ -158,7 +158,7 @@ Running the binaries requires explicit configuration and valid device authorizat
 For the hosted development instance, connect from Linux with one command:
 
 ```sh
-curl -fsSL https://remote-device-commander.koba.nexus/scripts/connect.sh | sh
+curl -fL --progress-bar --connect-timeout 15 --max-time 60 https://remote-device-commander.koba.nexus/scripts/connect.sh | sh
 ```
 
 The default is **Stable + Portable**. Select the development channel or

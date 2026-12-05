@@ -19,7 +19,7 @@ const command = computed(() => {
     args.push("--server", `"${origin}"`);
   }
   const shell = mode.value === "install" ? "sudo sh" : "sh";
-  const launcher = `curl -fsSL "${origin}/scripts/connect.sh" | ${shell}`;
+  const launcher = `curl -fL --progress-bar --connect-timeout 15 --max-time 60 "${origin}/scripts/connect.sh" | ${shell}`;
   if (args.length === 0) {
     return launcher;
   }

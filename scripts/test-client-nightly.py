@@ -335,6 +335,32 @@ printf '%s\\n' "$0" "$*" >> "$RDC_FIXTURE_LOG"
         self.assertNotEqual(self.launch("--nightly", arch="mips").returncode, 0)
         self.assertFalse(self.log.exists())
 
+    def test_reports_progress_and_stage_errors(self):
+        target = "x86_64-unknown-linux-musl"
+        path = self.asset(target)
+        result = self.launch("--nightly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        stages = ("Starting launcher", "Resolving Nightly release",
+                  "Downloading SHA256SUMS", "Downloading client",
+                  "Verifying SHA-256", "Running native self-check",
+                  "Starting portable client", "Client exited",
+                  "Removing temporary files")
+        positions = [result.stderr.index(stage) for stage in stages]
+        self.assertEqual(positions, sorted(positions))
+        path.write_bytes(b"damaged")
+        result = self.launch("--nightly")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SHA-256 verification failed", result.stderr)
+        self.assertNotIn("Starting portable client", result.stderr)
+        self.assertIn("Removing temporary files", result.stderr)
+
+    def test_missing_manifest_reports_download_failure(self):
+        result = self.launch("--nightly")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Downloading SHA256SUMS", result.stderr)
+        self.assertIn("SHA256SUMS download failed", result.stderr)
+        self.assertNotIn("Starting portable client", result.stderr)
+
     def test_existing_directory_is_untouched(self):
         self.asset("x86_64-unknown-linux-musl")
         (self.work / "rdc-portable").symlink_to(self.assets, target_is_directory=True)

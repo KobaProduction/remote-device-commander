@@ -4,7 +4,9 @@
 rdc_connect() (
     set -eu
     umask 077
-    fail() { printf '%s\n' "$*" >&2; exit 1; }
+    log() { printf '[rdc] %s\n' "$*" >&2; }
+    fail() { printf '[rdc] ERROR: %s\n' "$*" >&2; exit 1; }
+    log 'Starting launcher...'
     channel=
     mode=
     server=https://remote-device-commander.koba.nexus
@@ -37,14 +39,21 @@ rdc_connect() (
     done
     channel=${channel:-stable}
     mode=${mode:-portable}
+    log "Channel: $channel; mode: $mode"
+    log 'Checking platform and required tools...'
+    for tool in curl sha256sum grep sed awk wc tr mktemp date; do
+        command -v "$tool" >/dev/null || fail "Required tool missing: $tool"
+    done
     printf '%s\n' "$server" | grep -Eq '^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:[0-9]+)?/?$' ||
         fail 'Expected an HTTPS server origin.'
+    log "Server: $server"
     case "$(uname -s):$(uname -m)" in
         Linux:x86_64|Linux:amd64) target=x86_64-unknown-linux-musl ;;
         Linux:aarch64|Linux:arm64) target=aarch64-unknown-linux-musl ;;
         Linux:armv7l|Linux:armv7) target=armv7-unknown-linux-musleabihf ;;
         *) fail 'Unsupported platform. See RDC downloads.' ;;
     esac
+    log "Architecture: $target"
     suffix=
     if [ "$mode" = install ]; then
         [ "$proxy" = false ] && [ -z "$file_root" ] ||
@@ -61,14 +70,26 @@ rdc_connect() (
             fail 'No supported Linux package manager (apk, apt-get or rpm).'
         fi
     fi
-    command -v curl >/dev/null
-    command -v sha256sum >/dev/null
-    dir=$(mktemp -d "${TMPDIR:-/tmp}/rdc-portable.XXXXXXXX")
+    [ -z "$suffix" ] || log "Selected native package format: $suffix"
+    log 'Creating private temporary download directory...'
+    dir=$(mktemp -d "${TMPDIR:-/tmp}/rdc-portable.XXXXXXXX") ||
+        fail 'Unable to create temporary download directory.'
     child=
-    trap 'rm -rf -- "$dir"' EXIT
+    # Invoked by the EXIT trap.
+    # shellcheck disable=SC2329
+    cleanup() {
+        log "Removing temporary files: $dir"
+        rm -rf -- "$dir" || log "WARNING: Temporary cleanup failed: $dir"
+    }
+    trap cleanup EXIT
+    download() {
+        curl -fL --progress-bar --show-error --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 300 --retry 2 --retry-max-time 360 "$@"
+    }
     # Called by the signal traps below, not by a direct function call.
     # shellcheck disable=SC2329
     stop() {
+        log "Stopping launcher (signal exit $1)..."
         if [ -n "$child" ]; then
             kill -TERM "$child" 2>/dev/null || :
             wait "$child" 2>/dev/null || :
@@ -89,9 +110,9 @@ rdc_connect() (
     # Revalidate the mutable pointer and avoid cached redirect responses.
     # All version-qualified asset URLs remain unchanged.
     pointer="$pointer?rdc_refresh=$(date +%s)-$$"
-    if ! curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 -H 'Cache-Control: no-cache' -o "$dir/latest.txt" "$pointer"; then
-        fail "$label release unavailable. Select --nightly explicitly for development builds; no automatic fallback."
-    fi
+    log "Resolving $label release from GitHub..."
+    download -H 'Cache-Control: no-cache' -o "$dir/latest.txt" "$pointer" ||
+        fail "$label release unavailable (pointer download failed). Select --nightly explicitly for development builds; no automatic fallback."
     prefix=$(sed -n '1p' "$dir/latest.txt")
     printf '%s\n' "$prefix" | grep -Eq "^$channel-[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{12}$" ||
         fail "Invalid $label release pointer."
@@ -103,22 +124,32 @@ rdc_connect() (
     fi
     assets="$base/download/$release"
     name="$prefix-rdc-client-$target$suffix"
-    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 -o "$dir/SHA256SUMS" "$assets/$prefix-SHA256SUMS"
+    log "Selected release: $prefix"
+    log 'Downloading SHA256SUMS...'
+    download -o "$dir/SHA256SUMS" "$assets/$prefix-SHA256SUMS" ||
+        fail 'SHA256SUMS download failed.'
     # Admit exactly one selected asset; absent signed APKs are never substituted.
     awk -v file="$name" '$2 == file && NF == 2 && length($1) == 64 && $1 !~ /[^0-9a-f]/ { print }' "$dir/SHA256SUMS" > "$dir/selected.sha256"
     [ "$(wc -l < "$dir/selected.sha256" | tr -d ' ')" = 1 ] ||
         fail "$label asset unavailable for $target$suffix. No substitute will be installed."
-    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 -o "$dir/$name" "$assets/$name"
-    (cd "$dir" && sha256sum -c selected.sha256)
+    log "Downloading client: $name"
+    download -o "$dir/$name" "$assets/$name" || fail "Client download failed: $name"
+    log 'Verifying SHA-256...'
+    (cd "$dir" && sha256sum -c selected.sha256) || fail 'SHA-256 verification failed. Refusing to run or install.'
+    log 'SHA-256 verified.'
     printf 'RDC %s — %s, %s\n' "$label" "$prefix" "$mode"
     if [ "$mode" = install ]; then
+        log "Installing verified $suffix package (existing identity is retained)..."
         case "$suffix" in
-            .deb) apt-get install -y --no-install-recommends --no-remove "$dir/$name" ;;
-            .rpm) rpm -U --replacepkgs "$dir/$name" ;;
+            .deb) apt-get install -y --no-install-recommends --no-remove "$dir/$name" ||
+                    fail 'DEB installation failed (see package manager output).' ;;
+            .rpm) rpm -U --replacepkgs "$dir/$name" ||
+                    fail 'RPM installation failed (see package manager output).' ;;
             .apk)
+                log 'Verifying trusted APK signature...'
                 apk verify "$dir/$name" ||
                     fail 'APK signature not trusted. Provision the approved RDC Alpine public key first.'
-                apk add "$dir/$name" ;;
+                apk add "$dir/$name" || fail 'APK installation failed (see package manager output).' ;;
         esac
         printf '%s\n' 'Package installed. Existing profile retained; service not started.' \
             'For a new device, run as root and approve its browser pairing:' \
@@ -132,9 +163,11 @@ rdc_connect() (
         fi
         exit 0
     fi
-    chmod 700 "$dir/$name"
-    "$dir/$name" --self-check
-    mv "$dir/$name" "$dir/rdc-client"
+    chmod 700 "$dir/$name" || fail 'Cannot make client executable.'
+    log 'Running native self-check...'
+    "$dir/$name" --self-check || fail 'Native self-check failed. Check platform and permissions.'
+    mv "$dir/$name" "$dir/rdc-client" || fail 'Unable to prepare client executable.'
+    log 'Starting portable client; follow its pairing instructions.'
     printf 'Temporary profile: %s\n' "$dir"
     set -- --portable --temporary --server "$server"
     if [ "$proxy" = true ]; then set -- "$@" --enable-http-proxy; fi
@@ -148,6 +181,7 @@ rdc_connect() (
     status=0
     wait "$child" || status=$?
     child=
+    log "Client exited (status $status)."
     exit "$status"
 )
 rdc_connect "$@"
