@@ -7,6 +7,12 @@ use rdc_client_application::{
 use rdc_client_domain::{ConnectionUuid, OperationUuid, ServerEpochUuid};
 
 #[cfg(unix)]
+fn parse_settings(arguments: &[String]) -> Result<Settings, Error> {
+    let args = LaunchArguments::parse(arguments)?;
+    Settings::from_arguments(&args)
+}
+
+#[cfg(unix)]
 #[test]
 fn legacy_external_service_profile_remains_readable() -> Result<(), Error> {
     use std::fs;
@@ -48,7 +54,7 @@ fn legacy_external_service_profile_remains_readable() -> Result<(), Error> {
         "--config".to_owned(),
         fixture.0.join("device.env").to_string_lossy().into_owned(),
     ];
-    let settings = Settings::parse(&args)?;
+    let settings = parse_settings(&args)?;
     assert_eq!(settings.server, "wss://fixture.invalid/device/v1/connect");
     assert_eq!(settings.transport, TransportKind::Wss);
     assert_eq!(
@@ -62,28 +68,22 @@ fn legacy_external_service_profile_remains_readable() -> Result<(), Error> {
     assert!(settings.mode == LaunchMode::Once);
     assert!(!settings.enable_http_proxy);
     assert!(matches!(
-        Settings::parse(&args),
+        parse_settings(&args),
         Err(Error::ResourceExhausted)
     ));
     drop(settings);
-    drop(Settings::parse(&args)?);
+    drop(parse_settings(&args)?);
     fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).map_err(|_| Error::Io)?;
-    assert!(matches!(
-        Settings::parse(&args),
-        Err(Error::Unauthenticated)
-    ));
+    assert!(matches!(parse_settings(&args), Err(Error::Unauthenticated)));
     fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).map_err(|_| Error::Io)?;
     let external = fixture.0.join("external.env");
     fs::rename(fixture.0.join("device.env"), &external).map_err(|_| Error::Io)?;
     let mut service = args.to_vec();
     service[4] = external.to_string_lossy().into_owned();
-    drop(Settings::parse(&service)?);
+    drop(parse_settings(&service)?);
     let linked = fixture.0.join("device.env");
     std::os::unix::fs::symlink(&external, &linked).map_err(|_| Error::Io)?;
-    assert!(matches!(
-        Settings::parse(&args),
-        Err(Error::InvalidArgument)
-    ));
+    assert!(matches!(parse_settings(&args), Err(Error::InvalidArgument)));
     assert!(!fixture.0.join("device.json").exists());
     Ok(())
 }
@@ -122,7 +122,7 @@ fn first_run_creates_native_identity_once_and_preserves_existing_profile() -> Re
         "https://fixture.invalid".to_owned(),
         "--once".to_owned(),
     ];
-    let settings = Settings::parse(&args)?;
+    let settings = parse_settings(&args)?;
     assert_eq!(settings.server, "wss://fixture.invalid/device/v1/connect");
     let device = settings.device;
     let document = directory.join("device.json");
@@ -144,14 +144,14 @@ fn first_run_creates_native_identity_once_and_preserves_existing_profile() -> Re
         assert!(!directory.join(unused).exists());
     }
     drop(settings);
-    let resumed = Settings::parse(&args[..2])?;
+    let resumed = parse_settings(&args[..2])?;
     assert_eq!(resumed.device, device);
     assert!(fs::read(&document).map_err(|_| Error::Io)? == key);
     drop(resumed);
     let mut conflicting = args.to_vec();
     conflicting[3] = "https://other.invalid".into();
     assert!(matches!(
-        Settings::parse(&conflicting),
+        parse_settings(&conflicting),
         Err(Error::InvalidArgument)
     ));
     assert!(fs::read(&document).map_err(|_| Error::Io)? == key);
@@ -198,7 +198,7 @@ fn legacy_native_profile_migrates_without_replacing_identity_or_user_files() -> 
         path.to_string_lossy().into_owned(),
         "--init".to_owned(),
     ];
-    let settings = Settings::parse(&args)?;
+    let settings = parse_settings(&args)?;
     assert_eq!(settings.device_uuid, identity.device_uuid);
     assert_eq!(
         settings.root,
@@ -218,11 +218,11 @@ fn legacy_native_profile_migrates_without_replacing_identity_or_user_files() -> 
         b"keep"
     );
     assert!(matches!(
-        Settings::parse(&args),
+        parse_settings(&args),
         Err(Error::ResourceExhausted)
     ));
     drop(settings);
-    let resumed = Settings::parse(&args)?;
+    let resumed = parse_settings(&args)?;
     assert_eq!(resumed.device_uuid, identity.device_uuid);
     Ok(())
 }

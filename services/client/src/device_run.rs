@@ -266,12 +266,6 @@ fn manage_local(action: profile::LocalAction, args: &LaunchArguments<'_>) -> Res
 }
 
 impl Settings {
-    #[cfg(test)]
-    fn parse(arguments: &[String]) -> Result<Self, Error> {
-        let args = LaunchArguments::parse(arguments)?;
-        Self::from_arguments(&args)
-    }
-
     fn from_arguments(args: &LaunchArguments<'_>) -> Result<Self, Error> {
         if matches!(args.mode, LaunchMode::Local(_)) {
             return Err(Error::InvalidArgument);
