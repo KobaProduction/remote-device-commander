@@ -17,7 +17,8 @@ describe("neutral device presentation", () => {
   it("shows offline execution and default-off proxy without an enable toggle", () => {
     const card = mount(DeviceCard, { props: { device: offline } });
     expect(card.text()).toContain("Offline");
-    expect(card.text()).toContain("Proxy unavailable");
+    expect(card.text()).toContain("HTTP proxy");
+    expect(card.findAll(".capability[data-enabled=false]")).toHaveLength(3);
     expect(card.find("button").exists()).toBe(false);
   });
   it("escapes metadata and identifies the explicit stable device", () => {

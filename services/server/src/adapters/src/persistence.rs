@@ -137,6 +137,20 @@ impl DeviceRegistry for SeaRegistry {
     }
 }
 impl AccessGrantRepository for SeaRegistry {
+    fn count_granted<'a>(&'a self, principal: &'a PrincipalRef) -> PortFuture<'a, u64> {
+        use sea_orm::PaginatorTrait;
+        Box::pin(async move {
+            grant::Entity::find()
+                .filter(grant::Column::Issuer.eq(principal.issuer()))
+                .filter(grant::Column::Subject.eq(principal.subject()))
+                .filter(grant::Column::Active.eq(true))
+                .filter(grant::Column::DeviceUuid.in_subquery(temporary::visible_ids()?))
+                .count(&self.db)
+                .await
+                .map_err(|_| UseCaseError::Unavailable)
+        })
+    }
+
     fn granted_after<'a>(
         &'a self,
         principal: &'a PrincipalRef,

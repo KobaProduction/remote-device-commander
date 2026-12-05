@@ -111,6 +111,8 @@ pub trait DeviceRegistry: Send + Sync {
 
 /// Current per-device authorization persistence boundary.
 pub trait AccessGrantRepository: Send + Sync {
+    /// Number of currently visible device grants for this exact principal.
+    fn count_granted<'a>(&'a self, principal: &'a PrincipalRef) -> PortFuture<'a, u64>;
     /// Returns sorted, currently granted identities after the supplied cursor.
     fn granted_after<'a>(
         &'a self,
@@ -221,6 +223,14 @@ impl Inventory {
         }
         Ok(InventoryResult { items, next_after })
     }
+    /// Counts all currently granted devices, independently of page size.
+    ///
+    /// # Errors
+    /// Returns unavailable on persistence failure.
+    pub async fn count(&self, principal: &PrincipalRef) -> Result<u64, UseCaseError> {
+        self.access.count_granted(principal).await
+    }
+
     /// Gets one visible device with masked inaccessible/missing behavior.
     ///
     /// # Errors

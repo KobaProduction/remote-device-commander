@@ -197,11 +197,134 @@ async fn activity_endpoint_requires_browser_identity_and_is_account_scoped() -> 
     assert_eq!(page["items"], json!([]));
     let (status, page) = f.request("GET", path, Some(&f.owner), false, None).await?;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["total"], "1");
+    assert!(page["next_cursor"].is_null());
     assert_eq!(page["items"][0]["kind"], "mcp.list_devices");
     assert_eq!(page["items"][0]["duration_ms"], "23");
     assert_eq!(page["items"][0]["outcome"], "ok");
+    let (status, _) = f
+        .request(
+            "GET",
+            "/api/v1/activity?limit=0",
+            Some(&f.owner),
+            false,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(page["items"][0].get("issuer").is_none());
     assert!(page["items"][0].get("subject").is_none());
+    Ok(())
+}
+
+async fn seed_activity_pages(f: &Fixture) -> TestResult<rdc_server_domain::DeviceUuid> {
+    use rdc_server_application::activity::{
+        ActivityRepository, OperationKind, OperationOutcome, OperationRecord,
+    };
+    use rdc_server_domain::DeviceUuid;
+    let owner = PrincipalRef::new("fixture".into(), "owner".into())?;
+    let other = PrincipalRef::new("fixture".into(), "stranger".into())?;
+    let first = DeviceUuid::new(uuid::Uuid::from_u128(1))?;
+    let second = DeviceUuid::new(uuid::Uuid::from_u128(2))?;
+    for (actor, device, count) in [
+        (&owner, first, 101),
+        (&owner, second, 2),
+        (&other, first, 1),
+    ] {
+        for _ in 0..count {
+            f.store
+                .append(
+                    actor,
+                    OperationRecord {
+                        operation: OperationKind::StartProcess,
+                        device_uuid: Some(device),
+                        outcome: OperationOutcome::Ok,
+                        duration_ms: 1,
+                    },
+                )
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+        }
+    }
+    Ok(first)
+}
+
+#[tokio::test]
+async fn activity_pages_cover_retained_history_and_filter_by_device() -> TestResult<()> {
+    let directory = tempfile::tempdir()?;
+    let f = fixture(directory.path()).await?;
+    let first = seed_activity_pages(&f).await?;
+    let path = format!("/api/v1/activity?limit=100&device_uuid={}", first.value());
+    let (status, page) = f.request("GET", &path, Some(&f.owner), false, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["total"], "101");
+    let items = page["items"].as_array().ok_or("missing first page")?;
+    assert_eq!(items.len(), 100);
+    let cursor = page["next_cursor"].as_str().ok_or("missing cursor")?;
+    let (status, last) = f
+        .request(
+            "GET",
+            &format!("{path}&cursor={cursor}"),
+            Some(&f.owner),
+            false,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(last["total"], "101");
+    assert_eq!(last["items"].as_array().map(Vec::len), Some(1));
+    assert!(last["next_cursor"].is_null());
+    assert!(
+        items
+            .iter()
+            .all(|item| item["id"] != last["items"][0]["id"])
+    );
+    assert!(
+        items
+            .iter()
+            .chain(last["items"].as_array().ok_or("missing last page")?)
+            .all(|item| item["device_uuid"] == first.value().to_string())
+    );
+    let (status, strangers) = f
+        .request("GET", &path, Some(&f.stranger), false, None)
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(strangers["total"], "1");
+    let (status, all) = f
+        .request(
+            "GET",
+            "/api/v1/activity?limit=1",
+            Some(&f.owner),
+            false,
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(all["total"], "103");
+    assert_eq!(
+        f.request(
+            "GET",
+            "/api/v1/activity?cursor=invalid",
+            Some(&f.owner),
+            false,
+            None
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        f.request(
+            "GET",
+            "/api/v1/activity?device_uuid=invalid",
+            None,
+            false,
+            None
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
     Ok(())
 }
 

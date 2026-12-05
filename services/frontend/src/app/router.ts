@@ -4,9 +4,9 @@ import { DevicesPage } from "@/pages/devices/index.ts";
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: "/", redirect: "/devices" },
     {
-      path: "/devices",
+      path: "/",
+      alias: "/devices",
       name: "devices",
       component: DevicesPage,
       props: (route) => ({
@@ -14,6 +14,6 @@ export const router = createRouter({
         pairing: route.query.pairing,
       }),
     },
-    { path: "/:pathMatch(.*)*", redirect: "/devices" },
+    { path: "/:pathMatch(.*)*", redirect: "/" },
   ],
 });

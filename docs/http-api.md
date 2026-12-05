@@ -6,7 +6,7 @@ The Rust server owns versioned OpenAPI 3.1 exported from registered HTTP handler
 
 `GET /auth/login` and `GET /auth/callback` are browser navigation endpoints.
 Successful callback issues only the opaque secure session cookie and redirects
-with 303 to `/devices` (or `/devices?pairing=<UUID>` when the validated
+with 303 to `/` (or `/devices?pairing=<UUID>` when the validated
 pairing locator was captured in the one-use login state); failure clears the
 temporary login cookie and redirects
 with 303 to `/devices?auth_error=` followed by one fixed category: `failed`,
@@ -56,8 +56,7 @@ do not authorize global device lifecycle mutations.
 
 ## Account activity
 
-`GET /api/v1/activity` requires a verified browser session and returns at
-most 100 newest events for the exact issuer/subject of that session.
+`GET /api/v1/activity` requires a verified browser session. It returns newest-first pages for the exact issuer/subject, with optional `device_uuid` filter, `limit` 1..100 (default 100), and opaque `cursor`. The response contains `items`, `total` (decimal string), and nullable `next_cursor`. Counts and filters are actor-scoped, including historical records of unlinked devices. Cursor ordering uses recorded time and record ID; totals can change with new records and retention.
 Lifecycle events reuse the existing audit facts attributed to that actor.
 Completed MCP responses record a fixed operation name, result classification,
 elapsed server-side milliseconds, time and optional caller-supplied device UUID.
@@ -109,7 +108,7 @@ These inventory routes are implemented; the generated OpenAPI artifact owns exac
 
 | Operation | Request | Response/authorization |
 | --- | --- | --- |
-| `listDevices` | `GET /api/v1/devices`; `limit` 1..100, default 50; optional opaque `cursor` | `{items: DeviceSummary[], next_cursor: string|null}`; list only authorized devices, including offline ones |
+| `listDevices` | `GET /api/v1/devices`; `limit` 1..100, default 50; optional opaque `cursor` | `{items: DeviceSummary[], total: string, next_cursor: string|null}`; list only authorized devices, including offline ones |
 | `getDevice` | `GET /api/v1/devices/{device_uuid}` | `DeviceSummary`; absent/inaccessible device both use masked 404 |
 | `listTerminals` | `GET /api/v1/devices/{device_uuid}/terminals` | Read-only terminal session inventory with explicit UUIDs, lossless decimal PID/output offsets and nullable exit code; requires authorized, online terminal-capable device |
 

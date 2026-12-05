@@ -8,12 +8,52 @@
     "/api/v1/activity": {
       "get": {
         "operationId": "recentActivity",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device_uuid",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ActivityPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -615,7 +655,9 @@
       "ActivityPage": {
         "type": "object",
         "required": [
-          "items"
+          "items",
+          "total",
+          "next_cursor"
         ],
         "properties": {
           "items": {
@@ -623,6 +665,15 @@
             "items": {
               "$ref": "#/components/schemas/ActivityEntry"
             }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "string"
           }
         }
       },
@@ -661,6 +712,7 @@
         "type": "object",
         "description": "Bounded authorized inventory page.",
         "required": [
+          "total",
           "items",
           "next_cursor"
         ],
@@ -678,6 +730,10 @@
               "null"
             ],
             "description": "Opaque continuation, always present."
+          },
+          "total": {
+            "type": "string",
+            "description": "Total current account-visible devices, independent of page size."
           }
         }
       },

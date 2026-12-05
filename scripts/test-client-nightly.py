@@ -190,7 +190,7 @@ printf '%s\n' "$(dirname "$0")" "$*" >> "$RDC_FIXTURE_LOG"
 
     def launch(self, arch="x86_64"):
         return subprocess.run(
-            ["sh", str(ROOT / "services/frontend/public/connect.sh")],
+            ["sh", str(ROOT / "services/frontend/public/scripts/connect.sh")],
             cwd=self.work, env=dict(self.environment, RDC_FIXTURE_ARCH=arch),
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
 

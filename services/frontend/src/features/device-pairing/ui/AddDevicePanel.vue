@@ -4,7 +4,7 @@ import { Button } from "@/shared/ui/button/index.ts";
 
 const origin = globalThis.location.origin;
 const hostedOrigin = "https://remote-device-commander.koba.nexus";
-const launcher = `curl -fsSL "${origin}/connect.sh" | sh`;
+const launcher = `curl -fsSL "${origin}/scripts/connect.sh" | sh`;
 const command = origin === hostedOrigin ? launcher : `${launcher} -s -- --server "${origin}"`;
 const copyState = ref("");
 async function copyCommand(): Promise<void> {

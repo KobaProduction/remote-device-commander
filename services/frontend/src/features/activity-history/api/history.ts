@@ -2,7 +2,12 @@ import { type components, createManagementClient } from "@/shared/api/index.ts";
 
 export type ActivityEntry = components["schemas"]["ActivityEntry"];
 export type ActivityResult =
-  | { kind: "ready"; items: ActivityEntry[] }
+  | {
+      kind: "ready";
+      items: ActivityEntry[];
+      total: string;
+      nextCursor: string | null;
+    }
   | { kind: "unauthorized" | "unavailable" };
 
 const kinds = new Set([
@@ -56,26 +61,41 @@ function validRecord(entry: ActivityEntry): boolean {
 
 export async function fetchActivity(
   signal: AbortSignal,
+  limit: number,
+  cursor: string | null,
+  deviceId: string | null,
 ): Promise<ActivityResult> {
   try {
     const client = createManagementClient(globalThis.location.origin);
     const result = await client.GET("/api/v1/activity", {
       cache: "no-store",
+      params: {
+        query: {
+          limit,
+          ...(cursor ? { cursor } : {}),
+          ...(deviceId ? { device_uuid: deviceId } : {}),
+        },
+      },
       signal,
     });
     if (result.response.status === 401) {
       return { kind: "unauthorized" };
     }
     const items = result.data?.items;
+    const total = result.data?.total;
+    const nextCursor = result.data?.next_cursor;
     if (
       !result.response.ok ||
       !Array.isArray(items) ||
-      items.length > 100 ||
+      items.length > limit ||
+      typeof total !== "string" ||
+      !decimal.test(total) ||
+      !(nextCursor === null || typeof nextCursor === "string") ||
       !items.every(validRecord)
     ) {
       return { kind: "unavailable" };
     }
-    return { kind: "ready", items };
+    return { kind: "ready", items, total, nextCursor };
   } catch {
     return { kind: "unavailable" };
   }

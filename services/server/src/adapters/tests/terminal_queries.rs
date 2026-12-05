@@ -42,6 +42,10 @@ mod tests {
         }
     }
     impl AccessGrantRepository for Store {
+        fn count_granted<'a>(&'a self, _: &'a PrincipalRef) -> PortFuture<'a, u64> {
+            Box::pin(async { Ok(u64::from(self.granted.load(Ordering::SeqCst))) })
+        }
+
         fn granted_after<'a>(
             &'a self,
             _caller: &'a PrincipalRef,

@@ -19,7 +19,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::StreamExt as _;
 use rdc_server_application::{
     DeviceView, Inventory, InventoryPage, OperatingSystem, UseCaseError,
-    activity::{ActivityRepository, HistoryEvent, HistoryItem},
+    activity::{ActivityRepository, HistoryCursor, HistoryEvent, HistoryItem, HistoryQuery},
     proxy::{GatewayRequestInput, ProxyControl, ProxyError},
     terminals::{TerminalError, TerminalQueries, TerminalSession, TerminalState},
 };
@@ -310,6 +310,8 @@ impl TryFrom<DeviceView> for DeviceSummary {
 /// Bounded authorized inventory page.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct DeviceList {
+    /// Total current account-visible devices, independent of page size.
+    pub total: String,
     /// Accessible records.
     pub items: Vec<DeviceSummary>,
     /// Opaque continuation, always present.
@@ -640,6 +642,7 @@ async fn list_devices(
     let page = InventoryPage::new(query.limit.unwrap_or(50), decode_cursor(query.cursor)?)?;
     let result = state.inventory.list(&principal, page).await?;
     Ok(Json(DeviceList {
+        total: state.inventory.count(&principal).await?.to_string(),
         items: result
             .items
             .into_iter()
@@ -695,24 +698,82 @@ impl TryFrom<HistoryItem> for ActivityEntry {
 #[derive(Serialize, ToSchema)]
 struct ActivityPage {
     items: Vec<ActivityEntry>,
+    total: String,
+    #[schema(required = true)]
+    next_cursor: Option<String>,
 }
 
-#[utoipa::path(get, path = "/api/v1/activity", operation_id = "recentActivity",
-    responses((status = 200, body = ActivityPage), (status = 401, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+struct ActivityQuery {
+    #[param(minimum = 1, maximum = 100, default = 100)]
+    limit: Option<u16>,
+    cursor: Option<String>,
+    device_uuid: Option<Uuid>,
+}
+
+fn history_cursor(raw: Option<String>) -> Result<Option<HistoryCursor>, ApiError> {
+    raw.map(|value| {
+        if value.len() > 64 {
+            return Err(ApiError::invalid());
+        }
+        let bytes = URL_SAFE_NO_PAD
+            .decode(value)
+            .map_err(|_| ApiError::invalid())?;
+        let bytes: [u8; 24] = bytes.try_into().map_err(|_| ApiError::invalid())?;
+        let (time, id) = bytes.split_at(8);
+        Ok(HistoryCursor {
+            recorded_unix_ms: u64::from_be_bytes(time.try_into().map_err(|_| ApiError::invalid())?),
+            id: Uuid::from_slice(id)
+                .ok()
+                .filter(|id| !id.is_nil())
+                .ok_or_else(ApiError::invalid)?
+                .to_string(),
+        })
+    })
+    .transpose()
+}
+
+fn encode_history_cursor(cursor: &HistoryCursor) -> Result<String, ApiError> {
+    let mut bytes = cursor.recorded_unix_ms.to_be_bytes().to_vec();
+    let id = Uuid::parse_str(&cursor.id).map_err(|_| ApiError::unavailable())?;
+    bytes.extend_from_slice(id.as_bytes());
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+#[utoipa::path(get, path = "/api/v1/activity", operation_id = "recentActivity", params(ActivityQuery),
+    responses((status = 200, body = ActivityPage), (status = 400, body = ErrorEnvelope), (status = 401, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
     security(("browserCookie" = [])))]
 async fn recent_activity(
     State(state): State<HttpState>,
     headers: HeaderMap,
+    query: Result<Query<ActivityQuery>, QueryRejection>,
 ) -> Result<Json<ActivityPage>, ApiError> {
     let actor = state.browser_principal(&headers, false)?;
+    let Query(query) = query.map_err(|_| ApiError::invalid())?;
+    let device = query
+        .device_uuid
+        .map(DeviceUuid::new)
+        .transpose()
+        .map_err(|_| ApiError::invalid())?;
+    let query = HistoryQuery::new(
+        query.limit.unwrap_or(100),
+        device,
+        history_cursor(query.cursor)?,
+    )?;
     let history = state.activity.as_ref().ok_or_else(ApiError::unavailable)?;
-    let items = history
-        .recent(&actor)
-        .await?
+    let page = history.page(&actor, query).await?;
+    let items = page
+        .items
         .into_iter()
         .map(ActivityEntry::try_from)
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Json(ActivityPage { items }))
+    Ok(Json(ActivityPage {
+        items,
+        total: page.total.to_string(),
+        next_cursor: page.next.as_ref().map(encode_history_cursor).transpose()?,
+    }))
 }
 
 #[utoipa::path(get, path = "/api/v1/devices/{device_uuid}", operation_id = "getDevice",

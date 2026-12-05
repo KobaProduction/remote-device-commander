@@ -1,5 +1,5 @@
 //! Account-owned, payload-free history of completed operations and lifecycle events.
-use crate::PortFuture;
+use crate::{PortFuture, UseCaseError};
 use rdc_server_domain::{DeviceUuid, PrincipalRef};
 
 /// Maximum number of entries returned by the account history view.
@@ -204,11 +204,77 @@ pub enum HistoryEvent {
     },
 }
 
+/// Stable newest-first continuation, independent of changing record counts.
+#[derive(Clone, Debug)]
+pub struct HistoryCursor {
+    /// UTC Unix milliseconds of the last entry.
+    pub recorded_unix_ms: u64,
+    /// Unique record identifier.
+    pub id: String,
+}
+
+/// Account-scoped history query; device selection never confers access.
+#[derive(Clone, Debug)]
+pub struct HistoryQuery {
+    /// Bounded page length.
+    pub limit: u16,
+    /// Optional device selector within the authenticated actor's own history.
+    pub device: Option<DeviceUuid>,
+    /// Exclusive newest-first continuation.
+    pub before: Option<HistoryCursor>,
+}
+impl HistoryQuery {
+    /// Validate the page limit and cursor before persistence.
+    ///
+    /// # Errors
+    /// Rejects invalid page size or a cursor outside the persisted time range.
+    pub fn new(
+        limit: u16,
+        device: Option<DeviceUuid>,
+        before: Option<HistoryCursor>,
+    ) -> Result<Self, UseCaseError> {
+        if limit == 0
+            || u64::from(limit) > HISTORY_LIMIT
+            || before
+                .as_ref()
+                .is_some_and(|c| c.id.len() != 36 || i64::try_from(c.recorded_unix_ms).is_err())
+        {
+            return Err(UseCaseError::InvalidInput);
+        }
+        Ok(Self {
+            limit,
+            device,
+            before,
+        })
+    }
+}
+
+/// One bounded history page and the current total of retained records.
+pub struct HistoryPage {
+    /// Page records, newest first.
+    pub items: Vec<HistoryItem>,
+    /// Total within the actor/device filter, before applying continuation.
+    pub total: u64,
+    /// Exclusive continuation if more records exist.
+    pub next: Option<HistoryCursor>,
+}
+
 /// Persistence port with authenticated actor scope fixed by the caller.
 pub trait ActivityRepository: Send + Sync {
     /// Append a completed tool summary; never changes device authority.
     fn append<'a>(&'a self, actor: &'a PrincipalRef, record: OperationRecord)
     -> PortFuture<'a, ()>;
+    /// Return one page of retained history for the exact issuer and subject.
+    fn page<'a>(
+        &'a self,
+        actor: &'a PrincipalRef,
+        query: HistoryQuery,
+    ) -> PortFuture<'a, HistoryPage>;
     /// Return the newest bounded activity for this exact issuer and subject.
-    fn recent<'a>(&'a self, actor: &'a PrincipalRef) -> PortFuture<'a, Vec<HistoryItem>>;
+    fn recent<'a>(&'a self, actor: &'a PrincipalRef) -> PortFuture<'a, Vec<HistoryItem>> {
+        Box::pin(async move {
+            let query = HistoryQuery::new(100, None, None)?;
+            Ok(self.page(actor, query).await?.items)
+        })
+    }
 }

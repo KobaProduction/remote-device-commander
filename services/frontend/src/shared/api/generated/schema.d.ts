@@ -115,6 +115,8 @@ export interface components {
     };
     ActivityPage: {
       items: components["schemas"]["ActivityEntry"][];
+      next_cursor: string | null;
+      total: string;
     };
     /** @description Effective negotiated capabilities; offline devices have all false. */
     CapabilitiesDto: {
@@ -136,6 +138,8 @@ export interface components {
       items: components["schemas"]["DeviceSummary"][];
       /** @description Opaque continuation, always present. */
       next_cursor: string | null;
+      /** @description Total current account-visible devices, independent of page size. */
+      total: string;
     };
     /** @description Credential-free inventory transport representation. */
     DeviceSummary: {
@@ -284,7 +288,11 @@ export type $defs = Record<string, never>;
 export interface operations {
   recentActivity: {
     parameters: {
-      query?: never;
+      query?: {
+        limit?: number;
+        cursor?: string;
+        device_uuid?: string;
+      };
       header?: never;
       path?: never;
       cookie?: never;
@@ -297,6 +305,14 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["ActivityPage"];
+        };
+      };
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
         };
       };
       401: {

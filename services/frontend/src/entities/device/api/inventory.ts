@@ -3,7 +3,7 @@ import type { Device } from "../model/device.ts";
 import { mapDevice } from "./mapper.ts";
 
 export type InventoryResult =
-  | { kind: "ready"; items: Device[]; nextCursor: string | null }
+  | { kind: "ready"; items: Device[]; nextCursor: string | null; total: string }
   | {
       kind: "unauthorized" | "unavailable" | "error";
       message: string;
@@ -18,6 +18,7 @@ function requestId(value: unknown): string | null {
     ? value.request_id
     : null;
 }
+const totalPattern = /^\d{1,20}$/u;
 type InventoryFailure = Exclude<InventoryResult, { kind: "ready" }>;
 
 function failure(status: number, error: unknown): InventoryFailure {
@@ -44,6 +45,9 @@ function parsePage(value: unknown): InventoryResult {
       !Array.isArray(value.items) ||
       !("next_cursor" in value) ||
       !(value.next_cursor === null || typeof value.next_cursor === "string") ||
+      !("total" in value) ||
+      typeof value.total !== "string" ||
+      !totalPattern.test(value.total) ||
       value.items.length > 100
     ) {
       throw new Error("Invalid inventory response");
@@ -52,6 +56,7 @@ function parsePage(value: unknown): InventoryResult {
       kind: "ready",
       items: value.items.map(mapDevice),
       nextCursor: value.next_cursor,
+      total: value.total,
     };
   } catch {
     return {
@@ -64,11 +69,12 @@ function parsePage(value: unknown): InventoryResult {
 export async function fetchInventory(
   cursor: string | null = null,
   signal?: AbortSignal,
+  limit = 20,
 ): Promise<InventoryResult> {
   try {
     const client = createManagementClient(globalThis.location.origin);
     const result = await client.GET("/api/v1/devices", {
-      params: { query: { limit: 50, ...(cursor === null ? {} : { cursor }) } },
+      params: { query: { limit, ...(cursor === null ? {} : { cursor }) } },
       ...(signal ? { signal } : {}),
     });
     if (!result.response.ok) {

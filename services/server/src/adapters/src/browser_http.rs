@@ -276,10 +276,9 @@ async fn callback(
             return navigation_failure("session_creation", LoginFailure::from_session(error));
         }
     };
-    let destination = identity.pairing_uuid.map_or_else(
-        || "/devices".to_owned(),
-        |id| format!("/devices?pairing={id}"),
-    );
+    let destination = identity
+        .pairing_uuid
+        .map_or_else(|| "/".to_owned(), |id| format!("/devices?pairing={id}"));
     let mut response = Redirect::to(&destination).into_response();
     set_cookie(
         &mut response,

@@ -15,6 +15,10 @@ export const useDeviceInventory = defineStore("rdc.device-inventory", () => {
   const message = ref("");
   const requestId = ref<string | null>(null);
   const nextCursor = ref<string | null>(null);
+  const total = ref("0");
+  const pageSize = ref(20);
+  const pageCursors = ref<(string | null)[]>([null]);
+  const page = ref(1);
   let requestVersion = 0;
   let activeRequest: AbortController | null = null;
   async function load(cursor: string | null = null): Promise<void> {
@@ -22,24 +26,23 @@ export const useDeviceInventory = defineStore("rdc.device-inventory", () => {
     activeRequest?.abort();
     const controller = new AbortController();
     activeRequest = controller;
-    if (cursor === null) {
-      devices.value = [];
-      nextCursor.value = null;
-    }
+    devices.value = [];
+    nextCursor.value = null;
     status.value = "loading";
     message.value = "";
     requestId.value = null;
-    const result = await fetchInventory(cursor, controller.signal);
+    const result = await fetchInventory(
+      cursor,
+      controller.signal,
+      pageSize.value,
+    );
     if (version !== requestVersion) {
       return;
     }
     activeRequest = null;
     if (result.kind === "ready") {
-      const combined =
-        cursor === null ? result.items : [...devices.value, ...result.items];
-      devices.value = [
-        ...new Map(combined.map((device) => [device.id, device])).values(),
-      ];
+      devices.value = result.items;
+      total.value = result.total;
       nextCursor.value = result.nextCursor;
       status.value = "ready";
       return;
@@ -49,6 +52,31 @@ export const useDeviceInventory = defineStore("rdc.device-inventory", () => {
     status.value = result.kind;
     message.value = result.message;
     requestId.value = result.requestId;
+  }
+  async function first(): Promise<void> {
+    pageCursors.value = [null];
+    page.value = 1;
+    await load();
+  }
+  async function next(): Promise<void> {
+    if (!nextCursor.value || status.value !== "ready") {
+      return;
+    }
+    const cursor = nextCursor.value;
+    pageCursors.value = [...pageCursors.value.slice(0, page.value), cursor];
+    page.value += 1;
+    await load(cursor);
+  }
+  async function previous(): Promise<void> {
+    if (page.value <= 1 || status.value === "loading") {
+      return;
+    }
+    page.value -= 1;
+    await load(pageCursors.value[page.value - 1] ?? null);
+  }
+  async function resize(size: number): Promise<void> {
+    pageSize.value = size;
+    await first();
   }
   function applyPairingResult(id: string, result: DeviceResult): boolean {
     if (result.kind === "unauthorized") {
@@ -97,7 +125,7 @@ export const useDeviceInventory = defineStore("rdc.device-inventory", () => {
   }
 
   async function followPairing(id: string): Promise<void> {
-    const initial = load();
+    const initial = first();
     const version = requestVersion;
     await initial;
     if (version !== requestVersion || status.value !== "ready") {
@@ -126,6 +154,9 @@ export const useDeviceInventory = defineStore("rdc.device-inventory", () => {
     nextCursor.value = null;
     requestId.value = null;
     message.value = "";
+    total.value = "0";
+    page.value = 1;
+    pageCursors.value = [null];
     status.value = "idle";
   }
   return {
@@ -134,6 +165,13 @@ export const useDeviceInventory = defineStore("rdc.device-inventory", () => {
     message,
     requestId,
     nextCursor,
+    total,
+    page,
+    pageSize,
+    first,
+    next,
+    previous,
+    resize,
     load,
     followPairing,
     clear,

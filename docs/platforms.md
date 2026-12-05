@@ -293,12 +293,14 @@ not an independently accepted stable release. Stable publication is an
 explicit separate operation; no automatic stable promotion is configured.
 
 The hosted `/downloads` route points to the rolling prerelease. The
-`/connect.sh` launcher uses HTTPS, selects Linux x86-64/AArch64/ARMv7 hard-float,
+`/scripts/connect.sh` launcher uses HTTPS, selects Linux x86-64/AArch64/ARMv7 hard-float,
 checks the selected immutable version-qualified asset against SHA256SUMS,
-runs native self-check, then atomically places the binary in a private
-`rdc-portable/` directory in the launch cwd. It preserves the adjacent
-`rdc-data` profile, inherits caller privileges and never installs a service or
-enables proxying. Explicit `--server HTTPS_ORIGIN` before other launcher
+runs native self-check, then starts the verified binary in a fresh private
+`rdc-portable.*` directory under the system temp directory. The one-session
+profile is retired on disconnect and the launcher-owned files are removed on
+normal exit or handled signals. It inherits caller privileges and never installs
+a service or enables proxying by default. The former `/connect.sh` URL redirects
+to the new path. Explicit `--server HTTPS_ORIGIN` before other launcher
 arguments selects a self-hosted server. The hosted default is a property of
 the launcher, not the generic Rust binary. The manifest is HTTPS-distributed;
 SHA-256 integrity is not an independent publisher signature.

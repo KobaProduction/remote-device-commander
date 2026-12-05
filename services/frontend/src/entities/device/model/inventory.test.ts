@@ -32,7 +32,7 @@ describe("real inventory actions and generated HTTP client", () => {
       vi.fn((request: Request) => {
         requests.push(request);
         return Promise.resolve(
-          response({ items: [DEVICE], next_cursor: "opaque" }),
+          response({ items: [DEVICE], total: "1", next_cursor: "opaque" }),
         );
       }),
     );
@@ -44,7 +44,7 @@ describe("real inventory actions and generated HTTP client", () => {
     expect(store.devices[0]?.generation).toBe("18446744073709551615");
     expect(
       new URL(requests[0]?.url ?? "http://invalid").searchParams.get("limit"),
-    ).toBe("50");
+    ).toBe("20");
     expect(requests[0]?.credentials).toBe("same-origin");
   });
   it("clears cached authorization state on401 and exposes request correlation", async () => {
@@ -53,7 +53,7 @@ describe("real inventory actions and generated HTTP client", () => {
       vi
         .fn()
         .mockResolvedValueOnce(
-          response({ items: [DEVICE], next_cursor: "cursor" }),
+          response({ items: [DEVICE], total: "1", next_cursor: "cursor" }),
         )
         .mockResolvedValueOnce(
           response(
@@ -87,7 +87,7 @@ describe("real inventory actions and generated HTTP client", () => {
       expect(finish).toBeTypeOf("function");
     });
     store.clear();
-    finish?.(response({ items: [DEVICE], next_cursor: null }));
+    finish?.(response({ items: [DEVICE], total: "1", next_cursor: null }));
     await pending;
     expect(store.status).toBe("idle");
     expect(store.devices).toEqual([]);
@@ -105,7 +105,11 @@ describe("real inventory actions and generated HTTP client", () => {
     const requests = vi
       .fn()
       .mockResolvedValueOnce(
-        response({ items: [offline, second], next_cursor: "cursor" }),
+        response({
+          items: [offline, second],
+          total: "2",
+          next_cursor: "cursor",
+        }),
       )
       .mockResolvedValueOnce(response(offline))
       .mockResolvedValueOnce(response(DEVICE));
@@ -130,7 +134,9 @@ describe("real inventory actions and generated HTTP client", () => {
       "fetch",
       vi
         .fn()
-        .mockResolvedValueOnce(response({ items: [], next_cursor: null }))
+        .mockResolvedValueOnce(
+          response({ items: [], total: "0", next_cursor: null }),
+        )
         .mockImplementationOnce(
           () =>
             new Promise<Response>((resolve) => {
@@ -155,6 +161,7 @@ describe("real inventory actions and generated HTTP client", () => {
         .mockRejectedValueOnce(new Error("offline"))
         .mockResolvedValueOnce(
           response({
+            total: "1",
             items: [{ ...DEVICE, connection_generation: 123 }],
             next_cursor: null,
           }),

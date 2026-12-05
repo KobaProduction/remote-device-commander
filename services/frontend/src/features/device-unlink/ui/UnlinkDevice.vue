@@ -26,7 +26,7 @@ async function remove(): Promise<void> {
 }
 </script>
 <template>
-  <div class="mt-4 border-t border-border pt-3">
+  <div class="min-w-0">
     <Button v-if="!confirming" type="button" size="sm" variant="outline" @click="confirming = true">Remove device</Button>
     <div v-else class="space-y-2">
       <p class="text-sm">Remove {{ props.label }} from your account? Your access will be revoked. Local files and other accounts will not be deleted.</p>

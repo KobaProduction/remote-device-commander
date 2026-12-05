@@ -158,7 +158,7 @@ Running the binaries requires explicit configuration and valid device authorizat
 For the hosted development instance, connect from Linux with one command:
 
 ```sh
-curl -fsSL https://remote-device-commander.koba.nexus/connect.sh | sh
+curl -fsSL https://remote-device-commander.koba.nexus/scripts/connect.sh | sh
 ```
 
 The launcher selects x86-64, ARM64 or ARMv7 hard-float, downloads the current

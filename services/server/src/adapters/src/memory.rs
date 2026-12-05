@@ -53,6 +53,20 @@ impl DeviceRegistry for MemoryStore {
     }
 }
 impl AccessGrantRepository for MemoryStore {
+    fn count_granted<'a>(&'a self, principal: &'a PrincipalRef) -> PortFuture<'a, u64> {
+        Box::pin(async move {
+            let records = self.records.read().map_err(|_| UseCaseError::Unavailable)?;
+            let grants = self.grants.read().map_err(|_| UseCaseError::Unavailable)?;
+            u64::try_from(
+                records
+                    .keys()
+                    .filter(|d| grants.iter().any(|g| g.permits(principal, **d)))
+                    .count(),
+            )
+            .map_err(|_| UseCaseError::Unavailable)
+        })
+    }
+
     fn granted_after<'a>(
         &'a self,
         principal: &'a PrincipalRef,

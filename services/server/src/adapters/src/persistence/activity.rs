@@ -7,14 +7,14 @@ use super::{
 use rdc_server_application::{
     PortFuture, UseCaseError,
     activity::{
-        ACCOUNT_LIMIT, ActivityRepository, GLOBAL_LIMIT, HISTORY_LIMIT, HistoryEvent, HistoryItem,
-        LifecycleKind, OperationKind, OperationOutcome, OperationRecord,
+        ACCOUNT_LIMIT, ActivityRepository, GLOBAL_LIMIT, HistoryCursor, HistoryEvent, HistoryItem,
+        HistoryPage, HistoryQuery, LifecycleKind, OperationKind, OperationOutcome, OperationRecord,
     },
 };
 use rdc_server_domain::PrincipalRef;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder,
-    QuerySelect, Select, Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, PaginatorTrait,
+    QueryFilter, QueryOrder, QuerySelect, Select, Set, TransactionTrait,
     sea_query::{Order, Query},
 };
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -89,6 +89,49 @@ fn audit_item(row: audit::Model) -> Result<HistoryItem, UseCaseError> {
     })
 }
 
+fn actor_audits(actor: &PrincipalRef) -> Select<audit::Entity> {
+    audit::Entity::find()
+        .filter(audit::Column::Issuer.eq(actor.issuer()))
+        .filter(audit::Column::Subject.eq(actor.subject()))
+}
+
+fn before_cursor<C: ColumnTrait>(
+    time: C,
+    id: C,
+    cursor: &HistoryCursor,
+) -> Result<Condition, UseCaseError> {
+    let ms = i64::try_from(cursor.recorded_unix_ms).map_err(unavailable)?;
+    Ok(Condition::any().add(time.lt(ms)).add(
+        Condition::all()
+            .add(time.eq(ms))
+            .add(id.lt(cursor.id.clone())),
+    ))
+}
+
+fn page_items(
+    mut items: Vec<HistoryItem>,
+    limit: usize,
+    total: u64,
+) -> Result<HistoryPage, UseCaseError> {
+    items.sort_unstable_by(|a, b| {
+        b.recorded_unix_ms
+            .cmp(&a.recorded_unix_ms)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    let more = items.len() > limit;
+    items.truncate(limit);
+    let next = if more {
+        let last = items.last().ok_or(UseCaseError::Unavailable)?;
+        Some(HistoryCursor {
+            recorded_unix_ms: last.recorded_unix_ms,
+            id: last.id.clone(),
+        })
+    } else {
+        None
+    };
+    Ok(HistoryPage { items, total, next })
+}
+
 impl ActivityRepository for SeaRegistry {
     fn append<'a>(
         &'a self,
@@ -117,37 +160,63 @@ impl ActivityRepository for SeaRegistry {
         })
     }
 
-    fn recent<'a>(&'a self, actor: &'a PrincipalRef) -> PortFuture<'a, Vec<HistoryItem>> {
+    fn page<'a>(
+        &'a self,
+        actor: &'a PrincipalRef,
+        query: HistoryQuery,
+    ) -> PortFuture<'a, HistoryPage> {
         Box::pin(async move {
-            let mut items = actor_operations(actor)
+            let query = HistoryQuery::new(query.limit, query.device, query.before)?;
+            let tx = self.db.begin().await.map_err(unavailable)?;
+            let mut operations = actor_operations(actor);
+            let mut audits = actor_audits(actor);
+            if let Some(device) = query.device {
+                let id = device.value().to_string();
+                operations = operations.filter(activity::Column::DeviceUuid.eq(id.clone()));
+                audits = audits.filter(audit::Column::DeviceUuid.eq(id));
+            }
+            let total = operations
+                .clone()
+                .count(&tx)
+                .await
+                .map_err(unavailable)?
+                .checked_add(audits.clone().count(&tx).await.map_err(unavailable)?)
+                .ok_or(UseCaseError::Unavailable)?;
+            if let Some(cursor) = &query.before {
+                operations = operations.filter(before_cursor(
+                    activity::Column::RecordedUnixMs,
+                    activity::Column::ActivityUuid,
+                    cursor,
+                )?);
+                audits = audits.filter(before_cursor(
+                    audit::Column::RecordedUnixMs,
+                    audit::Column::AuditUuid,
+                    cursor,
+                )?);
+            }
+            let limit = u64::from(query.limit) + 1;
+            let mut items = operations
                 .order_by_desc(activity::Column::RecordedUnixMs)
                 .order_by_desc(activity::Column::ActivityUuid)
-                .limit(HISTORY_LIMIT)
-                .all(&self.db)
+                .limit(limit)
+                .all(&tx)
                 .await
                 .map_err(unavailable)?
                 .into_iter()
                 .map(operation_item)
                 .collect::<Result<Vec<_>, _>>()?;
-            let audits = audit::Entity::find()
-                .filter(audit::Column::Issuer.eq(actor.issuer()))
-                .filter(audit::Column::Subject.eq(actor.subject()))
+            for row in audits
                 .order_by_desc(audit::Column::RecordedUnixMs)
                 .order_by_desc(audit::Column::AuditUuid)
-                .limit(HISTORY_LIMIT)
-                .all(&self.db)
+                .limit(limit)
+                .all(&tx)
                 .await
-                .map_err(unavailable)?;
-            for row in audits {
+                .map_err(unavailable)?
+            {
                 items.push(audit_item(row)?);
             }
-            items.sort_unstable_by(|a, b| {
-                b.recorded_unix_ms
-                    .cmp(&a.recorded_unix_ms)
-                    .then_with(|| b.id.cmp(&a.id))
-            });
-            items.truncate(usize::try_from(HISTORY_LIMIT).map_err(unavailable)?);
-            Ok(items)
+            tx.commit().await.map_err(unavailable)?;
+            page_items(items, usize::from(query.limit), total)
         })
     }
 }

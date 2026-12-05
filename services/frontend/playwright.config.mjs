@@ -5,7 +5,7 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   reporter: "list",
-  use: { channel: "chrome", baseURL: "http://127.0.0.1:5173", headless: true },
+  use: { baseURL: "http://127.0.0.1:5173", headless: true },
   webServer: {
     command: "bun run dev --port 5173 --strictPort",
     url: "http://127.0.0.1:5173",

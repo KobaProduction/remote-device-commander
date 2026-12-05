@@ -1,7 +1,7 @@
 import { expect, test as it } from "@playwright/test";
 
-const DEVICES_ROUTE = /[/]devices$/u;
-const THEME_LABEL = /theme/u;
+const HOME_ROUTE = /[/]$/u;
+const THEME_LABEL = /^Theme:/u;
 
 it("starts, routes, focuses the official Button and reloads safe theme preferences", async ({
   page,
@@ -15,7 +15,7 @@ it("starts, routes, focuses the official Button and reloads safe theme preferenc
   );
   await page.goto("/");
   expect((await inventoryResponse).status()).toBe(401);
-  await expect(page).toHaveURL(DEVICES_ROUTE);
+  await expect(page).toHaveURL(HOME_ROUTE);
   await expect(
     page.getByRole("heading", { name: "Devices", exact: true }),
   ).toBeVisible();
@@ -41,13 +41,16 @@ it("starts, routes, focuses the official Button and reloads safe theme preferenc
     page.getByRole("link", { name: "Skip to content" }),
   ).toBeFocused();
   const theme = page.getByRole("button", { name: THEME_LABEL });
-  const before = await theme.textContent();
+  const before = await theme.getAttribute("aria-label");
+  await expect(theme.locator("svg")).toHaveCount(1);
+  await expect(theme).toHaveText("");
   await theme.focus();
   await page.keyboard.press("Enter");
-  await expect(theme).not.toHaveText(before ?? "");
-  const selected = await theme.textContent();
+  await expect(theme).not.toHaveAttribute("aria-label", before ?? "");
+  const selected = await theme.getAttribute("aria-label");
   await page.reload();
-  await expect(page.getByRole("button", { name: THEME_LABEL })).toHaveText(
+  await expect(page.getByRole("button", { name: THEME_LABEL })).toHaveAttribute(
+    "aria-label",
     selected ?? "",
   );
   const stored = await page.evaluate(

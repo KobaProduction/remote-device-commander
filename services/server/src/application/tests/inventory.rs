@@ -21,6 +21,12 @@ impl DeviceRegistry for Fake {
     }
 }
 impl AccessGrantRepository for Fake {
+    fn count_granted<'a>(&'a self, _: &'a PrincipalRef) -> PortFuture<'a, u64> {
+        Box::pin(
+            async move { u64::try_from(self.grants.len()).map_err(|_| UseCaseError::Unavailable) },
+        )
+    }
+
     fn granted_after<'a>(
         &'a self,
         _principal: &'a PrincipalRef,

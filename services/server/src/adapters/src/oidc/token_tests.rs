@@ -478,7 +478,7 @@ async fn signed_multi_audience_code_exchange_creates_real_bff_session_and_reject
         .await?
         .map_err(|e| format!("fixture provider: {e}"))?;
     assert_eq!(callback.status(), StatusCode::SEE_OTHER);
-    assert_eq!(location(&callback)?, "/devices");
+    assert_eq!(location(&callback)?, "/");
     let session = cookie_pair(callback.headers(), "__Host-rdc_session")?;
     assert!(cookie_pair(callback.headers(), "__Host-rdc_login")?.ends_with('='));
     assert!(

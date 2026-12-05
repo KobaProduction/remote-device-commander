@@ -81,6 +81,7 @@ async fn inventory_is_filtered_lossless_and_present_nullable()
     let (status, body) = request("/api/v1/devices", true).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(body["total"], "1");
     assert_eq!(
         body["items"][0]["connection_generation"],
         u64::MAX.to_string()

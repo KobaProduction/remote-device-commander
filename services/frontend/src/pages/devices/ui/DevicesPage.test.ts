@@ -76,7 +76,9 @@ describe("inventory route states through real store and transport", () => {
       vi
         .fn()
         .mockRejectedValueOnce(new Error("offline"))
-        .mockResolvedValueOnce(reply({ items: [], next_cursor: null })),
+        .mockResolvedValueOnce(
+          reply({ items: [], total: "0", next_cursor: null }),
+        ),
     );
     const page = mount(DevicesPage, { global: { plugins: [createPinia()] } });
     await flushPromises();

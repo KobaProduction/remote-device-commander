@@ -737,6 +737,17 @@ mod tests {
     }
 
     impl AccessGrantRepository for SwitchableAccess {
+        fn count_granted<'a>(
+            &'a self,
+            _: &'a PrincipalRef,
+        ) -> rdc_server_application::PortFuture<'a, u64> {
+            Box::pin(async {
+                Ok(u64::from(
+                    self.allowed.load(std::sync::atomic::Ordering::SeqCst),
+                ))
+            })
+        }
+
         fn granted_after<'a>(
             &'a self,
             _: &'a PrincipalRef,
