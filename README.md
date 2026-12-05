@@ -155,6 +155,29 @@ Running the binaries requires explicit configuration and valid device authorizat
 
 ## Run or package the native client
 
+For the hosted development instance, connect from Linux with one command:
+
+```sh
+curl -fsSL https://remote-device-commander.koba.nexus/connect.sh | sh
+```
+
+The launcher selects x86-64, ARM64 or ARMv7 hard-float, downloads the current
+Nightly executable over HTTPS, verifies SHA-256 and runs its native self-check
+before starting it in portable mode. Run from a directory you control:
+`rdc-portable/rdc-client` and its private `rdc-data/device.json` remain there.
+Repeat the same command from that directory to update the binary and reuse the
+identity. No package install, sudo, service registration or automatic device
+approval occurs. Open the link printed by the client and confirm the code in
+your signed-in browser. To re-pair, append `-s -- --pair` to the final `sh`.
+Use `sh -s -- --server https://your-rdc-server` for an explicitly selected
+self-hosted instance; the generic binary has no baked-in server origin.
+
+[Download Nightly portable executables and native packages](https://remote-device-commander.koba.nexus/downloads)
+for Linux and Windows, or browse the [rolling GitHub prerelease](https://github.com/KobaProduction/remote-device-commander/releases/tag/nightly).
+Windows users select the matching x64/ARM64 EXE or MSI and run the portable
+EXE with `--portable --server https://remote-device-commander.koba.nexus`.
+Nightly is for development/testing, not a stable-release support claim.
+
 Run the client from PATH, or run the downloaded executable directly:
 
 ```sh
@@ -219,11 +242,15 @@ memory and executable build information as JSON without creating a profile
 or connecting to a server. Installation and OS service registration remain
 the responsibility of external packages. See the [startup and external packaging contract](docs/platforms.md#native-client-startup-and-packaging).
 
-The manually dispatched **Client release candidates** workflow builds the
-target matrix and checks the package payloads and native installer paths.
-Candidate workflow artifacts are not public releases or a guarantee of
-support on an untested device. See the platform contract for the currently
-verified scope and remaining release gates.
+Each push to main starts the client candidate matrix. Only after all five
+targets, bundle verification and protected Alpine signing succeed does CI
+update the single `nightly` prerelease. Its numeric package version is derived
+from the Cargo version and increasing workflow build number, with the exact
+commit in build metadata. Failed or older builds cannot replace a newer
+successful Nightly. Manual candidate/signing runs do not publish releases.
+Stable releases require separate explicit publication and independent
+acceptance; the Nightly job never marks them or itself as GitHub Latest.
+See the platform contract for supported targets and release boundaries.
 
 ## License
 

@@ -196,8 +196,8 @@ The caller supplies the signing key and only its public key accompanies
 the package. CI uses an ephemeral candidate key, not a public release
 trust root.
 
-The manually dispatched `.github/workflows/client-artifacts.yml` defines
-the following candidate matrix. Each target is compiled once with WSS
+The push-triggered and manually dispatchable `.github/workflows/client-artifacts.yml`
+defines the following candidate matrix. Each target is compiled once with WSS
 and optional-at-runtime HTTP proxy support:
 
 | Target | Portable | External packages | Execution check |
@@ -233,8 +233,9 @@ file or failed gate prevents bundling.
 
 ### Protected Alpine package signing
 
-The separate manually dispatched `client-alpine-signing.yml` workflow
-promotes an exact successful `client-artifacts.yml` run from `main`.
+The protected `client-alpine-signing.yml` workflow is called after the
+successful Nightly bundle, or manually for an exact successful candidate run
+from `main`.
 It downloads the five per-target candidates, repeats the staging and
 checksum gates in the `release` GitHub Environment, and prepares isolated
 Alpine builders before using the private key. Only the signing step receives the owner-
@@ -248,9 +249,12 @@ The protected step validates RSA-4096, derives the common public key
 `rdc-alpine-apk-release.rsa.pub`, and signs APKs around the already
 accepted portable executable bytes. Supply `expected_public_key_sha256`
 (the SHA-256 of DER SubjectPublicKeyInfo) to reject a different key.
-An empty fingerprint is allowed only as a bootstrap candidate; its
-metadata explicitly records that independent owner matching is not yet
-confirmed. Before public distribution, confirm and pin that trust root.
+An empty fingerprint is allowed only for a manual bootstrap candidate; its
+metadata records that matching is not confirmed. Development Nightly pins the
+previously verified public-key fingerprint for continuity with the existing
+owner-provisioned key. Independent comparison to the owner's archived public
+key remains a separate stable-release trust decision; continuity alone is
+not that independent proof.
 A clean Alpine rootfs rejects the package without the public key, then
 verifies its signature, installation, payload identity, self-check and
 state-preserving removal with the public key only. ARM64 and ARMv7
@@ -258,10 +262,41 @@ signing/installation checks in this job are emulated. The resulting
 signed Alpine candidate archive includes only three APKs, the public
 key, checksums and signing/verification evidence. This does not sign
 Android APKs, Windows binaries/MSIs, RPM/DEB files or the global
-release manifest, and does not publish to the production site.
+release manifest. The push-triggered Nightly publication job combines these
+verified signed APKs with the other candidate payloads; the manual signing
+workflow alone does not publish.
 
 Physical WSS, Windows profile ACLs, optional Windows service integration, booted Linux services, embedded runtime, release trust and the public download catalog require separate evidence. Remaining target and release gaps are tracked in Issues #5, #7 and #10. Candidate artifact upload is
 not public release publication or production server deployment.
+
+## Release channels and portable launcher
+
+Every push to main starts the complete candidate matrix. A successful bundle
+and protected Alpine signing are prerequisites to updating the one rolling
+`nightly` GitHub prerelease; manual candidate runs remain unpublished.
+The native numeric package version adds the workflow run number to the base
+Cargo patch version and appends the short commit as build metadata. MSI/APK
+receive the numeric version; binary version and machine information report the
+same build identity. The version generator fails closed on MSI field overflow.
+
+Publication uploads and checks all version-qualified assets before updating
+`latest.txt` (asset prefix and run number). Older completed builds cannot
+move the pointer backwards. Retain the current and previous prefix for
+in-flight downloads. A failed build never replaces the successful pointer.
+Nightly is never marked GitHub Latest, never updates a stable tag, and is
+not an independently accepted stable release. Stable publication is an
+explicit separate operation; no automatic stable promotion is configured.
+
+The hosted `/downloads` route points to the rolling prerelease. The
+`/connect.sh` launcher uses HTTPS, selects Linux x86-64/AArch64/ARMv7 hard-float,
+checks the selected immutable version-qualified asset against SHA256SUMS,
+runs native self-check, then atomically places the binary in a private
+`rdc-portable/` directory in the launch cwd. It preserves the adjacent
+`rdc-data` profile, inherits caller privileges and never installs a service or
+enables proxying. Explicit `--server HTTPS_ORIGIN` before other launcher
+arguments selects a self-hosted server. The hosted default is a property of
+the launcher, not the generic Rust binary. The manifest is HTTPS-distributed;
+SHA-256 integrity is not an independent publisher signature.
 
 ## System curl
 

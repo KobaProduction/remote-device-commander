@@ -70,7 +70,7 @@ pub fn collect() -> SystemInfo {
             .filter(|bytes| *bytes > 0),
         binary_architecture: std::env::consts::ARCH,
         binary_abi: abi(),
-        client_version: env!("CARGO_PKG_VERSION"),
+        client_version: option_env!("RDC_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
     }
 }
 

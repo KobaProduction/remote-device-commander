@@ -387,7 +387,9 @@ fn hello(
                 boot_uuid: Some(wire::Uuid {
                     value: boot.bytes().to_vec(),
                 }),
-                client_version: env!("CARGO_PKG_VERSION").into(),
+                client_version: option_env!("RDC_BUILD_VERSION")
+                    .unwrap_or(env!("CARGO_PKG_VERSION"))
+                    .into(),
                 capabilities: Some(wire::Capabilities {
                     terminal: true,
                     files: transport == TransportKind::Wss,
@@ -891,7 +893,7 @@ fn runtime_resources(settings: &Settings) -> Result<ClientResources, Error> {
 pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
     eprintln!(
         "Remote Device Commander Client v{}",
-        env!("CARGO_PKG_VERSION")
+        option_env!("RDC_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
     );
     let args = LaunchArguments::parse(arguments)?;
     if let LaunchMode::Local(action) = args.mode {

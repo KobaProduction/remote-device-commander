@@ -20,5 +20,5 @@ function toggleTheme(): void {
     <Button variant="outline" size="sm" type="button" @click="toggleTheme">{{ dark ? 'Light theme' : 'Dark theme' }}</Button>
   </header>
   <main id="main" tabindex="-1"><RouterView /></main>
-  <footer>Remote execution requires an approved device, live connection and server authorization.</footer>
+  <footer>Remote execution requires an approved device, live connection and server authorization. <a href="/downloads" class="underline">Download RDC Client</a></footer>
 </template>

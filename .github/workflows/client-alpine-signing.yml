@@ -1,7 +1,16 @@
 name: Sign Alpine client packages
 
-# Deliberate promotion of an already accepted candidate. No public publication.
+# Reusable protected signing gate; manual promotion remains explicit.
 on:
+  workflow_call:
+    inputs:
+      candidate_run_id:
+        required: false
+        type: string
+        default: ""
+      expected_public_key_sha256:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       candidate_run_id:
@@ -36,27 +45,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.candidate_run_id }}
         run: |
+          if [[ -z "$RUN_ID" ]]; then
+            # Reusable call follows the successful bundle job of this exact run.
+            [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]
+            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "run_id=$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
           sha=$(jq -er --arg repo "$GITHUB_REPOSITORY" '
             select(.head_repository.full_name == $repo and
               .path == ".github/workflows/client-artifacts.yml" and
-              .head_branch == "main" and .event == "workflow_dispatch" and
+              .head_branch == "main" and (.event == "workflow_dispatch" or .event == "push") and
               .status == "completed" and .conclusion == "success")
             | .head_sha | select(test("^[0-9a-f]{40}$"))
           ' <<< "$run")
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.candidate_run_id }}
+          run-id: ${{ steps.candidate.outputs.run_id }}
           pattern: rdc-client-*-linux-*-${{ steps.candidate.outputs.sha }}
           path: candidates
           merge-multiple: false
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.candidate_run_id }}
+          run-id: ${{ steps.candidate.outputs.run_id }}
           pattern: rdc-client-*-windows-*-${{ steps.candidate.outputs.sha }}
           path: candidates
           merge-multiple: false

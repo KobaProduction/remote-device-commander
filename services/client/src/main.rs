@@ -7,7 +7,10 @@ mod device_run;
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.as_slice() == ["--version"] {
-        println!("rdc-client {}", env!("CARGO_PKG_VERSION"));
+        println!(
+            "rdc-client {}",
+            option_env!("RDC_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+        );
         return ExitCode::SUCCESS;
     }
     if args.as_slice() == ["--help"] || args.as_slice() == ["-h"] {
