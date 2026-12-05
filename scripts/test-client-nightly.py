@@ -181,14 +181,21 @@ class LauncherTests(unittest.TestCase):
         self.executable(self.bin / "uname", '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo "$RDC_FIXTURE_ARCH";; esac\n')
         self.executable(self.bin / "curl", """#!/bin/sh
 set -eu
+revalidate=false
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        -H) [ "$2" = 'Cache-Control: no-cache' ] && revalidate=true; shift 2 ;;
         -o) out=$2; shift 2 ;;
         https://github.com/KobaProduction/remote-device-commander/releases/download/nightly/*)
             name=${1##*/}; shift ;;
         *) shift ;;
     esac
 done
+if [ "$name" = latest.txt ]; then
+    [ "$revalidate" = true ]
+else
+    [ "$revalidate" = false ]
+fi
 cp "$RDC_FIXTURE_ASSETS/$name" "$out"
 """)
         (self.assets / "latest.txt").write_text(PREFIX + "\n1\n")

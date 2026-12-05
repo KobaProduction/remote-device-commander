@@ -22,6 +22,8 @@ rdc_connect() (
     tmp="$dir"
     child=
     trap 'rm -rf -- "$dir"' EXIT
+    # Called by the signal traps below, not by a direct function call.
+    # shellcheck disable=SC2329
     stop() {
         if [ -n "$child" ]; then
             kill -TERM "$child" 2>/dev/null || :
@@ -33,7 +35,8 @@ rdc_connect() (
     trap 'stop 143' TERM
     trap 'stop 129' HUP
     base=https://github.com/KobaProduction/remote-device-commander/releases/download
-    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 -o "$tmp/latest.txt" "$base/nightly/latest.txt"
+    # Revalidate the rolling pointer; version-qualified payloads remain cacheable.
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 -H 'Cache-Control: no-cache' -o "$tmp/latest.txt" "$base/nightly/latest.txt"
     tag=$(sed -n '1p' "$tmp/latest.txt")
     printf '%s\n' "$tag" | grep -Eq '^nightly-[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{12}$' || {
         printf '%s\n' 'Invalid nightly release pointer.' >&2; exit 1;
