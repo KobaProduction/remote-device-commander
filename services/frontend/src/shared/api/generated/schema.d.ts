@@ -4,6 +4,22 @@
  */
 
 export interface paths {
+  "/api/v1/activity": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations["recentActivity"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/devices": {
     parameters: {
       query?: never;
@@ -88,6 +104,18 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    ActivityEntry: {
+      /** Format: uuid */
+      device_uuid?: string | null;
+      duration_ms?: string | null;
+      id: string;
+      kind: string;
+      outcome?: string | null;
+      recorded_at: string;
+    };
+    ActivityPage: {
+      items: components["schemas"]["ActivityEntry"][];
+    };
     /** @description Effective negotiated capabilities; offline devices have all false. */
     CapabilitiesDto: {
       /** @description File availability. */
@@ -253,6 +281,41 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+  recentActivity: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ActivityPage"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+    };
+  };
   listDevices: {
     parameters: {
       query?: {

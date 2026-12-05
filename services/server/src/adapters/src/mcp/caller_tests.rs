@@ -116,6 +116,7 @@ pub(super) fn fixture_with_issuer(
         files,
         proxy,
         metrics: crate::telemetry::OperationMetrics::from_global(),
+        activity: None,
     };
     Ok((configured_tool_routes(tools, config), credentials))
 }

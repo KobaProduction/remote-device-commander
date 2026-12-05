@@ -54,6 +54,29 @@ false while suspended. Suspend/resume is available only through the existing
 privileged local server CLI; the ordinary browser session and per-device grant
 do not authorize global device lifecycle mutations.
 
+## Account activity
+
+`GET /api/v1/activity` requires a verified browser session and returns at
+most 100 newest events for the exact issuer/subject of that session.
+Lifecycle events reuse the existing audit facts attributed to that actor.
+Completed MCP responses record a fixed operation name, result classification,
+elapsed server-side milliseconds, time and optional caller-supplied device UUID.
+No command text, arguments, file paths, file contents, output, or credentials
+are stored. Tool success is not the eventual process exit status.
+
+Migration M0004 creates a separate durable operation journal with indexed
+account/time ordering. The single server writer retains at most 1000 operation
+summaries per account and 10000 globally, evicting oldest summaries. Lifecycle
+audit is not pruned by this journal. Recording is best-effort with a 250 ms
+budget; failure to record never changes a completed MCP response into a
+retryable failure. It is not a complete forensic log, and cancellations before
+a response are not recorded. Ephemeral servers do not expose durable history.
+The cabinet loads activity on demand, without a periodic polling task.
+
+After successful pairing, the cabinet follows only the newly registered
+device for a bounded 15-second interval and stops on connection, lost access,
+another inventory action, or page exit.
+
 ## One boundary, one schema owner
 
 The server HTTP presentation adapter owns request/response DTOs, paths, status/error models, pagination/limits and authentication requirements. Expose the same application use cases used by MCP; do not duplicate domain policies in web handlers or the frontend. Inner Rust layers do not import OpenAPI derives, Axum types or generated TypeScript models.

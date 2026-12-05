@@ -93,7 +93,7 @@ async fn assert_migrations_and_sealed_columns(url: &str) -> Result<(), Box<dyn s
         ))
         .await?
         .ok_or("missing initial migration")?;
-    assert_eq!(migration.try_get::<i64>("", "total")?, 3);
+    assert_eq!(migration.try_get::<i64>("", "total")?, 4);
     database.close().await?;
     Ok(())
 }

@@ -17,6 +17,7 @@ use axum::{
 };
 use rdc_server_application::{
     Inventory, InventoryPage,
+    activity::{ActivityRepository, OperationKind, OperationOutcome, OperationRecord},
     control::{StartRequest, TerminalControl},
     files::{FileControl, FileError},
     proxy::{ProxyControl, ProxyError, ProxyRequestInput},
@@ -39,7 +40,11 @@ use rmcp::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::sync::Arc;
+use std::{
+    future::Future,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -175,6 +180,7 @@ pub struct McpTools {
     files: Arc<FileControl>,
     proxy: Arc<ProxyControl>,
     metrics: crate::telemetry::OperationMetrics,
+    activity: Option<Arc<dyn ActivityRepository>>,
 }
 
 fn parse_device(value: &str) -> Result<DeviceUuid, String> {
@@ -245,46 +251,79 @@ fn succeeded(value: &serde_json::Value) -> CallToolResult {
     CallToolResult::success(vec![ContentBlock::text(value.to_string())])
 }
 
+impl McpTools {
+    async fn observe_tool(
+        &self,
+        caller: &PrincipalRef,
+        operation: OperationKind,
+        device_uuid: Option<DeviceUuid>,
+        future: impl Future<Output = CallToolResult>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let result = self
+            .metrics
+            .observe("mcp", operation.key(), future, tool_outcome)
+            .await;
+        if let Some(activity) = &self.activity {
+            let record = OperationRecord {
+                operation,
+                device_uuid,
+                outcome: if result.is_error == Some(true) {
+                    OperationOutcome::Error
+                } else {
+                    OperationOutcome::Ok
+                },
+                duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            };
+            // Diagnostic history must not turn a completed mutation into a retryable failure.
+            if !matches!(
+                tokio::time::timeout(Duration::from_millis(250), activity.append(caller, record))
+                    .await,
+                Ok(Ok(()))
+            ) {
+                tracing::warn!(
+                    operation = operation.key(),
+                    "RDC activity summary unavailable"
+                );
+            }
+        }
+        result
+    }
+}
 #[tool_router(server_handler)]
 impl McpTools {
     #[tool(
         description = "List devices explicitly granted to the authenticated caller and their online terminal capability"
     )]
     async fn list_devices(&self, caller: McpCaller) -> CallToolResult {
-        self.metrics
-            .observe(
-                "mcp",
-                "list_devices",
-                async {
-                    let principal = caller.0;
-                    let Ok(page) = InventoryPage::new(100, None) else {
-                        return failed("INTERNAL");
-                    };
-                    match self.inventory.list(&principal, page).await {
-                        Ok(result) => {
-                            let items: Vec<_> = result
-                                .items
-                                .into_iter()
-                                .map(|item| {
-                                    json!({
-                                        "device_id": item.device_uuid.value(),
-                                        "label": item.label,
-                                        "online": item.connection.online,
-                                        "terminal": item.connection.capabilities.terminal,
-                                    })
-                                })
-                                .collect();
-                            succeeded(&json!({
-                                "devices": items,
-                                "more_devices": result.next_after.is_some(),
-                            }))
-                        }
-                        Err(_) => failed("DEVICE_UNAVAILABLE"),
-                    }
-                },
-                tool_outcome,
-            )
-            .await
+        self.observe_tool(&caller.0, OperationKind::ListDevices, None, async {
+            let principal = &caller.0;
+            let Ok(page) = InventoryPage::new(100, None) else {
+                return failed("INTERNAL");
+            };
+            match self.inventory.list(principal, page).await {
+                Ok(result) => {
+                    let items: Vec<_> = result
+                        .items
+                        .into_iter()
+                        .map(|item| {
+                            json!({
+                                "device_id": item.device_uuid.value(),
+                                "label": item.label,
+                                "online": item.connection.online,
+                                "terminal": item.connection.capabilities.terminal,
+                            })
+                        })
+                        .collect();
+                    succeeded(&json!({
+                        "devices": items,
+                        "more_devices": result.next_after.is_some(),
+                    }))
+                }
+                Err(_) => failed("DEVICE_UNAVAILABLE"),
+            }
+        })
+        .await
     }
 
     #[tool(
@@ -295,58 +334,55 @@ impl McpTools {
         caller: McpCaller,
         Parameters(args): Parameters<StartProcessRequest>,
     ) -> CallToolResult {
-        self.metrics
-            .observe(
-                "mcp",
-                "start_process",
-                async {
-                    let device = match parse_device(&args.device_id) {
-                        Ok(value) => value,
-                        Err(message) => return failed(message),
-                    };
-                    let options = match ReadOptions::parse(None, None, None, args.timeout_ms, 1000)
-                    {
-                        Ok(value) => value,
-                        Err(error) => return terminal_failure(error),
-                    };
-                    let incarnation =
-                        match self.inventory.grant_incarnation(&caller.0, device).await {
-                            Ok(value) => value,
-                            Err(error) => return terminal_failure(error.into()),
-                        };
-                    let request = StartRequest {
-                        command: args.command,
-                        shell: args.shell.unwrap_or_default(),
-                        working_directory: args.working_directory.unwrap_or_default(),
-                    };
-                    let session = match self.terminals.start(&caller.0, device, &request).await {
-                        Ok(value) => value,
-                        Err(error) => return terminal_failure(error),
-                    };
-                    let sid = session.terminal_session_uuid;
-                    // A failed output query after a successful launch must never look like
-                    // a failed launch: keep the created SID and report the read separately.
-                    let mut payload = session_payload(device, &session);
-                    match self.terminal_output(&caller.0, device, sid, options).await {
-                        Ok(page) => payload = page,
-                        Err(error) => {
-                            payload["output_error"] = json!(mapped_error(error));
-                            payload["next_cursor"] = json!("0");
-                        }
+        self.observe_tool(
+            &caller.0,
+            OperationKind::StartProcess,
+            parse_device(&args.device_id).ok(),
+            async {
+                let device = match parse_device(&args.device_id) {
+                    Ok(value) => value,
+                    Err(message) => return failed(message),
+                };
+                let options = match ReadOptions::parse(None, None, None, args.timeout_ms, 1000) {
+                    Ok(value) => value,
+                    Err(error) => return terminal_failure(error),
+                };
+                let incarnation = match self.inventory.grant_incarnation(&caller.0, device).await {
+                    Ok(value) => value,
+                    Err(error) => return terminal_failure(error.into()),
+                };
+                let request = StartRequest {
+                    command: args.command,
+                    shell: args.shell.unwrap_or_default(),
+                    working_directory: args.working_directory.unwrap_or_default(),
+                };
+                let session = match self.terminals.start(&caller.0, device, &request).await {
+                    Ok(value) => value,
+                    Err(error) => return terminal_failure(error),
+                };
+                let sid = session.terminal_session_uuid;
+                // A failed output query after a successful launch must never look like
+                // a failed launch: keep the created SID and report the read separately.
+                let mut payload = session_payload(device, &session);
+                match self.terminal_output(&caller.0, device, sid, options).await {
+                    Ok(page) => payload = page,
+                    Err(error) => {
+                        payload["output_error"] = json!(mapped_error(error));
+                        payload["next_cursor"] = json!("0");
                     }
-                    if self
-                        .inventory
-                        .require_incarnation(&caller.0, device, incarnation)
-                        .await
-                        .is_err()
-                    {
-                        return terminal_failure(TerminalError::OutcomeIndeterminate);
-                    }
-                    succeeded(&payload)
-                },
-                tool_outcome,
-            )
-            .await
+                }
+                if self
+                    .inventory
+                    .require_incarnation(&caller.0, device, incarnation)
+                    .await
+                    .is_err()
+                {
+                    return terminal_failure(TerminalError::OutcomeIndeterminate);
+                }
+                succeeded(&payload)
+            },
+        )
+        .await
     }
 
     #[tool(
@@ -357,33 +393,32 @@ impl McpTools {
         caller: McpCaller,
         Parameters(args): Parameters<ReadOutputRequest>,
     ) -> CallToolResult {
-        self.metrics
-            .observe(
-                "mcp",
-                "read_process_output",
-                async {
-                    let (device, sid) = match parse_target(&args.device_id, &args.sid) {
-                        Ok(value) => value,
-                        Err(message) => return failed(message),
-                    };
-                    let options = match ReadOptions::parse(
-                        args.cursor.as_deref(),
-                        args.tail_lines,
-                        args.max_bytes,
-                        args.timeout_ms,
-                        0,
-                    ) {
-                        Ok(value) => value,
-                        Err(error) => return terminal_failure(error),
-                    };
-                    match self.terminal_output(&caller.0, device, sid, options).await {
-                        Ok(page) => succeeded(&page),
-                        Err(error) => terminal_failure(error),
-                    }
-                },
-                tool_outcome,
-            )
-            .await
+        self.observe_tool(
+            &caller.0,
+            OperationKind::ReadProcessOutput,
+            parse_device(&args.device_id).ok(),
+            async {
+                let (device, sid) = match parse_target(&args.device_id, &args.sid) {
+                    Ok(value) => value,
+                    Err(message) => return failed(message),
+                };
+                let options = match ReadOptions::parse(
+                    args.cursor.as_deref(),
+                    args.tail_lines,
+                    args.max_bytes,
+                    args.timeout_ms,
+                    0,
+                ) {
+                    Ok(value) => value,
+                    Err(error) => return terminal_failure(error),
+                };
+                match self.terminal_output(&caller.0, device, sid, options).await {
+                    Ok(page) => succeeded(&page),
+                    Err(error) => terminal_failure(error),
+                }
+            },
+        )
+        .await
     }
 
     #[tool(
@@ -394,73 +429,71 @@ impl McpTools {
         caller: McpCaller,
         Parameters(args): Parameters<InteractRequest>,
     ) -> CallToolResult {
-        self.metrics
-            .observe(
-                "mcp",
-                "interact_with_process",
-                async {
-                    let (device, sid) = match parse_target(&args.device_id, &args.sid) {
-                        Ok(value) => value,
-                        Err(message) => return failed(message),
-                    };
-                    let mut options = match ReadOptions::parse(
-                        args.cursor.as_deref(),
-                        None,
-                        args.max_bytes,
-                        args.timeout_ms,
-                        1000,
-                    ) {
-                        Ok(value) => value,
+        self.observe_tool(
+            &caller.0,
+            OperationKind::InteractWithProcess,
+            parse_device(&args.device_id).ok(),
+            async {
+                let (device, sid) = match parse_target(&args.device_id, &args.sid) {
+                    Ok(value) => value,
+                    Err(message) => return failed(message),
+                };
+                let mut options = match ReadOptions::parse(
+                    args.cursor.as_deref(),
+                    None,
+                    args.max_bytes,
+                    args.timeout_ms,
+                    1000,
+                ) {
+                    Ok(value) => value,
+                    Err(error) => return terminal_failure(error),
+                };
+                let incarnation = match self.inventory.grant_incarnation(&caller.0, device).await {
+                    Ok(value) => value,
+                    Err(error) => return terminal_failure(error.into()),
+                };
+                if args.cursor.is_none() {
+                    match self.terminals.inspect(&caller.0, device, sid).await {
+                        Ok(session) => options = options.with_cursor(session.output_end),
                         Err(error) => return terminal_failure(error),
-                    };
-                    let incarnation =
-                        match self.inventory.grant_incarnation(&caller.0, device).await {
-                            Ok(value) => value,
-                            Err(error) => return terminal_failure(error.into()),
-                        };
-                    if args.cursor.is_none() {
-                        match self.terminals.inspect(&caller.0, device, sid).await {
-                            Ok(session) => options = options.with_cursor(session.output_end),
-                            Err(error) => return terminal_failure(error),
-                        }
                     }
-                    if let Err(error) = self
-                        .inventory
-                        .require_incarnation(&caller.0, device, incarnation)
-                        .await
-                    {
-                        return terminal_failure(error.into());
-                    }
-                    if let Err(error) = self
-                        .terminals
-                        .write(&caller.0, device, sid, args.input.as_bytes())
-                        .await
-                    {
-                        return terminal_failure(error);
-                    }
-                    let mut payload =
-                        match self.terminal_output(&caller.0, device, sid, options).await {
-                            Ok(page) => page,
-                            Err(error) => json!({
-                                "device_id": device.value(),
-                                "sid": sid.value(),
-                                "output_error": mapped_error(error),
-                            }),
-                        };
-                    payload["input_accepted"] = json!(true);
-                    if self
-                        .inventory
-                        .require_incarnation(&caller.0, device, incarnation)
-                        .await
-                        .is_err()
-                    {
-                        return terminal_failure(TerminalError::OutcomeIndeterminate);
-                    }
-                    succeeded(&payload)
-                },
-                tool_outcome,
-            )
-            .await
+                }
+                if let Err(error) = self
+                    .inventory
+                    .require_incarnation(&caller.0, device, incarnation)
+                    .await
+                {
+                    return terminal_failure(error.into());
+                }
+                if let Err(error) = self
+                    .terminals
+                    .write(&caller.0, device, sid, args.input.as_bytes())
+                    .await
+                {
+                    return terminal_failure(error);
+                }
+                let mut payload = match self.terminal_output(&caller.0, device, sid, options).await
+                {
+                    Ok(page) => page,
+                    Err(error) => json!({
+                        "device_id": device.value(),
+                        "sid": sid.value(),
+                        "output_error": mapped_error(error),
+                    }),
+                };
+                payload["input_accepted"] = json!(true);
+                if self
+                    .inventory
+                    .require_incarnation(&caller.0, device, incarnation)
+                    .await
+                    .is_err()
+                {
+                    return terminal_failure(TerminalError::OutcomeIndeterminate);
+                }
+                succeeded(&payload)
+            },
+        )
+        .await
     }
 
     #[tool(
@@ -471,7 +504,7 @@ impl McpTools {
         caller: McpCaller,
         Parameters(args): Parameters<ListSessionsRequest>,
     ) -> CallToolResult {
-        self.metrics.observe("mcp", "list_sessions", async {
+        self.observe_tool(&caller.0, OperationKind::ListSessions, parse_device(&args.device_id).ok(), async {
             let device = match parse_device(&args.device_id) {
                 Ok(value) => value,
                 Err(message) => return failed(message),
@@ -483,7 +516,7 @@ impl McpTools {
                 })),
                 Err(error) => terminal_failure(error),
             }
-        }, tool_outcome).await
+        }).await
     }
 
     #[tool(
@@ -494,7 +527,7 @@ impl McpTools {
         caller: McpCaller,
         Parameters(args): Parameters<DownloadFileRequest>,
     ) -> CallToolResult {
-        self.metrics.observe("mcp", "download_file", async {
+        self.observe_tool(&caller.0, OperationKind::DownloadFile, parse_device(&args.device_id).ok(), async {
             use base64::Engine as _;
             let device = match parse_device(&args.device_id) {
                 Ok(device) => device,
@@ -521,7 +554,7 @@ impl McpTools {
                 }
                 Err(error) => failed(file_error(error)),
             }
-        }, tool_outcome).await
+        }).await
     }
 
     #[tool(
@@ -532,56 +565,55 @@ impl McpTools {
         caller: McpCaller,
         Parameters(args): Parameters<UploadFileRequest>,
     ) -> CallToolResult {
-        self.metrics
-            .observe(
-                "mcp",
-                "upload_file",
-                async {
-                    use base64::Engine as _;
-                    let device = match parse_device(&args.device_id) {
-                        Ok(device) => device,
-                        Err(message) => return failed(message),
-                    };
-                    // Bound decoded payload allocation before invoking the decoder.
-                    if args.data_base64.len() > 349_528 {
-                        return failed("RESOURCE_EXHAUSTED");
-                    }
-                    let bytes = match base64::engine::general_purpose::STANDARD
-                        .decode(args.data_base64.as_bytes())
-                    {
-                        Ok(bytes) if bytes.len() <= 262_144 => bytes,
-                        _ => return failed("INVALID_ARGUMENT"),
-                    };
-                    match self
-                        .files
-                        .upload(
-                            &caller.0,
-                            device,
-                            &args.path,
-                            bytes,
-                            args.overwrite.unwrap_or(false),
-                        )
-                        .await
-                    {
-                        Ok(file) => {
-                            use std::fmt::Write as _;
-                            let mut digest = String::with_capacity(64);
-                            for byte in file.sha256 {
-                                let _ = write!(&mut digest, "{byte:02x}");
-                            }
-                            succeeded(&json!({
-                                "device_id": device.value(),
-                                "size_bytes": file.size.to_string(),
-                                "sha256_hex": digest,
-                                "published": true,
-                            }))
+        self.observe_tool(
+            &caller.0,
+            OperationKind::UploadFile,
+            parse_device(&args.device_id).ok(),
+            async {
+                use base64::Engine as _;
+                let device = match parse_device(&args.device_id) {
+                    Ok(device) => device,
+                    Err(message) => return failed(message),
+                };
+                // Bound decoded payload allocation before invoking the decoder.
+                if args.data_base64.len() > 349_528 {
+                    return failed("RESOURCE_EXHAUSTED");
+                }
+                let bytes = match base64::engine::general_purpose::STANDARD
+                    .decode(args.data_base64.as_bytes())
+                {
+                    Ok(bytes) if bytes.len() <= 262_144 => bytes,
+                    _ => return failed("INVALID_ARGUMENT"),
+                };
+                match self
+                    .files
+                    .upload(
+                        &caller.0,
+                        device,
+                        &args.path,
+                        bytes,
+                        args.overwrite.unwrap_or(false),
+                    )
+                    .await
+                {
+                    Ok(file) => {
+                        use std::fmt::Write as _;
+                        let mut digest = String::with_capacity(64);
+                        for byte in file.sha256 {
+                            let _ = write!(&mut digest, "{byte:02x}");
                         }
-                        Err(error) => failed(file_error(error)),
+                        succeeded(&json!({
+                            "device_id": device.value(),
+                            "size_bytes": file.size.to_string(),
+                            "sha256_hex": digest,
+                            "published": true,
+                        }))
                     }
-                },
-                tool_outcome,
-            )
-            .await
+                    Err(error) => failed(file_error(error)),
+                }
+            },
+        )
+        .await
     }
 
     #[tool(
@@ -592,33 +624,32 @@ impl McpTools {
         caller: McpCaller,
         Parameters(args): Parameters<OpenProxyRequest>,
     ) -> CallToolResult {
-        self.metrics
-            .observe(
-                "mcp",
-                "proxy_open",
-                async {
-                    let device = match parse_device(&args.device_id) {
-                        Ok(device) => device,
-                        Err(message) => return failed(message),
-                    };
-                    let base_path = args.base_path.as_deref().unwrap_or("/");
-                    match self
-                        .proxy
-                        .open(&caller.0, device, args.port, base_path)
-                        .await
-                    {
-                        Ok(session) => succeeded(&json!({
-                            "device_id": device.value(),
-                            "proxy_session_uuid": session.value(),
-                            "port": args.port,
-                            "base_path": base_path,
-                        })),
-                        Err(error) => failed(proxy_error(error)),
-                    }
-                },
-                tool_outcome,
-            )
-            .await
+        self.observe_tool(
+            &caller.0,
+            OperationKind::ProxyOpen,
+            parse_device(&args.device_id).ok(),
+            async {
+                let device = match parse_device(&args.device_id) {
+                    Ok(device) => device,
+                    Err(message) => return failed(message),
+                };
+                let base_path = args.base_path.as_deref().unwrap_or("/");
+                match self
+                    .proxy
+                    .open(&caller.0, device, args.port, base_path)
+                    .await
+                {
+                    Ok(session) => succeeded(&json!({
+                        "device_id": device.value(),
+                        "proxy_session_uuid": session.value(),
+                        "port": args.port,
+                        "base_path": base_path,
+                    })),
+                    Err(error) => failed(proxy_error(error)),
+                }
+            },
+        )
+        .await
     }
 
     #[tool(
@@ -629,7 +660,7 @@ impl McpTools {
         caller: McpCaller,
         Parameters(args): Parameters<ProxyHttpRequest>,
     ) -> CallToolResult {
-        self.metrics.observe("mcp", "proxy_request", async {
+        self.observe_tool(&caller.0, OperationKind::ProxyRequest, parse_device(&args.device_id).ok(), async {
             use base64::Engine as _;
             let device = match parse_device(&args.device_id) {
                 Ok(device) => device,
@@ -671,7 +702,7 @@ impl McpTools {
                 })),
                 Err(error) => failed(proxy_error(error)),
             }
-        }, tool_outcome).await
+        }).await
     }
 
     #[tool(
@@ -682,29 +713,28 @@ impl McpTools {
         caller: McpCaller,
         Parameters(args): Parameters<CloseProxyRequest>,
     ) -> CallToolResult {
-        self.metrics
-            .observe(
-                "mcp",
-                "proxy_close",
-                async {
-                    let device = match parse_device(&args.device_id) {
-                        Ok(device) => device,
-                        Err(message) => return failed(message),
-                    };
-                    let session = match parse_proxy(&args.proxy_session_uuid) {
-                        Ok(session) => session,
-                        Err(message) => return failed(message),
-                    };
-                    match self.proxy.close(&caller.0, device, session).await {
-                        Ok(()) => succeeded(
-                            &json!({ "closed": true, "proxy_session_uuid": session.value() }),
-                        ),
-                        Err(error) => failed(proxy_error(error)),
+        self.observe_tool(
+            &caller.0,
+            OperationKind::ProxyClose,
+            parse_device(&args.device_id).ok(),
+            async {
+                let device = match parse_device(&args.device_id) {
+                    Ok(device) => device,
+                    Err(message) => return failed(message),
+                };
+                let session = match parse_proxy(&args.proxy_session_uuid) {
+                    Ok(session) => session,
+                    Err(message) => return failed(message),
+                };
+                match self.proxy.close(&caller.0, device, session).await {
+                    Ok(()) => {
+                        succeeded(&json!({ "closed": true, "proxy_session_uuid": session.value() }))
                     }
-                },
-                tool_outcome,
-            )
-            .await
+                    Err(error) => failed(proxy_error(error)),
+                }
+            },
+        )
+        .await
     }
 
     #[tool(
@@ -715,7 +745,7 @@ impl McpTools {
         caller: McpCaller,
         Parameters(args): Parameters<TerminateRequest>,
     ) -> CallToolResult {
-        self.metrics.observe("mcp", "force_terminate", async {
+        self.observe_tool(&caller.0, OperationKind::ForceTerminate, parse_device(&args.device_id).ok(), async {
             let device = match parse_device(&args.device_id) {
                 Ok(value) => value,
                 Err(message) => return failed(message),
@@ -730,7 +760,7 @@ impl McpTools {
                 ),
                 Err(error) => terminal_failure(error),
             }
-        }, tool_outcome).await
+        }).await
     }
 }
 
@@ -758,6 +788,7 @@ pub fn mount(
     files: Arc<FileControl>,
     proxy: Arc<ProxyControl>,
     credential: Arc<ServiceCredential>,
+    activity: Option<Arc<dyn ActivityRepository>>,
 ) -> Router {
     let shared = McpTools {
         inventory,
@@ -765,6 +796,7 @@ pub fn mount(
         files,
         proxy,
         metrics: crate::telemetry::OperationMetrics::from_global(),
+        activity,
     };
     app.merge(tool_routes(shared).layer(middleware::from_fn_with_state(
         credential,
@@ -781,6 +813,7 @@ pub fn mount_oauth(
     files: Arc<FileControl>,
     proxy: Arc<ProxyControl>,
     auth: McpOAuth,
+    activity: Option<Arc<dyn ActivityRepository>>,
 ) -> Router {
     let shared = McpTools {
         inventory,
@@ -788,6 +821,7 @@ pub fn mount_oauth(
         files,
         proxy,
         metrics: crate::telemetry::OperationMetrics::from_global(),
+        activity,
     };
     let config = StreamableHttpServerConfig::default()
         .with_allowed_hosts(vec![auth.host().to_owned()])

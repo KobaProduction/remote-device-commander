@@ -4,7 +4,7 @@ import { Button } from "@/shared/ui/button/index.ts";
 import { type Confirmation, confirmPairing, fetchPairing, type PairingPreview } from "../api/pairing.ts";
 
 const props = defineProps<{ pairingId: string; csrfToken: string }>();
-const emit = defineEmits<{ approved: [] }>();
+const emit = defineEmits<{ approved: [deviceId: string] }>();
 const preview = ref<PairingPreview | null>(null);
 const loading = ref(true);
 const busy = ref(false);
@@ -45,7 +45,7 @@ async function confirm(): Promise<void> {
   busy.value = false;
   if (result === "approved") {
     approved.value = true;
-    emit("approved");
+    emit("approved", preview.value.device_uuid);
   } else {
     message.value = errorText(result);
   }

@@ -1,4 +1,5 @@
 //! Inventory use cases and typed infrastructure ports.
+pub mod activity;
 pub mod control;
 pub mod data_channel;
 pub mod files;

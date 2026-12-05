@@ -1,4 +1,5 @@
 //! `SeaORM` registry/access adapter with `SQLite` default and optional `PostgreSQL`.
+mod activity;
 mod crypto;
 mod entities;
 mod migrations;
@@ -34,6 +35,7 @@ pub fn local_api_token() -> Result<String, UseCaseError> {
 pub struct SeaRegistry {
     db: DatabaseConnection,
     cipher: FieldCipher,
+    activity_writer: tokio::sync::Mutex<()>,
 }
 impl SeaRegistry {
     /// Opens a bounded pool and applies explicit versioned migrations before use.
@@ -83,7 +85,11 @@ impl SeaRegistry {
         migrations::Migrator::up(&db, None)
             .await
             .map_err(|_| UseCaseError::Unavailable)?;
-        Ok(Self { db, cipher })
+        Ok(Self {
+            db,
+            cipher,
+            activity_writer: tokio::sync::Mutex::new(()),
+        })
     }
     /// Closes the database pool orderly.
     ///

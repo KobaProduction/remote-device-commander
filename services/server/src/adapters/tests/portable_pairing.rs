@@ -44,6 +44,7 @@ struct Fixture {
     owner: CreatedSession,
     stranger: CreatedSession,
     commands: Arc<RegistryCommands>,
+    store: Arc<SeaRegistry>,
     shutdown: CancellationToken,
     _tasks: tokio::task::JoinSet<()>,
 }
@@ -77,7 +78,7 @@ async fn fixture(directory: &Path) -> TestResult<Fixture> {
     ));
     let inventory = Arc::new(Inventory::new(store.clone(), store.clone(), routes.clone()));
     let commands = Arc::new(RegistryCommands::new(store.clone(), routes.clone()));
-    let pairing = PairingHub::new(store, commands.clone(), true);
+    let pairing = PairingHub::new(store.clone(), commands.clone(), true);
     let state = TransportState::with_data_and_pairing(
         lifecycle,
         routes.clone(),
@@ -129,7 +130,8 @@ async fn fixture(directory: &Path) -> TestResult<Fixture> {
     let app = router(
         HttpState::new(inventory, None)
             .with_browser(Arc::new(BrowserAccess::new(sessions, origin.clone())))
-            .with_pairing(Some(pairing)),
+            .with_pairing(Some(pairing))
+            .with_activity(Some(store.clone())),
     )
     .0;
     Ok(Fixture {
@@ -138,6 +140,7 @@ async fn fixture(directory: &Path) -> TestResult<Fixture> {
         owner,
         stranger,
         commands,
+        store,
         shutdown,
         _tasks: tasks,
     })
@@ -160,6 +163,46 @@ async fn bulk_unlink_requires_authenticated_browser_mutation() -> TestResult<()>
         .await?
         .assert_bulk_unlink_boundary()
         .await
+}
+
+#[tokio::test]
+async fn activity_endpoint_requires_browser_identity_and_is_account_scoped() -> TestResult<()> {
+    use rdc_server_application::activity::{
+        ActivityRepository, OperationKind, OperationOutcome, OperationRecord,
+    };
+    let directory = tempfile::tempdir()?;
+    let f = fixture(directory.path()).await?;
+    let owner = PrincipalRef::new("fixture".into(), "owner".into())?;
+    f.store
+        .append(
+            &owner,
+            OperationRecord {
+                operation: OperationKind::ListDevices,
+                device_uuid: None,
+                outcome: OperationOutcome::Ok,
+                duration_ms: 23,
+            },
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let path = "/api/v1/activity";
+    assert_eq!(
+        f.request("GET", path, None, false, None).await?.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, page) = f
+        .request("GET", path, Some(&f.stranger), false, None)
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["items"], json!([]));
+    let (status, page) = f.request("GET", path, Some(&f.owner), false, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["items"][0]["kind"], "mcp.list_devices");
+    assert_eq!(page["items"][0]["duration_ms"], "23");
+    assert_eq!(page["items"][0]["outcome"], "ok");
+    assert!(page["items"][0].get("issuer").is_none());
+    assert!(page["items"][0].get("subject").is_none());
+    Ok(())
 }
 
 impl Fixture {

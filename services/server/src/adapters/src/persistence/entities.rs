@@ -54,3 +54,23 @@ pub mod audit {
     pub enum Relation {}
     impl ActiveModelBehavior for ActiveModel {}
 }
+
+pub mod activity {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "operation_activity")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub activity_uuid: String,
+        pub recorded_unix_ms: i64,
+        pub issuer: String,
+        pub subject: String,
+        pub device_uuid: Option<String>,
+        pub operation: String,
+        pub outcome: String,
+        pub duration_ms: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}

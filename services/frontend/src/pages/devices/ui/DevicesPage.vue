@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { DeviceCard, useDeviceInventory } from "@/entities/device/index.ts";
+import { ActivityHistory } from "@/features/activity-history/index.ts";
 import { AuthControl } from "@/features/auth-session/index.ts";
 import { AddDevicePanel, PairingPanel, pairingLocator } from "@/features/device-pairing/index.ts";
 import { UnlinkAllDevices, UnlinkDevice } from "@/features/device-unlink/index.ts";
@@ -23,7 +24,7 @@ onBeforeUnmount(() => { inventory.clear(); });
       <Button v-if="inventory.status !== 'unauthorized'" type="button" variant="outline" :disabled="inventory.status === 'loading'" @click="inventory.load()">Refresh</Button>
     </div>
     <AuthControl v-if="inventory.status === 'unauthorized' || inventory.status === 'ready' || pairingId" :login-error="loginError" :pairing-id="pairingId" @session="csrfToken = $event" />
-    <PairingPanel v-if="pairingId && csrfToken" :key="pairingId" :pairing-id="pairingId" :csrf-token="csrfToken" @approved="inventory.load()" />
+    <PairingPanel v-if="pairingId && csrfToken" :key="pairingId" :pairing-id="pairingId" :csrf-token="csrfToken" @approved="inventory.followPairing($event)" />
     <AddDevicePanel v-if="csrfToken && !pairingId" />
     <p v-if="inventory.status === 'loading'" role="status" class="panel" aria-live="polite">Loading authorized devices…</p>
     <div v-else-if="inventory.status !== 'ready' && inventory.status !== 'idle' && inventory.status !== 'unauthorized'" class="panel empty-state" role="alert">
@@ -39,6 +40,7 @@ onBeforeUnmount(() => { inventory.clear(); });
         <UnlinkDevice v-if="csrfToken" :device-id="device.id" :label="device.label" :csrf-token="csrfToken" @removed="inventory.load()" />
       </DeviceCard>
     </div>
+    <ActivityHistory v-if="csrfToken && inventory.status === 'ready'" />
     <Button v-if="inventory.nextCursor" type="button" class="mt-4" variant="outline" :disabled="inventory.status === 'loading'" @click="inventory.load(inventory.nextCursor)">Load more devices</Button>
   </section>
 </template>

@@ -4,7 +4,12 @@ pub struct Migrator;
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(M0001), Box::new(M0002), Box::new(M0003)]
+        vec![
+            Box::new(M0001),
+            Box::new(M0002),
+            Box::new(M0003),
+            Box::new(M0004),
+        ]
     }
 }
 async fn create_audit_event_table(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
@@ -109,6 +114,113 @@ impl MigrationTrait for M0003 {
                 Table::alter()
                     .table(Alias::new("access_grant"))
                     .drop_column(Alias::new("incarnation"))
+                    .to_owned(),
+            )
+            .await
+    }
+}
+
+struct M0004;
+impl MigrationName for M0004 {
+    fn name(&self) -> &'static str {
+        "m0004_operation_activity"
+    }
+}
+#[async_trait::async_trait]
+impl MigrationTrait for M0004 {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .create_table(
+                Table::create()
+                    .table(Alias::new("operation_activity"))
+                    .col(
+                        ColumnDef::new(Alias::new("activity_uuid"))
+                            .string_len(36)
+                            .not_null()
+                            .primary_key(),
+                    )
+                    .col(
+                        ColumnDef::new(Alias::new("recorded_unix_ms"))
+                            .big_integer()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(Alias::new("issuer"))
+                            .string_len(2048)
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(Alias::new("subject"))
+                            .string_len(255)
+                            .not_null(),
+                    )
+                    .col(ColumnDef::new(Alias::new("device_uuid")).string_len(36))
+                    .col(
+                        ColumnDef::new(Alias::new("operation"))
+                            .string_len(32)
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(Alias::new("outcome"))
+                            .string_len(8)
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(Alias::new("duration_ms"))
+                            .big_integer()
+                            .not_null(),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .create_index(
+                Index::create()
+                    .name("operation_activity_actor_time")
+                    .table(Alias::new("operation_activity"))
+                    .col(Alias::new("issuer"))
+                    .col(Alias::new("subject"))
+                    .col(Alias::new("recorded_unix_ms"))
+                    .col(Alias::new("activity_uuid"))
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .create_index(
+                Index::create()
+                    .name("operation_activity_time")
+                    .table(Alias::new("operation_activity"))
+                    .col(Alias::new("recorded_unix_ms"))
+                    .col(Alias::new("activity_uuid"))
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .create_index(
+                Index::create()
+                    .name("audit_event_actor_time")
+                    .table(Alias::new("audit_event"))
+                    .col(Alias::new("issuer"))
+                    .col(Alias::new("subject"))
+                    .col(Alias::new("recorded_unix_ms"))
+                    .col(Alias::new("audit_uuid"))
+                    .to_owned(),
+            )
+            .await
+    }
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .drop_index(
+                Index::drop()
+                    .name("audit_event_actor_time")
+                    .table(Alias::new("audit_event"))
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .drop_table(
+                Table::drop()
+                    .table(Alias::new("operation_activity"))
                     .to_owned(),
             )
             .await

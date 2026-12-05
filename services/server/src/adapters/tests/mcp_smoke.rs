@@ -11,7 +11,8 @@ use rdc_server_adapters::{
     memory::MemoryStore, proxy_gateway::ProxyGateway,
 };
 use rdc_server_application::{
-    Inventory, control::TerminalControl, files::FileControl, proxy::ProxyControl,
+    Inventory, activity::ActivityRepository, control::TerminalControl, files::FileControl,
+    proxy::ProxyControl,
 };
 use rdc_server_domain::{PrincipalRef, route::ServerEpochUuid};
 use serde_json::{Value, json};
@@ -22,6 +23,12 @@ use uuid::Uuid;
 const TOKEN: &str = "rdc-e2e-test-token-0000000000000000000";
 
 fn app() -> Result<Router, Box<dyn std::error::Error>> {
+    app_with_activity(None)
+}
+
+fn app_with_activity(
+    activity: Option<Arc<dyn ActivityRepository>>,
+) -> Result<Router, Box<dyn std::error::Error>> {
     let store = Arc::new(MemoryStore::default());
     let inventory = Arc::new(Inventory::new(store.clone(), store.clone(), store.clone()));
     let routes = Arc::new(LiveRoutes::new(
@@ -63,6 +70,7 @@ fn app() -> Result<Router, Box<dyn std::error::Error>> {
         files,
         proxy,
         credential,
+        activity,
     ))
 }
 
@@ -166,6 +174,123 @@ async fn tool_discovery_and_denial_are_real_mcp_messages() -> Result<(), Box<dyn
     assert_eq!(status, StatusCode::OK);
     assert_eq!(denied["result"]["isError"], true);
     assert_eq!(denied["result"]["content"][0]["text"], "NOT_FOUND");
+    Ok(())
+}
+
+#[tokio::test]
+async fn actual_mcp_history_is_durable_scoped_and_payload_free()
+-> Result<(), Box<dyn std::error::Error>> {
+    use rdc_server_adapters::persistence::SeaRegistry;
+    use rdc_server_application::activity::{HistoryEvent, OperationKind, OperationOutcome};
+    let temp = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        temp.path().join("activity.db").display()
+    );
+    let root = "a".repeat(64);
+    let store = Arc::new(
+        SeaRegistry::connect_with_key(&url, &root)
+            .await
+            .map_err(|e| format!("{e:?}"))?,
+    );
+    let app = app_with_activity(Some(store.clone()))?;
+    let list = json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_devices","arguments":{}}});
+    assert_eq!(
+        invoke(app.clone(), list.clone(), false).await?.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(invoke(app.clone(), list, true).await?.0, StatusCode::OK);
+    let denial = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"start_process",
+        "arguments":{"device_id":"00000000-0000-4000-8000-000000000001","command":"private-command-marker"}}});
+    let (_, reply) = invoke(app, denial, true).await?;
+    assert_eq!(reply["result"]["isError"], true);
+    let actor = PrincipalRef::new("test-issuer".into(), "test-subject".into())?;
+    let stranger = PrincipalRef::new("other-issuer".into(), "test-subject".into())?;
+    let reopened = SeaRegistry::connect_with_key(&url, &root)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let history = reopened
+        .recent(&actor)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(history.len(), 2);
+    assert!(history.iter().any(|entry| matches!(
+        entry.event,
+        HistoryEvent::Operation {
+            operation: OperationKind::ListDevices,
+            outcome: OperationOutcome::Ok,
+            ..
+        }
+    )));
+    assert!(history.iter().any(|entry| matches!(
+        entry.event,
+        HistoryEvent::Operation {
+            operation: OperationKind::StartProcess,
+            outcome: OperationOutcome::Error,
+            ..
+        }
+    )));
+    assert!(!format!("{history:?}").contains("private-command-marker"));
+    assert!(
+        reopened
+            .recent(&stranger)
+            .await
+            .map_err(|e| format!("{e:?}"))?
+            .is_empty()
+    );
+    assert!(
+        !std::fs::read(temp.path().join("activity.db-wal"))?
+            .windows(b"private-command-marker".len())
+            .any(|window| window == b"private-command-marker")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn activity_retention_keeps_newest_rows_and_never_prunes_lifecycle_audit()
+-> Result<(), Box<dyn std::error::Error>> {
+    use rdc_server_adapters::persistence::SeaRegistry;
+    use rdc_server_application::activity::{OperationKind, OperationOutcome, OperationRecord};
+    use sea_orm::{ConnectionTrait, Database, DbBackend, Statement};
+    let temp = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        temp.path().join("activity.db").display()
+    );
+    let store = SeaRegistry::connect_with_key(&url, &"a".repeat(64))
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let db = Database::connect(&url).await?;
+    db.execute_unprepared("WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<10000) INSERT INTO operation_activity (activity_uuid,recorded_unix_ms,issuer,subject,operation,outcome,duration_ms) SELECT printf('%08d-0000-4000-8000-000000000001',x), x, 'fixture', CASE WHEN x>9000 THEN 'owner' ELSE printf('other-%d',x%20) END, 'list_devices','ok',1 FROM seq").await?;
+    db.execute_unprepared("INSERT INTO audit_event (audit_uuid, recorded_unix_ms, issuer, subject, device_uuid, kind) VALUES ('99999999-0000-4000-8000-000000000001', 1, 'fixture','owner','00000000-0000-4000-8000-000000000001','access.unlinked')").await?;
+    let actor = PrincipalRef::new("fixture".into(), "owner".into())?;
+    let record = OperationRecord {
+        operation: OperationKind::StartProcess,
+        device_uuid: None,
+        outcome: OperationOutcome::Ok,
+        duration_ms: 1,
+    };
+    store
+        .append(&actor, record)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let new_actor = PrincipalRef::new("fixture".into(), "new".into())?;
+    store
+        .append(&new_actor, record)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let counts = db.query_one_raw(Statement::from_string(DbBackend::Sqlite, "SELECT COUNT(*) AS total, SUM(CASE WHEN subject='owner' THEN 1 ELSE 0 END) AS owner_count FROM operation_activity")).await?.ok_or("missing counts")?;
+    assert_eq!(counts.try_get::<i64>("", "total")?, 10000);
+    assert_eq!(counts.try_get::<i64>("", "owner_count")?, 1000);
+    assert_eq!(
+        store
+            .recent(&actor)
+            .await
+            .map_err(|e| format!("{e:?}"))?
+            .len(),
+        100
+    );
+    assert_eq!(store.audit_count().await.map_err(|e| format!("{e:?}"))?, 1);
     Ok(())
 }
 

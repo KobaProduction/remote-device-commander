@@ -19,6 +19,7 @@ use rdc_server_adapters::{
 };
 use rdc_server_application::{
     AccessGrantRepository, DeviceRegistry, Inventory,
+    activity::ActivityRepository,
     control::TerminalControl,
     data_channel::DataChannelPolicy,
     files::FileControl,
@@ -164,6 +165,7 @@ struct RegistryPorts {
     devices: Arc<dyn DeviceRegistry>,
     access: Arc<dyn AccessGrantRepository>,
     commands: Option<Arc<dyn RegistryStore>>,
+    activity: Option<Arc<dyn ActivityRepository>>,
 }
 
 async fn configured_registry(ephemeral: bool) -> Result<RegistryPorts, Error> {
@@ -173,6 +175,7 @@ async fn configured_registry(ephemeral: bool) -> Result<RegistryPorts, Error> {
             devices: store.clone(),
             access: store,
             commands: None,
+            activity: None,
         })
     } else {
         let store = Arc::new(
@@ -183,13 +186,29 @@ async fn configured_registry(ephemeral: bool) -> Result<RegistryPorts, Error> {
         Ok(RegistryPorts {
             devices: store.clone(),
             access: store.clone(),
-            commands: Some(store),
+            commands: Some(store.clone()),
+            activity: Some(store),
         })
     }
 }
 
 fn local_mcp_allowed(config: Option<&oidc::OidcConfig>) -> bool {
     config.is_none() && std::env::var_os("SERVICE_URL_SERVER").is_none_or(|value| value.is_empty())
+}
+
+fn configured_pairing(
+    commands: Option<Arc<dyn RegistryStore>>,
+    registry: Arc<dyn DeviceRegistry>,
+    routes: Arc<LiveRoutes>,
+    browser_enabled: bool,
+) -> Option<Arc<PairingHub>> {
+    commands.map(|store| {
+        PairingHub::new(
+            registry,
+            Arc::new(RegistryCommands::new(store, routes)),
+            browser_enabled,
+        )
+    })
 }
 
 pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
@@ -207,6 +226,7 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
         devices: registry,
         access,
         commands,
+        activity,
     } = configured_registry(ephemeral).await?;
     let routes = Arc::new(LiveRoutes::new(
         ServerEpochUuid::new(uuid::Uuid::new_v4())?,
@@ -255,13 +275,7 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
     // A configured public origin never enables it as an OAuth fallback.
     let standalone_mcp = local_mcp_allowed(oidc_config.as_ref());
     let browser = configured_browser(clock, oidc_config).await?;
-    let pairing = commands.map(|store| {
-        PairingHub::new(
-            registry,
-            Arc::new(RegistryCommands::new(store, routes.clone())),
-            browser.is_some(),
-        )
-    });
+    let pairing = configured_pairing(commands, registry, routes.clone(), browser.is_some());
     let transport = TransportState::with_data_and_pairing(
         lifecycle,
         routes,
@@ -274,14 +288,21 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
         .with_terminals(terminals)
         .with_proxy(proxy.clone())
         .with_optional_browser(browser.as_ref().map(|auth| auth.access()))
-        .with_pairing(pairing.clone());
+        .with_pairing(pairing.clone())
+        .with_activity(activity.clone());
     let (app, _) = router(state);
     let app = browser_http::mount_optional(app, browser);
     let app = match (mcp_oauth, credential.filter(|_| standalone_mcp)) {
-        (Some(auth), _) => mcp::mount_oauth(app, inventory, control, files, proxy, auth),
-        (None, Some(credential)) => {
-            mcp::mount(app, inventory, control, files, proxy, Arc::new(credential))
-        }
+        (Some(auth), _) => mcp::mount_oauth(app, inventory, control, files, proxy, auth, activity),
+        (None, Some(credential)) => mcp::mount(
+            app,
+            inventory,
+            control,
+            files,
+            proxy,
+            Arc::new(credential),
+            activity,
+        ),
         _ => app,
     };
     let app = rdc_server_adapters::telemetry::instrument_http(app);

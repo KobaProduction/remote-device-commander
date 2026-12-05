@@ -92,6 +92,61 @@ describe("real inventory actions and generated HTTP client", () => {
     expect(store.status).toBe("idle");
     expect(store.devices).toEqual([]);
   });
+  it("follows a newly paired device until it is online without clearing other cards", async () => {
+    const second = {
+      ...DEVICE,
+      device_uuid: "00000000-0000-4000-8000-000000000002",
+    };
+    const offline = {
+      ...DEVICE,
+      connectivity: "offline",
+      connection_generation: null,
+    };
+    const requests = vi
+      .fn()
+      .mockResolvedValueOnce(
+        response({ items: [offline, second], next_cursor: "cursor" }),
+      )
+      .mockResolvedValueOnce(response(offline))
+      .mockResolvedValueOnce(response(DEVICE));
+    vi.stubGlobal("fetch", requests);
+    const store = useDeviceInventory();
+    await store.followPairing(DEVICE.device_uuid);
+    expect(store.status).toBe("ready");
+    expect(store.devices).toHaveLength(2);
+    expect(store.devices[0]?.online).toBe(true);
+    expect(store.nextCursor).toBe("cursor");
+    expect(requests).toHaveBeenCalledTimes(3);
+    expect(
+      new URL(
+        (requests.mock.calls[1]?.[0] as Request | undefined)?.url ??
+          "https://invalid.invalid",
+      ).pathname,
+    ).toBe(`/api/v1/devices/${DEVICE.device_uuid}`);
+  });
+  it("does not restore a paired device after its account inventory is cleared", async () => {
+    let finish: ((value: Response) => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(response({ items: [], next_cursor: null }))
+        .mockImplementationOnce(
+          () =>
+            new Promise<Response>((resolve) => {
+              finish = resolve;
+            }),
+        ),
+    );
+    const store = useDeviceInventory();
+    const pending = store.followPairing(DEVICE.device_uuid);
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+    store.clear();
+    finish?.(response(DEVICE));
+    await pending;
+    expect(store.status).toBe("idle");
+    expect(store.devices).toEqual([]);
+  });
   it("shows network failures and invalid200 separately", async () => {
     vi.stubGlobal(
       "fetch",

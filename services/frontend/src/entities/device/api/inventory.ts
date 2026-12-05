@@ -18,7 +18,9 @@ function requestId(value: unknown): string | null {
     ? value.request_id
     : null;
 }
-function failure(status: number, error: unknown): InventoryResult {
+type InventoryFailure = Exclude<InventoryResult, { kind: "ready" }>;
+
+function failure(status: number, error: unknown): InventoryFailure {
   if (status === 401) {
     return {
       kind: "unauthorized",
@@ -77,6 +79,42 @@ export async function fetchInventory(
     return {
       kind: "unavailable",
       message: "Unable to contact the server. Check the connection and retry.",
+      requestId: null,
+    };
+  }
+}
+
+export type DeviceResult =
+  | { kind: "ready"; device: Device }
+  | { kind: "missing" }
+  | InventoryFailure;
+
+export async function fetchDevice(
+  id: string,
+  signal: AbortSignal,
+): Promise<DeviceResult> {
+  try {
+    const client = createManagementClient(globalThis.location.origin);
+    const result = await client.GET("/api/v1/devices/{device_uuid}", {
+      params: { path: { device_uuid: id } },
+      cache: "no-store",
+      signal,
+    });
+    if (result.response.status === 404) {
+      return { kind: "missing" };
+    }
+    if (!result.response.ok) {
+      return failure(result.response.status, result.error);
+    }
+    const device = mapDevice(result.data);
+    if (device.id !== id) {
+      throw new Error("Unexpected device identity");
+    }
+    return { kind: "ready", device };
+  } catch {
+    return {
+      kind: "unavailable",
+      message: "Unable to refresh the device.",
       requestId: null,
     };
   }

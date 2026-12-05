@@ -19,6 +19,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::StreamExt as _;
 use rdc_server_application::{
     DeviceView, Inventory, InventoryPage, OperatingSystem, UseCaseError,
+    activity::{ActivityRepository, HistoryEvent, HistoryItem},
     proxy::{GatewayRequestInput, ProxyControl, ProxyError},
     terminals::{TerminalError, TerminalQueries, TerminalSession, TerminalState},
 };
@@ -80,6 +81,7 @@ pub struct HttpState {
     terminals: Option<Arc<TerminalQueries>>,
     proxy: Option<Arc<ProxyControl>>,
     pairing: Option<Arc<PairingHub>>,
+    activity: Option<Arc<dyn ActivityRepository>>,
 }
 impl HttpState {
     /// Composes a real inventory application and optional explicit service identity.
@@ -92,6 +94,7 @@ impl HttpState {
             terminals: None,
             proxy: None,
             pairing: None,
+            activity: None,
         }
     }
     /// Adds an authorized terminal query service; the caller identity is still verified per request.
@@ -126,6 +129,13 @@ impl HttpState {
     #[must_use]
     pub fn with_pairing(mut self, pairing: Option<Arc<PairingHub>>) -> Self {
         self.pairing = pairing;
+        self
+    }
+
+    /// Exposes the current account's bounded activity without device payloads.
+    #[must_use]
+    pub fn with_activity(mut self, activity: Option<Arc<dyn ActivityRepository>>) -> Self {
+        self.activity = activity;
         self
     }
 
@@ -641,6 +651,70 @@ async fn list_devices(
     }))
 }
 
+#[derive(Serialize, ToSchema)]
+struct ActivityEntry {
+    id: String,
+    recorded_at: String,
+    device_uuid: Option<Uuid>,
+    kind: String,
+    outcome: Option<String>,
+    duration_ms: Option<String>,
+}
+
+impl TryFrom<HistoryItem> for ActivityEntry {
+    type Error = ApiError;
+    fn try_from(item: HistoryItem) -> Result<Self, Self::Error> {
+        let recorded_at = DateTime::<Utc>::from_timestamp_millis(
+            i64::try_from(item.recorded_unix_ms).map_err(|_| ApiError::unavailable())?,
+        )
+        .ok_or_else(ApiError::unavailable)?
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
+        let (kind, outcome, duration_ms) = match item.event {
+            HistoryEvent::Lifecycle(kind) => (kind.key().to_owned(), None, None),
+            HistoryEvent::Operation {
+                operation,
+                outcome,
+                duration_ms,
+            } => (
+                format!("mcp.{}", operation.key()),
+                Some(outcome.key().to_owned()),
+                Some(duration_ms.to_string()),
+            ),
+        };
+        Ok(Self {
+            id: item.id,
+            recorded_at,
+            device_uuid: item.device_uuid.map(DeviceUuid::value),
+            kind,
+            outcome,
+            duration_ms,
+        })
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+struct ActivityPage {
+    items: Vec<ActivityEntry>,
+}
+
+#[utoipa::path(get, path = "/api/v1/activity", operation_id = "recentActivity",
+    responses((status = 200, body = ActivityPage), (status = 401, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
+    security(("browserCookie" = [])))]
+async fn recent_activity(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+) -> Result<Json<ActivityPage>, ApiError> {
+    let actor = state.browser_principal(&headers, false)?;
+    let history = state.activity.as_ref().ok_or_else(ApiError::unavailable)?;
+    let items = history
+        .recent(&actor)
+        .await?
+        .into_iter()
+        .map(ActivityEntry::try_from)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(ActivityPage { items }))
+}
+
 #[utoipa::path(get, path = "/api/v1/devices/{device_uuid}", operation_id = "getDevice",
     params(("device_uuid" = Uuid, Path, description = "Stable device UUID")),
     responses((status = 200, body = DeviceSummary), (status = 400, body = ErrorEnvelope), (status = 401, body = ErrorEnvelope), (status = 404, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
@@ -998,6 +1072,7 @@ async fn unlink_all_devices(
 pub fn router(state: HttpState) -> (Router, OpenApi) {
     let (router, mut api) = OpenApiRouter::<HttpState>::new()
         .routes(routes!(list_devices, unlink_all_devices))
+        .routes(routes!(recent_activity))
         .routes(routes!(get_device))
         .routes(routes!(list_terminals))
         .routes(routes!(get_pairing))

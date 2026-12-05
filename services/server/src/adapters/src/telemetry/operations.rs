@@ -251,6 +251,7 @@ impl Drop for ChannelObservation<'_> {
 fn http_operation(method: &Method, matched: Option<&str>, is_mcp: bool) -> &'static str {
     match (method, matched) {
         (&Method::GET, Some("/api/v1/devices")) => "list_devices",
+        (&Method::GET, Some("/api/v1/activity")) => "recent_activity",
         (&Method::DELETE, Some("/api/v1/devices")) => "unlink_all_devices",
         (&Method::GET, Some("/api/v1/devices/{device_uuid}")) => "get_device",
         (&Method::DELETE, Some("/api/v1/devices/{device_uuid}")) => "unlink_device",
