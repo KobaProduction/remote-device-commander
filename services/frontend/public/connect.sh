@@ -18,20 +18,20 @@ rdc_connect() (
     esac
     command -v curl >/dev/null
     command -v sha256sum >/dev/null
-    work=$(pwd -P)
-    dir="$work/rdc-portable"
-    if [ ! -e "$dir" ]; then mkdir -m 700 "$dir"; fi
-    [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c %u "$dir")" = "$(id -u)" ] || {
-        printf '%s\n' 'Unsafe portable directory.' >&2; exit 1;
+    dir=$(mktemp -d "${TMPDIR:-/tmp}/rdc-portable.XXXXXXXX")
+    tmp="$dir"
+    child=
+    trap 'rm -rf -- "$dir"' EXIT
+    stop() {
+        if [ -n "$child" ]; then
+            kill -TERM "$child" 2>/dev/null || :
+            wait "$child" 2>/dev/null || :
+        fi
+        exit "$1"
     }
-    chmod 700 "$dir"
-    [ ! -L "$dir/rdc-client" ] && { [ ! -e "$dir/rdc-client" ] || [ -f "$dir/rdc-client" ]; }
-    # Keep one stable profile next to the executable, without changing cwd.
-    tmp=$(mktemp -d "$dir/.download.XXXXXXXX")
-    trap 'rm -rf "$tmp"' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
+    trap 'stop 130' INT
+    trap 'stop 143' TERM
+    trap 'stop 129' HUP
     base=https://github.com/KobaProduction/remote-device-commander/releases/download
     curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 -o "$tmp/latest.txt" "$base/nightly/latest.txt"
     tag=$(sed -n '1p' "$tmp/latest.txt")
@@ -47,16 +47,17 @@ rdc_connect() (
     (cd "$tmp" && sha256sum -c selected.sha256)
     chmod 700 "$tmp/$name"
     "$tmp/$name" --self-check
-    # The binary is atomically replaced only after checksum and self-check.
-    mv -f "$tmp/$name" "$dir/rdc-client"
-    rm -rf "$tmp"
-    trap - EXIT
-    printf 'RDC %s — %s\n' "$tag" "$target"
-    # Restore terminal stdin for the client when invoked through curl | sh.
+    mv "$tmp/$name" "$dir/rdc-client"
+    printf 'RDC %s — %s (temporary: %s)\n' "$tag" "$target" "$dir"
     if [ -r /dev/tty ] && ( : </dev/tty ) 2>/dev/null; then
-        "$dir/rdc-client" --portable --server "$server" "$@" </dev/tty
+        "$dir/rdc-client" --portable --temporary --server "$server" "$@" </dev/tty &
     else
-        "$dir/rdc-client" --portable --server "$server" "$@"
+        "$dir/rdc-client" --portable --temporary --server "$server" "$@" </dev/null &
     fi
+    child=$!
+    status=0
+    wait "$child" || status=$?
+    child=
+    exit "$status"
 )
 rdc_connect "$@"

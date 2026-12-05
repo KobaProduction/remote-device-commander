@@ -157,6 +157,14 @@ struct Settings {
     identity: IdentityMode,
     device_uuid: String,
     relink: bool,
+    temporary: bool,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum ConnectionLifetime {
+    #[default]
+    Persistent,
+    Temporary,
 }
 
 #[derive(Default)]
@@ -166,6 +174,7 @@ struct LaunchArguments<'a> {
     enable_http_proxy: bool,
     portable: bool,
     relink: bool,
+    lifetime: ConnectionLifetime,
 }
 
 impl<'a> LaunchArguments<'a> {
@@ -179,6 +188,13 @@ impl<'a> LaunchArguments<'a> {
                     return Err(Error::InvalidArgument);
                 }
                 parsed.mode = mode;
+                continue;
+            }
+            if key == "--temporary" {
+                if parsed.lifetime == ConnectionLifetime::Temporary {
+                    return Err(Error::InvalidArgument);
+                }
+                parsed.lifetime = ConnectionLifetime::Temporary;
                 continue;
             }
             let switch = match key {
@@ -247,6 +263,7 @@ impl<'a> LaunchArguments<'a> {
 fn manage_local(action: profile::LocalAction, args: &LaunchArguments<'_>) -> Result<(), Error> {
     if args.enable_http_proxy
         || args.relink
+        || args.lifetime == ConnectionLifetime::Temporary
         || args
             .values
             .keys()
@@ -268,6 +285,17 @@ fn manage_local(action: profile::LocalAction, args: &LaunchArguments<'_>) -> Res
 impl Settings {
     fn from_arguments(args: &LaunchArguments<'_>) -> Result<Self, Error> {
         if matches!(args.mode, LaunchMode::Local(_)) {
+            return Err(Error::InvalidArgument);
+        }
+        if args.lifetime == ConnectionLifetime::Temporary
+            && (!args.portable
+                || args.relink
+                || args.mode != LaunchMode::Run
+                || args.uses_explicit_identity()
+                || args.get("--config").is_some()
+                || args.get("--data-dir").is_some()
+                || args.get("--legacy-config").is_some())
+        {
             return Err(Error::InvalidArgument);
         }
         if args.get("--legacy-config").is_some()
@@ -329,6 +357,7 @@ impl Settings {
             identity: IdentityMode::Explicit,
             device_uuid: args.required("--device-uuid")?.to_owned(),
             relink: false,
+            temporary: false,
         })
     }
 
@@ -341,6 +370,10 @@ impl Settings {
             args.get("--server"),
             args.get("--file-root"),
         )?;
+        if args.lifetime == ConnectionLifetime::Temporary && !profile.fresh {
+            eprintln!("Temporary mode requires a fresh portable directory.");
+            return Err(Error::InvalidArgument);
+        }
         Ok(Self {
             server: profile.server,
             transport: TransportKind::Wss,
@@ -363,6 +396,7 @@ impl Settings {
             },
             device_uuid: profile.device_uuid,
             relink: args.relink,
+            temporary: args.lifetime == ConnectionLifetime::Temporary,
         })
     }
 }
@@ -790,6 +824,7 @@ async fn prepare_pairing(settings: &Settings, credentials: &TlsCredentials) -> R
         credentials,
         settings.device,
         settings.relink,
+        settings.temporary,
         saved_csr.as_deref(),
         |offer| {
             // One-time code and URL are only displayed locally to the operator.
@@ -960,7 +995,7 @@ pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
             .await
         }
         .await;
-        if settings.mode == LaunchMode::Once || attempt.is_ok() {
+        if settings.temporary || settings.mode == LaunchMode::Once || attempt.is_ok() {
             return attempt;
         }
         reconnect.disconnected(clock.elapsed());

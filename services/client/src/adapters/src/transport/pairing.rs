@@ -73,7 +73,7 @@ fn status(reply: &DevicePairingReply) -> Result<DevicePairingStatus, PairingErro
         .map_err(|_| PairingError::Transport(Error::InvalidArgument))
 }
 
-fn final_result(reply: &DevicePairingReply) -> Result<(), PairingError> {
+fn final_result(reply: &DevicePairingReply, temporary: bool) -> Result<(), PairingError> {
     if reply.pairing_uuid.is_some()
         || !reply.verification_code.is_empty()
         || reply.expires_seconds != 0
@@ -81,7 +81,8 @@ fn final_result(reply: &DevicePairingReply) -> Result<(), PairingError> {
         return Err(PairingError::Transport(Error::InvalidArgument));
     }
     match status(reply)? {
-        DevicePairingStatus::Approved => Ok(()),
+        DevicePairingStatus::Approved if reply.temporary == temporary => Ok(()),
+        DevicePairingStatus::Approved => Err(PairingError::Unsupported),
         DevicePairingStatus::Rejected => Err(PairingError::Rejected),
         DevicePairingStatus::Expired => Err(PairingError::Expired),
         DevicePairingStatus::Disabled => Err(PairingError::Disabled),
@@ -149,6 +150,7 @@ pub async fn pair(
     credentials: &TlsCredentials,
     device: DeviceUuid,
     relink: bool,
+    temporary: bool,
     saved_csr: Option<&[u8]>,
     display: impl FnOnce(Offer),
 ) -> Result<(), PairingError> {
@@ -182,6 +184,7 @@ pub async fn pair(
         None => request(credentials, device).map_err(wrap)?,
     };
     request.relink = relink;
+    request.temporary = temporary;
     tokio::time::timeout(
         Duration::from_secs(5),
         socket.send(Message::Binary(request.encode_to_vec().into())),
@@ -191,12 +194,17 @@ pub async fn pair(
     .map_err(|_| wrap(Error::DeviceUnavailable))?;
     let first = receive(&mut socket, Duration::from_secs(8)).await?;
     if status(&first)? != DevicePairingStatus::Pending {
-        return final_result(&first);
+        return final_result(&first, temporary);
+    }
+    // Old servers ignore the additive request flag; never show a code for
+    // permanent approval when the operator requested temporary authority.
+    if first.temporary != temporary {
+        return Err(PairingError::Unsupported);
     }
     let offer = offer(&first, &origin)?;
     let budget = Duration::from_secs(u64::from(offer.expires_seconds) + 2);
     display(offer);
-    final_result(&receive(&mut socket, budget).await?)
+    final_result(&receive(&mut socket, budget).await?, temporary)
 }
 
 #[cfg(test)]

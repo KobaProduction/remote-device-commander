@@ -13,6 +13,8 @@ pub mod device {
         pub status: i32,
         pub revision: i64,
         pub os: i32,
+        pub temporary_until_ms: Option<i64>,
+        pub temporary_connected: bool,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}

@@ -110,6 +110,7 @@ pub struct DeviceRegistration {
     key: KeyFingerprint,
     status: EnrollmentStatus,
     revision: u64,
+    temporary: bool,
 }
 impl DeviceRegistration {
     /// Creates a pending registration.
@@ -128,7 +129,27 @@ impl DeviceRegistration {
             key,
             status: EnrollmentStatus::Pending,
             revision: 0,
+            temporary: false,
         })
+    }
+    /// Creates a fresh, one-session temporary registration.
+    ///
+    /// # Errors
+    /// Rejects invalid device labels.
+    pub fn pending_temporary(
+        device_uuid: DeviceUuid,
+        label: String,
+        key: KeyFingerprint,
+    ) -> Result<Self, DomainError> {
+        let mut record = Self::pending(device_uuid, label, key)?;
+        record.temporary = true;
+        Ok(record)
+    }
+
+    /// Returns whether the immutable registration lifetime is one session.
+    #[must_use]
+    pub const fn is_temporary(&self) -> bool {
+        self.temporary
     }
     /// Approves the exact enrolled key once.
     ///
@@ -231,7 +252,23 @@ impl DeviceRegistration {
             key,
             status,
             revision,
+            temporary: false,
         })
+    }
+    /// Restores a temporary registration from persisted lifetime metadata.
+    ///
+    /// # Errors
+    /// Rejects invalid labels and state/revision combinations.
+    pub fn restore_temporary(
+        device_uuid: DeviceUuid,
+        label: String,
+        key: KeyFingerprint,
+        status: EnrollmentStatus,
+        revision: u64,
+    ) -> Result<Self, DomainError> {
+        let mut record = Self::restore(device_uuid, label, key, status, revision)?;
+        record.temporary = true;
+        Ok(record)
     }
     /// Returns the stable identity.
     #[must_use]

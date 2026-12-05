@@ -228,6 +228,7 @@ export interface components {
       memory_bytes: string;
       os: string;
       os_version: string;
+      temporary: boolean;
     };
     /** @description Descriptive platform metadata. */
     PlatformDto: {

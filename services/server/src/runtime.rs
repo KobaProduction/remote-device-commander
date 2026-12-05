@@ -183,6 +183,12 @@ async fn configured_registry(ephemeral: bool) -> Result<RegistryPorts, Error> {
                 .await
                 .map_err(|error| format!("registry unavailable: {error:?}"))?,
         );
+        // A temporary connection belongs to exactly one server runtime.
+        // Never revive leases after a server restart.
+        store
+            .retire_all_temporary()
+            .await
+            .map_err(|error| format!("temporary registration retirement failed: {error:?}"))?;
         Ok(RegistryPorts {
             devices: store.clone(),
             access: store.clone(),

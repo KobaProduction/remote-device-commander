@@ -93,7 +93,7 @@ async fn assert_migrations_and_sealed_columns(url: &str) -> Result<(), Box<dyn s
         ))
         .await?
         .ok_or("missing initial migration")?;
-    assert_eq!(migration.try_get::<i64>("", "total")?, 4);
+    assert_eq!(migration.try_get::<i64>("", "total")?, 5);
     database.close().await?;
     Ok(())
 }
@@ -153,6 +153,14 @@ fn confirmed_pairing(
     device_uuid: DeviceUuid,
     principal: &PrincipalRef,
 ) -> Result<rdc_server_application::pairing::ConfirmedPairing, Box<dyn std::error::Error>> {
+    confirmed_pairing_with_lifetime(device_uuid, principal, false)
+}
+
+fn confirmed_pairing_with_lifetime(
+    device_uuid: DeviceUuid,
+    principal: &PrincipalRef,
+    temporary: bool,
+) -> Result<rdc_server_application::pairing::ConfirmedPairing, Box<dyn std::error::Error>> {
     use rdc_server_application::pairing::PendingPairing;
     use std::time::{Duration, Instant};
     let now = Instant::now();
@@ -164,6 +172,7 @@ fn confirmed_pairing(
             csr_sha256: [6; 32],
             os: OperatingSystem::Linux,
             architecture: "x86_64".into(),
+            temporary,
         },
         now + Duration::from_mins(1),
     );
@@ -171,6 +180,76 @@ fn confirmed_pairing(
     pending
         .confirm(principal, now)
         .map_err(|error| mapped(error).into())
+}
+
+#[tokio::test]
+async fn temporary_leases_are_single_use_and_restart_preserves_permanent_devices()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("registry.db").display()
+    );
+    let store = Arc::new(
+        SeaRegistry::connect_with_key(&url, &"a".repeat(64))
+            .await
+            .map_err(mapped)?,
+    );
+    let commands = RegistryCommands::new(store.clone(), Arc::new(Routes));
+    let owner = PrincipalRef::new("issuer-a".into(), "alice".into())?;
+    let permanent = DeviceUuid::new(uuid::Uuid::new_v4())?;
+    let temporary = DeviceUuid::new(uuid::Uuid::new_v4())?;
+    let orphan = DeviceUuid::new(uuid::Uuid::new_v4())?;
+    for (device, transient) in [(permanent, false), (temporary, true), (orphan, true)] {
+        commands
+            .complete_pairing(confirmed_pairing_with_lifetime(device, &owner, transient)?)
+            .await
+            .map_err(mapped)?;
+    }
+    let now = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    assert!(
+        store
+            .claim_temporary(temporary, now)
+            .await
+            .map_err(mapped)?
+    );
+    assert!(
+        !store
+            .claim_temporary(temporary, now)
+            .await
+            .map_err(mapped)?
+    );
+    assert!(
+        store
+            .renew_temporary(temporary, now + 1)
+            .await
+            .map_err(mapped)?
+    );
+    assert!(
+        !store
+            .renew_temporary(temporary, now + 60_002)
+            .await
+            .map_err(mapped)?
+    );
+    store.retire_temporary(temporary).await.map_err(mapped)?;
+    assert!(store.get(temporary).await.map_err(mapped)?.is_none());
+    assert!(!store.permits(&owner, temporary).await.map_err(mapped)?);
+    assert_eq!(
+        commands
+            .complete_pairing(confirmed_pairing_with_lifetime(temporary, &owner, true)?)
+            .await,
+        Err(RegistryError::Conflict)
+    );
+    store.retire_all_temporary().await.map_err(mapped)?;
+    assert!(store.get(orphan).await.map_err(mapped)?.is_none());
+    assert!(!store.permits(&owner, orphan).await.map_err(mapped)?);
+    assert!(store.permits(&owner, permanent).await.map_err(mapped)?);
+    assert!(store.get(permanent).await.map_err(mapped)?.is_some());
+    Ok(())
 }
 
 #[tokio::test]
@@ -703,6 +782,7 @@ async fn sqlite_reopen_preserves_proved_approval_and_current_issuer_scoped_grant
             csr_sha256: [2; 32],
             os: OperatingSystem::Linux,
             architecture: "aarch64".into(),
+            temporary: false,
         })
         .await
         .map_err(mapped)?;

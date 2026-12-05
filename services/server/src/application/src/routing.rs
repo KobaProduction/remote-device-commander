@@ -111,8 +111,17 @@ impl ConnectionLifecycle {
         offer: ConnectionOffer,
     ) -> Result<ConnectionLease, RoutingError> {
         let now = self.clock.unix_ms();
-        let registration_revision = self.verify(device, now).await?;
-        self.connections
+        let (registration_revision, temporary) = self.verify(device, now).await?;
+        if temporary
+            && !self
+                .registry
+                .claim_temporary(device.device_uuid, now)
+                .await?
+        {
+            return Err(RoutingError::Unauthenticated);
+        }
+        let result = self
+            .connections
             .accept(
                 device,
                 registration_revision,
@@ -120,8 +129,11 @@ impl ConnectionLifecycle {
                 now,
                 self.clock.monotonic_ms(),
             )
-            .await
-            .map_err(Into::into)
+            .await;
+        if temporary && result.is_err() {
+            self.registry.retire_temporary(device.device_uuid).await?;
+        }
+        result.map_err(Into::into)
     }
     /// Revalidates an ongoing credential without inventing a client heartbeat.
     ///
@@ -143,13 +155,21 @@ impl ConnectionLifecycle {
             return Err(RoutingError::Unauthenticated);
         }
         let now = self.clock.unix_ms();
-        self.verify(device, now).await?;
+        let (_, temporary) = self.verify(device, now).await?;
         if !self
             .connections
             .heartbeat(lease, now, self.clock.monotonic_ms())
             .await?
         {
             return Err(RoutingError::StaleConnection);
+        }
+        if temporary
+            && !self
+                .registry
+                .renew_temporary(device.device_uuid, now)
+                .await?
+        {
+            return Err(RoutingError::Unauthenticated);
         }
         Ok(())
     }
@@ -158,10 +178,19 @@ impl ConnectionLifecycle {
     /// # Errors
     /// Returns infrastructure failure.
     pub async fn disconnect(&self, lease: ConnectionLease) -> Result<(), RoutingError> {
-        self.connections.close_if_current(lease).await?;
+        let closed = self.connections.close_if_current(lease).await;
+        // A temporary identity can never acquire a replacement route. Retire
+        // even if the route was already closed by a liveness/revocation check.
+        let retired = self.registry.retire_temporary(lease.device_uuid).await;
+        closed?;
+        retired?;
         Ok(())
     }
-    async fn verify(&self, device: VerifiedDevice, now_ms: u64) -> Result<u64, RoutingError> {
+    async fn verify(
+        &self,
+        device: VerifiedDevice,
+        now_ms: u64,
+    ) -> Result<(u64, bool), RoutingError> {
         if now_ms >= device.expires_unix_ms {
             return Err(RoutingError::Unauthenticated);
         }
@@ -175,6 +204,9 @@ impl ConnectionLifecycle {
         {
             return Err(RoutingError::Unauthenticated);
         }
-        Ok(record.registration.revision())
+        Ok((
+            record.registration.revision(),
+            record.registration.is_temporary(),
+        ))
     }
 }

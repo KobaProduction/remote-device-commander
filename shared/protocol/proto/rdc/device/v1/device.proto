@@ -36,6 +36,8 @@ message DevicePairingRequest {
   string client_version = 9;
   // Explicit local request to restore a previously self-removed account grant.
   bool relink = 10;
+  // A fresh one-session registration; never convert an existing identity.
+  bool temporary = 11;
 }
 
 enum DevicePairingStatus {
@@ -55,6 +57,8 @@ message DevicePairingReply {
   // Only transmitted to the proved device, never to the browser preview.
   string verification_code = 3;
   uint32 expires_seconds = 4;
+  // Explicit agreement to temporary lifetime, required before displaying the code.
+  bool temporary = 5;
 }
 
 // The server assigns epoch and generation only after authenticating the device.

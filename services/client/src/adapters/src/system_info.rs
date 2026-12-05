@@ -106,6 +106,7 @@ pub fn pairing_request(csr: Vec<u8>) -> crate::wire::DevicePairingRequest {
             .unwrap_or_default(),
         client_version: info.client_version.into(),
         relink: false,
+        temporary: false,
     }
 }
 

@@ -64,6 +64,7 @@ pub async fn enroll(
             architecture,
             key: verified.key,
             csr_sha256: verified.csr_sha256,
+            temporary: false,
         })
         .await
         .map_err(|e| format!("enrollment rejected: {e:?}"))?;

@@ -94,6 +94,19 @@ pub struct DeviceView {
 pub trait DeviceRegistry: Send + Sync {
     /// Loads one registered device.
     fn get(&self, device_uuid: DeviceUuid) -> PortFuture<'_, Option<RegisteredDevice>>;
+    /// Consume the one allowed control connection of a fresh temporary registration.
+    /// Adapters without temporary support fail closed.
+    fn claim_temporary(&self, _device: DeviceUuid, _now_ms: u64) -> PortFuture<'_, bool> {
+        Box::pin(async { Ok(false) })
+    }
+    /// Renew only a still-live, already claimed temporary registration.
+    fn renew_temporary(&self, _device: DeviceUuid, _now_ms: u64) -> PortFuture<'_, bool> {
+        Box::pin(async { Ok(false) })
+    }
+    /// Retire the temporary registration and its grants; permanent identities are untouched.
+    fn retire_temporary(&self, _device: DeviceUuid) -> PortFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// Current per-device authorization persistence boundary.

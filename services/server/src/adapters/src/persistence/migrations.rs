@@ -9,6 +9,7 @@ impl MigratorTrait for Migrator {
             Box::new(M0002),
             Box::new(M0003),
             Box::new(M0004),
+            Box::new(M0005),
         ]
     }
 }
@@ -224,6 +225,44 @@ impl MigrationTrait for M0004 {
                     .to_owned(),
             )
             .await
+    }
+}
+
+struct M0005;
+impl MigrationName for M0005 {
+    fn name(&self) -> &'static str {
+        "m0005_temporary_device_lifetime"
+    }
+}
+#[async_trait::async_trait]
+impl MigrationTrait for M0005 {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(Alias::new("device_registration"))
+                    .add_column(ColumnDef::new(Alias::new("temporary_until_ms")).big_integer())
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(Alias::new("device_registration"))
+                    .add_column(
+                        ColumnDef::new(Alias::new("temporary_connected"))
+                            .boolean()
+                            .not_null()
+                            .default(false),
+                    )
+                    .to_owned(),
+            )
+            .await
+    }
+    async fn down(&self, _manager: &SchemaManager) -> Result<(), DbErr> {
+        Err(DbErr::Migration(
+            "Temporary device authority must not be downgraded without explicit retirement".into(),
+        ))
     }
 }
 

@@ -19,9 +19,9 @@ async function copyCommand(): Promise<void> {
 <template>
   <details class="panel mb-4">
     <summary class="cursor-pointer font-semibold">Add device</summary>
-    <p class="muted mt-3">On Linux, run this command on a device you control. It downloads the current Nightly for your architecture, checks its SHA-256 and starts the portable client:</p>
+    <p class="muted mt-3">On Linux, run this command on a device you control. It downloads the current Nightly for your architecture, checks its SHA-256 and starts a temporary session in the system temp directory:</p>
     <pre class="mt-2 overflow-auto rounded-md border border-border bg-background p-3 text-sm"><code>{{ command }}</code></pre>
     <div class="mt-2 flex items-center gap-2"><Button type="button" variant="outline" size="sm" @click="copyCommand">Copy command</Button><span role="status" class="muted text-sm">{{ copyState }}</span></div>
-    <p class="muted mt-3 text-sm"><a href="/downloads" class="underline">Download portable binaries and installers</a> for Linux or Windows. Open the link printed by the client, sign in and enter its one-time verification code. The device will appear here after confirmation. No manual UUID or key generation is required. Repeat the command from the same directory to reuse the identity. For manual startup use --portable --server with this site's HTTPS origin. For a removed account link, append --pair to the native client arguments (or use sh -s -- --pair for the hosted launcher).</p>
+    <p class="muted mt-3 text-sm"><a href="/downloads" class="underline">Download portable binaries and installers</a> for Linux or Windows. Open the link printed by the client, sign in and enter its one-time verification code. The device will appear here after confirmation. No manual UUID or key generation is required. Each session uses a fresh identity. Disconnecting retires the device and the launcher removes its temporary files. For permanent access, install the matching system package and configure its service; the installed identity survives restarts.</p>
   </details>
 </template>

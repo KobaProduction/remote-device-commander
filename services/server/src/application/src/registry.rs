@@ -31,6 +31,8 @@ pub struct Enrollment {
     pub os: OperatingSystem,
     /// Descriptive architecture.
     pub architecture: String,
+    /// True only for a new one-session browser pairing.
+    pub temporary: bool,
 }
 /// Registry command failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,8 +110,12 @@ fn pending_record(input: Enrollment) -> Result<(RegisteredDevice, [u8; 32]), Reg
     {
         return Err(RegistryError::Invalid);
     }
-    let registration = DeviceRegistration::pending(input.device_uuid, input.label, input.key)
-        .map_err(|_| RegistryError::Invalid)?;
+    let registration = if input.temporary {
+        DeviceRegistration::pending_temporary(input.device_uuid, input.label, input.key)
+    } else {
+        DeviceRegistration::pending(input.device_uuid, input.label, input.key)
+    }
+    .map_err(|_| RegistryError::Invalid)?;
     Ok((
         RegisteredDevice {
             registration,
@@ -140,6 +146,9 @@ impl RegistryCommands {
     /// # Errors
     /// Rejects invalid metadata, duplicate UUID or unavailable persistence.
     pub async fn enroll(&self, input: Enrollment) -> Result<(), RegistryError> {
+        if input.temporary {
+            return Err(RegistryError::Invalid);
+        }
         let (record, csr_sha256) = pending_record(input)?;
         if !self.store.insert_pending(&record, csr_sha256).await? {
             return Err(RegistryError::Conflict);
@@ -180,6 +189,9 @@ impl RegistryCommands {
         confirmed: crate::pairing::ConfirmedPairing,
     ) -> Result<(), RegistryError> {
         let (enrollment, principal) = confirmed.into_parts();
+        if enrollment.temporary {
+            return Err(RegistryError::Invalid);
+        }
         if self
             .store
             .restore_unlinked(enrollment.device_uuid, enrollment.key, &principal)

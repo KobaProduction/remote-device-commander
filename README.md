@@ -163,12 +163,13 @@ curl -fsSL https://remote-device-commander.koba.nexus/connect.sh | sh
 
 The launcher selects x86-64, ARM64 or ARMv7 hard-float, downloads the current
 Nightly executable over HTTPS, verifies SHA-256 and runs its native self-check
-before starting it in portable mode. Run from a directory you control:
-`rdc-portable/rdc-client` and its private `rdc-data/device.json` remain there.
-Repeat the same command from that directory to update the binary and reuse the
-identity. No package install, sudo, service registration or automatic device
-approval occurs. Open the link printed by the client and confirm the code in
-your signed-in browser. To re-pair, append `-s -- --pair` to the final `sh`.
+before starting a one-session portable connection in a private directory under
+`${TMPDIR:-/tmp}`. Each launch creates a new identity. No installation, sudo
+or automatic approval occurs. Confirm the printed link and code in your
+signed-in browser. Disconnect retires the device; normal exit and handled
+signals clean the temporary files. SIGKILL cannot run local cleanup.
+For permanent access, install the matching native package and enroll the
+system service once; its identity survives restarts.
 Use `sh -s -- --server https://your-rdc-server` for an explicitly selected
 self-hosted instance; the generic binary has no baked-in server origin.
 

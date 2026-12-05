@@ -117,6 +117,7 @@ mod tests {
                 csr_sha256: [2; 32],
                 os: OperatingSystem::Linux,
                 architecture: "x86_64".into(),
+                temporary: false,
             },
             expires_at,
         ))

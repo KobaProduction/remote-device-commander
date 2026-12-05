@@ -25,12 +25,13 @@ async fn reply(socket: &mut WebSocket, reply: DevicePairingReply) -> Result<(), 
     .map_err(|_| TransportError::Unavailable)
 }
 
-fn final_status(status: DevicePairingStatus) -> DevicePairingReply {
+fn final_status(status: DevicePairingStatus, temporary: bool) -> DevicePairingReply {
     DevicePairingReply {
         status: status.into(),
         pairing_uuid: None,
         verification_code: String::new(),
         expires_seconds: 0,
+        temporary,
     }
 }
 
@@ -63,7 +64,7 @@ async fn exchange(
     }
     let request = DevicePairingRequest::decode(bytes).map_err(|_| TransportError::InvalidFrame)?;
     match hub.admit(peer, request).await {
-        Admission::Complete(status) => reply(socket, final_status(status)).await,
+        Admission::Complete(status) => reply(socket, final_status(status, false)).await,
         Admission::Pending(ticket) => wait_for_confirmation(socket, ticket, shutdown).await,
     }
 }
@@ -83,6 +84,7 @@ async fn wait_for_confirmation(
             verification_code: ticket.code.clone(),
             expires_seconds: u32::try_from(LIFETIME.as_secs())
                 .map_err(|_| TransportError::Unavailable)?,
+            temporary: ticket.temporary,
         },
     )
     .await?;
@@ -107,5 +109,5 @@ async fn wait_for_confirmation(
             }
         }
     };
-    reply(socket, final_status(status)).await
+    reply(socket, final_status(status, ticket.temporary)).await
 }

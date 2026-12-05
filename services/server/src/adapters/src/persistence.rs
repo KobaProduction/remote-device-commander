@@ -3,6 +3,7 @@ mod activity;
 mod crypto;
 mod entities;
 mod migrations;
+mod temporary;
 use crypto::FieldCipher;
 use entities::{audit, device, grant};
 use rdc_server_application::{
@@ -114,12 +115,25 @@ impl DeviceRegistry for SeaRegistry {
     fn get(&self, device_uuid: DeviceUuid) -> PortFuture<'_, Option<RegisteredDevice>> {
         Box::pin(async move {
             device::Entity::find_by_id(device_uuid.value().to_string())
+                .filter(temporary::visible()?)
                 .one(&self.db)
                 .await
                 .map_err(|_| UseCaseError::Unavailable)?
                 .map(|model| decode(model, &self.cipher))
                 .transpose()
         })
+    }
+
+    fn claim_temporary(&self, device: DeviceUuid, now_ms: u64) -> PortFuture<'_, bool> {
+        Box::pin(self.update_temporary_lease(device, now_ms, false))
+    }
+
+    fn renew_temporary(&self, device: DeviceUuid, now_ms: u64) -> PortFuture<'_, bool> {
+        Box::pin(self.update_temporary_lease(device, now_ms, true))
+    }
+
+    fn retire_temporary(&self, device: DeviceUuid) -> PortFuture<'_, ()> {
+        Box::pin(self.retire_temporary_device(device))
     }
 }
 impl AccessGrantRepository for SeaRegistry {
@@ -133,7 +147,8 @@ impl AccessGrantRepository for SeaRegistry {
             let mut query = grant::Entity::find()
                 .filter(grant::Column::Issuer.eq(principal.issuer()))
                 .filter(grant::Column::Subject.eq(principal.subject()))
-                .filter(grant::Column::Active.eq(true));
+                .filter(grant::Column::Active.eq(true))
+                .filter(grant::Column::DeviceUuid.in_subquery(temporary::visible_ids()?));
             if let Some(after) = after {
                 query = query.filter(grant::Column::DeviceUuid.gt(after.value().to_string()));
             }
@@ -159,6 +174,7 @@ impl AccessGrantRepository for SeaRegistry {
                 principal.subject().to_owned(),
                 device_uuid.value().to_string(),
             ))
+            .filter(grant::Column::DeviceUuid.in_subquery(temporary::visible_ids()?))
             .one(&self.db)
             .await
             .map_err(|_| UseCaseError::Unavailable)?
@@ -177,6 +193,7 @@ impl AccessGrantRepository for SeaRegistry {
                 principal.subject().to_owned(),
                 device_uuid.value().to_string(),
             ))
+            .filter(grant::Column::DeviceUuid.in_subquery(temporary::visible_ids()?))
             .one(&self.db)
             .await
             .map_err(|_| UseCaseError::Unavailable)?;
@@ -253,6 +270,7 @@ impl RegistryStore for SeaRegistry {
                 .filter(device::Column::DeviceUuid.eq(device_uuid.value().to_string()))
                 .filter(device::Column::Status.eq(approved))
                 .filter(device::Column::KeySha256.eq(key.bytes().to_vec()))
+                .filter(device::Column::TemporaryUntilMs.is_null())
                 .exec(&transaction)
                 .await
                 .map_err(|_| UseCaseError::Unavailable)?;
@@ -526,7 +544,12 @@ fn decode(model: device::Model, cipher: &FieldCipher) -> Result<RegisteredDevice
         4 => EnrollmentStatus::Suspended,
         _ => return Err(UseCaseError::Unavailable),
     };
-    let registration = DeviceRegistration::restore(
+    let restore = if model.temporary_until_ms.is_some() {
+        DeviceRegistration::restore_temporary
+    } else {
+        DeviceRegistration::restore
+    };
+    let registration = restore(
         parse_device(&model.device_uuid)?,
         label,
         key,
@@ -573,6 +596,10 @@ fn encode(
             OperatingSystem::Linux => 2,
             OperatingSystem::Unknown => 0,
         }),
+        temporary_until_ms: Set(temporary::initial_deadline(
+            record.registration.is_temporary(),
+        )?),
+        temporary_connected: Set(false),
     })
 }
 async fn write_audit<C: ConnectionTrait>(

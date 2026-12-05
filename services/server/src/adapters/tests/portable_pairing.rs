@@ -630,3 +630,55 @@ async fn online_pairing_and_unlink_preserve_other_account_and_device_identity() 
     assert_eq!(fs::read(&profile)?, identity);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires a freshly built native client specified by RDC_E2E_CLIENT_BINARY"]
+async fn temporary_pairing_disappears_after_disconnect() -> TestResult<()> {
+    let source = PathBuf::from(std::env::var("RDC_E2E_CLIENT_BINARY")?);
+    let directory = tempfile::tempdir()?;
+    let binary = directory.path().join(if cfg!(windows) {
+        "rdc-client.exe"
+    } else {
+        "rdc-client"
+    });
+    fs::copy(source, &binary)?;
+    fs::create_dir(directory.path().join("launch-work"))?;
+    let f = fixture(directory.path()).await?;
+    let mut client = start_client_with_mode(
+        directory.path(),
+        &binary,
+        &f.origin,
+        &["--temporary"],
+        false,
+    )?;
+    let (pairing, code) = offer(directory.path(), &mut client).await?;
+    let (_, preview) = f
+        .request(
+            "GET",
+            &format!("/api/v1/pairings/{pairing}"),
+            Some(&f.owner),
+            false,
+            None,
+        )
+        .await?;
+    assert_eq!(preview["temporary"], true);
+    let path = approve(&f, &pairing, &code).await?;
+    wait_online(&f, &path, &f.owner).await?;
+    assert!(client.0.try_wait()?.is_none());
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let (status, _) = f.request("GET", &path, Some(&f.owner), false, None).await?;
+            if status == StatusCode::NOT_FOUND {
+                return Ok::<(), Box<dyn std::error::Error>>(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    let (_, inventory) = f
+        .request("GET", "/api/v1/devices", Some(&f.owner), false, None)
+        .await?;
+    assert_eq!(inventory["items"], json!([]));
+    Ok(())
+}

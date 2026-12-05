@@ -70,6 +70,7 @@ async function confirm(): Promise<void> {
           <dt>CPU</dt><dd>{{ preview.cpu_model || "Unavailable" }} · {{ preview.logical_cpus || "Unknown" }} logical CPUs</dd>
           <dt>RAM (bytes)</dt><dd>{{ preview.memory_bytes === "0" ? "Unavailable" : preview.memory_bytes }}</dd>
           <dt>Client version</dt><dd>{{ preview.client_version }}</dd>
+          <dt>Connection</dt><dd>{{ preview.temporary ? "Temporary (one session)" : "Permanent" }}</dd>
         </dl>
         <p class="muted text-sm">Confirm only a device you control. Registration grants this account remote terminal and file access under the client’s OS permissions.</p>
         <form class="space-y-3" @submit.prevent="confirm">

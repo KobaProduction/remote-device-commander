@@ -151,7 +151,9 @@ class LauncherTests(unittest.TestCase):
         self.work = self.root / "work"
         self.work.mkdir()
         self.log = self.root / "invocations"
-        self.environment = dict(os.environ, PATH=str(self.bin) + ":" + os.environ["PATH"],
+        self.tmp = self.root / "tmp"
+        self.tmp.mkdir()
+        self.environment = dict(os.environ, TMPDIR=str(self.tmp), PATH=str(self.bin) + ":" + os.environ["PATH"],
                                 RDC_FIXTURE_ASSETS=str(self.assets), RDC_FIXTURE_LOG=str(self.log),
                                 RDC_FIXTURE_ARCH="x86_64")
         self.executable(self.bin / "uname", '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo "$RDC_FIXTURE_ARCH";; esac\n')
@@ -180,7 +182,7 @@ cp "$RDC_FIXTURE_ASSETS/$name" "$out"
         self.executable(path, """#!/bin/sh
 set -eu
 if [ "$1" = --self-check ]; then exit 0; fi
-printf '%s\n' "$*" >> "$RDC_FIXTURE_LOG"
+printf '%s\n' "$(dirname "$0")" "$*" >> "$RDC_FIXTURE_LOG"
 """)
         (self.assets / f"{PREFIX}-SHA256SUMS").write_text(
             f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {name}\n")
@@ -188,7 +190,7 @@ printf '%s\n' "$*" >> "$RDC_FIXTURE_LOG"
 
     def launch(self, arch="x86_64"):
         return subprocess.run(
-            ["sh", str(ROOT / "services/frontend/public/connect.sh"), "--once"],
+            ["sh", str(ROOT / "services/frontend/public/connect.sh")],
             cwd=self.work, env=dict(self.environment, RDC_FIXTURE_ARCH=arch),
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
 
@@ -199,22 +201,21 @@ printf '%s\n' "$*" >> "$RDC_FIXTURE_LOG"
             path = self.asset(target)
             result = self.launch(arch)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual((self.work / "rdc-portable/rdc-client").read_bytes(),
-                             path.read_bytes())
-        self.assertEqual(self.log.read_text().splitlines(), [
-            "--portable --server https://remote-device-commander.koba.nexus --once"] * 3)
-        self.assertFalse(list((self.work / "rdc-portable").glob(".download.*")))
+            self.assertFalse(list(self.tmp.iterdir()))
+            self.assertFalse(list(self.work.iterdir()))
+        lines = self.log.read_text().splitlines()
+        self.assertEqual(lines[1::2], [
+            "--portable --temporary --server https://remote-device-commander.koba.nexus"] * 3)
+        self.assertEqual(len(set(lines[::2])), 3)
+        self.assertTrue(all(Path(path).parent == self.tmp for path in lines[::2]))
 
     def test_bad_checksum_does_not_replace_or_run(self):
         path = self.asset("x86_64-unknown-linux-musl")
         self.assertEqual(self.launch().returncode, 0)
-        installed = self.work / "rdc-portable/rdc-client"
-        before = installed.read_bytes()
         path.write_bytes(b"corrupted")
         self.assertNotEqual(self.launch().returncode, 0)
-        self.assertEqual(installed.read_bytes(), before)
-        self.assertEqual(len(self.log.read_text().splitlines()), 1)
-        self.assertFalse(list(installed.parent.glob(".download.*")))
+        self.assertEqual(len(self.log.read_text().splitlines()), 2)
+        self.assertFalse(list(self.tmp.iterdir()))
 
     def test_reject_invalid_pointer_and_unsupported_architecture(self):
         (self.assets / "latest.txt").write_text("../stable\n")
@@ -222,12 +223,12 @@ printf '%s\n' "$*" >> "$RDC_FIXTURE_LOG"
         self.assertNotEqual(self.launch("mips").returncode, 0)
         self.assertFalse(self.log.exists())
 
-    def test_reject_symlinked_destination(self):
+    def test_existing_directory_is_untouched(self):
         self.asset("x86_64-unknown-linux-musl")
         (self.work / "rdc-portable").symlink_to(self.assets, target_is_directory=True)
-        self.assertNotEqual(self.launch().returncode, 0)
-        self.assertFalse(self.log.exists())
-
+        self.assertEqual(self.launch().returncode, 0)
+        self.assertTrue((self.work / "rdc-portable").is_symlink())
+        self.assertFalse(list(self.tmp.iterdir()))
 
 
 class PublicationTests(unittest.TestCase):
@@ -265,6 +266,9 @@ def fail(message):
     sys.exit(1)
 if args[:1] == ["api"]:
     if "-i" in args:
+        if args[-1].endswith("/git/ref/tags/nightly") and tag.exists():
+            print("HTTP/2.0 200 OK")
+            sys.exit(0)
         print("HTTP/2.0 404 Not Found")
         sys.exit(1)
     if "PATCH" in args:

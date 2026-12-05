@@ -37,6 +37,7 @@ pub struct PairingPreview {
     memory_bytes: String,
     logical_cpus: u32,
     client_version: String,
+    temporary: bool,
 }
 
 struct Entry {
@@ -66,6 +67,7 @@ pub(crate) struct Ticket {
     hub: Arc<PairingHub>,
     pub(crate) uuid: uuid::Uuid,
     pub(crate) code: String,
+    pub(crate) temporary: bool,
     pub(crate) result: oneshot::Receiver<DevicePairingStatus>,
 }
 
@@ -103,6 +105,7 @@ fn preview(peer: VerifiedDevice, request: &DevicePairingRequest) -> Option<Pairi
         memory_bytes: request.memory_bytes.to_string(),
         logical_cpus: request.logical_cpus,
         client_version: request.client_version.clone(),
+        temporary: request.temporary,
     })
 }
 
@@ -141,9 +144,14 @@ impl PairingHub {
         request: DevicePairingRequest,
     ) -> Admission {
         use DevicePairingStatus as S;
+        if request.temporary && request.relink {
+            return Admission::Complete(S::Rejected);
+        }
         let relink = match self.registry.get(peer.device_uuid).await {
             Ok(Some(record)) => {
-                if record.registration.key() != peer.key
+                if request.temporary
+                    || record.registration.is_temporary()
+                    || record.registration.key() != peer.key
                     || record.registration.status() != EnrollmentStatus::Approved
                 {
                     return Admission::Complete(S::Rejected);
@@ -179,6 +187,7 @@ impl PairingHub {
             architecture: preview.architecture.clone(),
             key: peer.key,
             csr_sha256: csr.csr_sha256,
+            temporary: request.temporary,
         };
         self.insert(enrollment, preview, relink)
             .map_or_else(Admission::Complete, Admission::Pending)
@@ -205,6 +214,7 @@ impl PairingHub {
             return Err(S::Busy);
         }
         let (sender, receiver) = oneshot::channel();
+        let temporary = preview.temporary;
         entries.insert(
             uuid,
             Entry {
@@ -221,6 +231,7 @@ impl PairingHub {
             hub: Arc::clone(self),
             uuid,
             code,
+            temporary,
             result: receiver,
         })
     }

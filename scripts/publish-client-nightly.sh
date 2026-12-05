@@ -75,16 +75,16 @@ for path in "$source_dir"/*; do
     jq -e --arg name "$filename" --argjson size "$size" \
         'any(.assets[]; .name == $name and .size == $size)' "$tmp/uploaded.json" >/dev/null
 done
-# Update only the rolling nightly tag; never move a stable tag.
-# First creation can be a draft whose tag is not yet materialized.
-if ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" \
-    -f sha="$GITHUB_SHA" -F force=true > "$tmp/tag-response" 2>"$tmp/tag-error"; then
-    if ! grep -q 'HTTP 404' "$tmp/tag-error"; then
-        cat "$tmp/tag-error" >&2
-        exit 1
-    fi
+# Check existence before PATCH: GitHub can return 422 for a missing ref.
+if gh api -i "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" > "$tmp/tag-response" 2>&1; then
+    gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" \
+        -f sha="$GITHUB_SHA" -F force=true >/dev/null
+elif grep -Eq '^HTTP/[^ ]+ 404([[:space:]]|$)' "$tmp/tag-response"; then
     gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
         -f ref=refs/tags/nightly -f sha="$GITHUB_SHA" >/dev/null
+else
+    cat "$tmp/tag-response" >&2
+    exit 1
 fi
 printf '%s\n%s\n' "$prefix" "$run_number" > "$tmp/latest.txt"
 gh release upload nightly "$tmp/latest.txt" --clobber

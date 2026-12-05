@@ -862,7 +862,8 @@
           "cpu_model",
           "memory_bytes",
           "logical_cpus",
-          "client_version"
+          "client_version",
+          "temporary"
         ],
         "properties": {
           "architecture": {
@@ -893,6 +894,9 @@
           },
           "os_version": {
             "type": "string"
+          },
+          "temporary": {
+            "type": "boolean"
           }
         }
       },

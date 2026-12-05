@@ -22,7 +22,7 @@ use no-store and no-referrer; callback access logs omit query and Referer.
 
 The generated OpenAPI includes browser-session-only pairing operations.
 `GET /api/v1/pairings/{pairing_uuid}` returns the pending device preview
-without its one-time code. `POST /api/v1/pairings/{pairing_uuid}/confirm`
+without its one-time code, including the immutable `temporary` lifetime flag. `POST /api/v1/pairings/{pairing_uuid}/confirm`
 requires the exact configured Origin, the session CSRF header and JSON
 `{"verification_code":"…"}`. Only confirmation consumes the transaction and
 commits an approved device and account grant. The confirmation response is

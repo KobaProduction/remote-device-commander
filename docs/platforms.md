@@ -43,6 +43,8 @@ Configured WSS startup reuses the saved identity. A bare
 `%LOCALAPPDATA%/rdc-client` on Windows. The executable launched with
 `--portable` instead selects `rdc-data` beside its actual executable
 path, not the current directory. Alternatively use `--data-dir PATH`.
+The hosted Linux launcher uses a fresh `mktemp` directory under `${TMPDIR:-/tmp}` and passes `--portable --temporary`. This mode is one connection only, never reuses a profile or reconnects, and requires explicit browser confirmation. Normal exit and handled signals remove launcher-owned files; abrupt SIGKILL may leave local files for OS cleanup. The permanent package/service and manually launched durable portable profiles are unaffected.
+
 The two directory selectors are mutually exclusive. If the selected profile
 is absent, the interactive client prompts for the server HTTPS origin;
 automation passes `--server HTTPS_ORIGIN` (or the exact control WSS URL).
