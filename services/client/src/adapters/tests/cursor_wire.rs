@@ -81,15 +81,16 @@ fn evicted_cursor_has_required_gap_detail_and_future_cursor_is_invalid() -> Resu
         },
     )?;
     let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if device.terminal(route, session)?.retained_base > 0 {
-            break;
+    let completed = loop {
+        let snapshot = device.terminal(route, session)?;
+        if snapshot.output_complete && snapshot.retained_base > 0 {
+            break snapshot;
         }
         if Instant::now() >= deadline {
             return Err(Error::DeadlineExceeded);
         }
         std::thread::sleep(Duration::from_millis(20));
-    }
+    };
     let gap = failure(wire_terminal::dispatch(
         &mut device,
         read(route, session, 0),
@@ -99,7 +100,8 @@ fn evicted_cursor_has_required_gap_detail_and_future_cursor_is_invalid() -> Resu
     assert!(
         matches!(gap.detail,Some(wire::failure::Detail::CursorGap(detail)) if detail.requested==0 && detail.requested<detail.retained_base && detail.retained_base<=detail.end)
     );
-    let future = device.terminal(route, session)?.output_end + 1;
+    // Only a fully drained PTY has a stable exclusive output boundary.
+    let future = completed.output_end + 1;
     let invalid = failure(wire_terminal::dispatch(
         &mut device,
         read(route, session, future),
