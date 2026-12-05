@@ -19,6 +19,8 @@ pub enum FileError {
     ResourceExhausted,
     /// A mutation may have executed without a final response.
     OutcomeIndeterminate,
+    /// The destination exists without overwrite permission, or a transfer conflicts.
+    TransferConflict,
     /// The transferred bytes do not match the announced file digest.
     IntegrityMismatch,
     /// Infrastructure or data transport failed.

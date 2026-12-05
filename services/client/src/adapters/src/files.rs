@@ -181,7 +181,7 @@ impl Files {
         overwrite: bool,
     ) -> Result<TransferUuid, Error> {
         self.expire();
-        if declared > MAX_FILE || self.uploads.len() >= 4 {
+        if declared > MAX_FILE || self.uploads.len() + self.downloads.len() >= 4 {
             return Err(Error::ResourceExhausted);
         }
         let path = relative(path)?;
@@ -300,7 +300,10 @@ impl Files {
             upload
                 .parent
                 .hard_link(&upload.temporary, &upload.parent, &upload.destination)
-                .map_err(|_| Error::TransferConflict)?;
+                .map_err(|error| match error.kind() {
+                    std::io::ErrorKind::AlreadyExists => Error::TransferConflict,
+                    _ => Error::OutcomeIndeterminate,
+                })?;
         }
         Ok(())
     }

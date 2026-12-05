@@ -196,6 +196,24 @@ class Scenario {
     await this.download('cwd-fixture.bin',payload);
     console.log('PASS native first-run identity, cross-process profile lock, cwd and binary file transfer');
   }
+  async fileConflictChecks() {
+    const path='cwd-fixture.bin', original=bytes(join(this.work,path));
+    const replacement=Buffer.from([0,255,42,128,17,0]);
+    const conflict=await this.rawTool('upload_file',{path,data_base64:encode(replacement),overwrite:false});
+    assert.equal(conflict.isError,true);
+    assert.equal(conflict.content[0].text,'TRANSFER_CONFLICT');
+    equalFile(join(this.work,path),original);
+    await this.download(path,original);
+    assert.equal((await this.inventory()).connectivity,'online');
+    const invalid=await this.rawTool('upload_file',{path:'../forbidden.bin',data_base64:encode(replacement),overwrite:false});
+    assert.equal(invalid.isError,true);
+    assert.equal(invalid.content[0].text,'INVALID_ARGUMENT');
+    const written=await this.tool('upload_file',{path,data_base64:encode(replacement),overwrite:true});
+    assert.equal(written.published,true);
+    equalFile(join(this.work,path),replacement);
+    await this.download(path,replacement);
+    console.log('PASS typed file conflict and invalid path, no-clobber integrity, explicit overwrite and unchanged route');
+  }
   async terminalChecks() {
     let page=await this.tool('start_process',{command:"timeout --foreground 8 /bin/sh -c 'printf READY; read line; printf \"RESULT:%s\\n\" \"$line\"; exit 7'",timeout_ms:1000});
     assert.equal(page.device_id,this.device); assert.equal(page.state,'running');
@@ -403,7 +421,7 @@ async function main() {
     http=makeHttp(); const sse=await listen(http.server);
     edge=makeEdge(fixture.root,wss); const tlsPort=await listen(edge.server);
     const scenario=new Scenario(fixture,mgmt,wss,mcp,tlsPort,sse,http,env);
-    await scenario.prepare(); await scenario.terminalChecks(); await scenario.proxyChecks();
+    await scenario.prepare(); await scenario.fileConflictChecks(); await scenario.terminalChecks(); await scenario.proxyChecks();
     await scenario.portableLifecycle(); await scenario.serviceLifecycle(); await scenario.adminLifecycle();
     console.log('ALL LIVE E2E CHECKS PASSED');
   } catch(error) { fixture.logs(); throw error; }

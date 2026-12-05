@@ -168,13 +168,7 @@ impl DataDownloadGateway {
             )
             .await
             .map_err(control_error)?;
-        if result.state == i32::from(v1::OperationState::Indeterminate) {
-            return Err(FileError::OutcomeIndeterminate);
-        }
-        if result.state != i32::from(v1::OperationState::Completed) {
-            return Err(FileError::Unavailable);
-        }
-        let Some(v1::command_result::Result::Transfer(status)) = result.result else {
+        let v1::command_result::Result::Transfer(status) = final_file_result(result)? else {
             return Err(FileError::Unavailable);
         };
         if status.state != i32::from(v1::TransferState::Active)
@@ -222,13 +216,7 @@ impl DataDownloadGateway {
             )
             .await
             .map_err(control_error)?;
-        if result.state == i32::from(v1::OperationState::Indeterminate) {
-            return Err(FileError::OutcomeIndeterminate);
-        }
-        if result.state != i32::from(v1::OperationState::Completed) {
-            return Err(FileError::Unavailable);
-        }
-        let Some(v1::command_result::Result::Transfer(status)) = result.result else {
+        let v1::command_result::Result::Transfer(status) = final_file_result(result)? else {
             return Err(FileError::Unavailable);
         };
         if status.direction != i32::from(v1::TransferDirection::Upload)
@@ -313,15 +301,10 @@ impl DataDownloadGateway {
             )
             .await
             .map_err(control_error)?;
-        if response.state == i32::from(v1::OperationState::Indeterminate) {
-            return Err(FileError::OutcomeIndeterminate);
-        }
-        if response.state != i32::from(v1::OperationState::Completed)
-            || !matches!(
-                response.result,
-                Some(v1::command_result::Result::Acknowledged(_))
-            )
-        {
+        if !matches!(
+            final_file_result(response)?,
+            v1::command_result::Result::Acknowledged(_)
+        ) {
             return Err(FileError::Unavailable);
         }
         // Publication may have completed before access was revoked.
@@ -363,6 +346,34 @@ impl FileTransferPort for DataDownloadGateway {
                 .await
         })
     }
+}
+
+fn final_file_result(result: v1::CommandResult) -> Result<v1::command_result::Result, FileError> {
+    use v1::{ErrorCode, OperationState, command_result::Result as Reply};
+    if result.state == i32::from(OperationState::Indeterminate) {
+        return Err(FileError::OutcomeIndeterminate);
+    }
+    if result.state != i32::from(OperationState::Completed) {
+        return Err(match result.result {
+            Some(Reply::Failure(failure)) => match ErrorCode::try_from(failure.code) {
+                Ok(ErrorCode::InvalidArgument) => FileError::InvalidInput,
+                Ok(ErrorCode::NotFound | ErrorCode::AccessDenied | ErrorCode::SessionNotFound) => {
+                    FileError::NotFound
+                }
+                Ok(ErrorCode::DeviceUnavailable | ErrorCode::StaleConnection) => {
+                    FileError::DeviceUnavailable
+                }
+                Ok(ErrorCode::CapabilityDisabled) => FileError::CapabilityDisabled,
+                Ok(ErrorCode::ResourceExhausted) => FileError::ResourceExhausted,
+                Ok(ErrorCode::OutcomeIndeterminate) => FileError::OutcomeIndeterminate,
+                Ok(ErrorCode::TransferConflict) => FileError::TransferConflict,
+                Ok(ErrorCode::IntegrityMismatch) => FileError::IntegrityMismatch,
+                _ => FileError::Unavailable,
+            },
+            _ => FileError::Unavailable,
+        });
+    }
+    result.result.ok_or(FileError::Unavailable)
 }
 
 fn control_error(error: GatewayIssueError) -> FileError {
@@ -407,6 +418,47 @@ async fn receive_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_command_failures_preserve_typed_codes_and_uncertain_outcomes() {
+        use v1::{ErrorCode, OperationState, command_result::Result as Reply};
+        let cases = [
+            (ErrorCode::InvalidArgument, FileError::InvalidInput),
+            (ErrorCode::NotFound, FileError::NotFound),
+            (ErrorCode::AccessDenied, FileError::NotFound),
+            (ErrorCode::SessionNotFound, FileError::NotFound),
+            (ErrorCode::DeviceUnavailable, FileError::DeviceUnavailable),
+            (ErrorCode::StaleConnection, FileError::DeviceUnavailable),
+            (ErrorCode::CapabilityDisabled, FileError::CapabilityDisabled),
+            (ErrorCode::ResourceExhausted, FileError::ResourceExhausted),
+            (
+                ErrorCode::OutcomeIndeterminate,
+                FileError::OutcomeIndeterminate,
+            ),
+            (ErrorCode::TransferConflict, FileError::TransferConflict),
+            (ErrorCode::IntegrityMismatch, FileError::IntegrityMismatch),
+            (ErrorCode::Internal, FileError::Unavailable),
+        ];
+        for (code, expected) in cases {
+            let result = v1::CommandResult {
+                state: OperationState::Failed.into(),
+                result: Some(Reply::Failure(v1::Failure {
+                    code: code.into(),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            };
+            assert_eq!(final_file_result(result).err(), Some(expected));
+        }
+        let result = v1::CommandResult {
+            state: OperationState::Indeterminate.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            final_file_result(result).err(),
+            Some(FileError::OutcomeIndeterminate)
+        );
+    }
 
     #[tokio::test]
     async fn rejects_mismatched_offsets_before_exposing_any_bytes() {

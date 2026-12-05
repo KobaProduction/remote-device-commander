@@ -468,6 +468,140 @@ async fn grant_incarnation_survives_reopen_but_not_unlink_or_admin_regrant()
     Ok(())
 }
 
+#[tokio::test]
+async fn consistent_sqlite_backup_restores_identity_grants_and_history()
+-> Result<(), Box<dyn std::error::Error>> {
+    use rdc_server_application::activity::{
+        ActivityRepository, OperationKind, OperationOutcome, OperationRecord,
+    };
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("registry.db");
+    let snapshot = directory.path().join("backup.db");
+    let url = format!("sqlite://{}?mode=rwc", source.display());
+    let restored_url = format!("sqlite://{}?mode=rw", snapshot.display());
+    let root = "a".repeat(64);
+    let store = Arc::new(
+        SeaRegistry::connect_with_key(&url, &root)
+            .await
+            .map_err(mapped)?,
+    );
+    let commands = RegistryCommands::new(store.clone(), Arc::new(Routes));
+    let owner = PrincipalRef::new("issuer-a".into(), "owner".into())?;
+    let other = PrincipalRef::new("issuer-b".into(), "owner".into())?;
+    let admin = Administrator::verified(PrincipalRef::new("fixture".into(), "admin".into())?);
+    let active = DeviceUuid::new(uuid::Uuid::new_v4())?;
+    let unlinked = DeviceUuid::new(uuid::Uuid::new_v4())?;
+    let revoked = DeviceUuid::new(uuid::Uuid::new_v4())?;
+    let temporary = DeviceUuid::new(uuid::Uuid::new_v4())?;
+    for (device, transient) in [
+        (active, false),
+        (unlinked, false),
+        (revoked, false),
+        (temporary, true),
+    ] {
+        commands
+            .complete_pairing(confirmed_pairing_with_lifetime(device, &owner, transient)?)
+            .await
+            .map_err(mapped)?;
+    }
+    commands
+        .grant(&admin, &other, active, true)
+        .await
+        .map_err(mapped)?;
+    commands
+        .grant(&admin, &other, active, false)
+        .await
+        .map_err(mapped)?;
+    commands.unlink(&owner, unlinked).await.map_err(mapped)?;
+    commands.revoke(&admin, revoked).await.map_err(mapped)?;
+    let incarnation = active_grant(&store, &owner, active).await?;
+    let audit_count = store.audit_count().await.map_err(mapped)?;
+    store
+        .append(
+            &owner,
+            OperationRecord {
+                operation: OperationKind::StartProcess,
+                device_uuid: Some(active),
+                outcome: OperationOutcome::Ok,
+                duration_ms: 17,
+            },
+        )
+        .await
+        .map_err(mapped)?;
+
+    // A consistent SQLite snapshot includes committed WAL data even with
+    // other connections open. Never copy just the active main DB file.
+    let connection = Database::connect(&url).await?;
+    connection
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "VACUUM INTO ?",
+            [snapshot.to_string_lossy().into_owned().into()],
+        ))
+        .await?;
+    connection.close().await?;
+    let restored = SeaRegistry::connect_with_key(&restored_url, &root)
+        .await
+        .map_err(mapped)?;
+    assert_eq!(restored.audit_count().await.map_err(mapped)?, audit_count);
+    assert_eq!(active_grant(&restored, &owner, active).await?, incarnation);
+    assert!(!restored.permits(&other, active).await.map_err(mapped)?);
+    assert!(!restored.permits(&owner, unlinked).await.map_err(mapped)?);
+    assert_restored_registrations(&restored, active, revoked).await?;
+    let stats = restored
+        .usage_stats(&owner, Some(active))
+        .await
+        .map_err(mapped)?;
+    assert_eq!(stats.counts.total(), 1);
+    assert_eq!(stats.counts.mean_duration_ms(), Some(17));
+    assert_eq!(
+        restored
+            .usage_stats(&other, None)
+            .await
+            .map_err(mapped)?
+            .counts
+            .total(),
+        0
+    );
+
+    // Normal startup retires temporary registrations, including restored ones.
+    restored.retire_all_temporary().await.map_err(mapped)?;
+    assert!(restored.get(temporary).await.map_err(mapped)?.is_none());
+    assert!(!restored.permits(&owner, temporary).await.map_err(mapped)?);
+    assert!(restored.permits(&owner, active).await.map_err(mapped)?);
+    assert!(store.get(temporary).await.map_err(mapped)?.is_some());
+    restored.close().await.map_err(mapped)?;
+    assert_incorrect_key_denied(&restored_url, active).await?;
+    Ok(())
+}
+
+async fn assert_restored_registrations(
+    store: &SeaRegistry,
+    active: DeviceUuid,
+    revoked: DeviceUuid,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let device = store
+        .get(active)
+        .await
+        .map_err(mapped)?
+        .ok_or("missing restored identity")?;
+    assert_eq!(device.registration.status(), EnrollmentStatus::Approved);
+    assert_eq!(device.registration.key(), KeyFingerprint::new([5; 32]));
+    assert_eq!(device.registration.label(), "paired device");
+    assert_eq!(device.architecture, "x86_64");
+    assert_eq!(
+        store
+            .get(revoked)
+            .await
+            .map_err(mapped)?
+            .ok_or("missing revocation")?
+            .registration
+            .status(),
+        EnrollmentStatus::Revoked
+    );
+    Ok(())
+}
+
 async fn active_grant(
     store: &SeaRegistry,
     principal: &PrincipalRef,

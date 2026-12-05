@@ -242,6 +242,7 @@ fn file_error(error: FileError) -> &'static str {
         FileError::CapabilityDisabled => "CAPABILITY_DISABLED",
         FileError::ResourceExhausted => "RESOURCE_EXHAUSTED",
         FileError::OutcomeIndeterminate => "OUTCOME_INDETERMINATE",
+        FileError::TransferConflict => "TRANSFER_CONFLICT",
         FileError::IntegrityMismatch => "INTEGRITY_MISMATCH",
         FileError::Unavailable => "UNAVAILABLE",
     }

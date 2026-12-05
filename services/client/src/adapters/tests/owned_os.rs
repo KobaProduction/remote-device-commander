@@ -187,6 +187,56 @@ fn wrong_integrity_and_unapproved_overwrite_never_publish() -> Result<(), Error>
 }
 
 #[test]
+fn upload_and_download_share_one_bounded_transfer_budget() -> Result<(), Error> {
+    let root = fixture()?;
+    std::fs::write(root.path().join("source.bin"), b"fixture").map_err(|_| Error::Io)?;
+    let mut files = Files::open(root.path())?;
+    let digest: [u8; 32] = Sha256::digest(b"fixture").into();
+    let mut downloads = Vec::new();
+    for _ in 0..4 {
+        downloads.push(files.begin_download("source.bin")?.0);
+    }
+    assert_eq!(
+        files.begin_upload("destination.bin", 7, digest, false),
+        Err(Error::ResourceExhausted)
+    );
+    files.cancel(downloads[0])?;
+    let upload = files.begin_upload("destination.bin", 7, digest, false)?;
+    assert!(matches!(
+        files.begin_download("source.bin"),
+        Err(Error::ResourceExhausted)
+    ));
+    files.cancel(upload)?;
+    assert!(files.begin_download("source.bin").is_ok());
+    Ok(())
+}
+
+#[test]
+fn concurrent_destination_creator_cannot_be_overwritten() -> Result<(), Error> {
+    let root = fixture()?;
+    let mut files = Files::open(root.path())?;
+    let digest: [u8; 32] = Sha256::digest(b"new").into();
+    let transfer = files.begin_upload("existing.bin", 3, digest, false)?;
+    files.write_chunk(transfer, 0, b"new")?;
+    std::fs::write(root.path().join("existing.bin"), b"original").map_err(|_| Error::Io)?;
+    assert_eq!(
+        files.complete_upload(transfer),
+        Err(Error::TransferConflict)
+    );
+    assert_eq!(
+        std::fs::read(root.path().join("existing.bin")).map_err(|_| Error::Io)?,
+        b"original"
+    );
+    assert_eq!(
+        std::fs::read_dir(root.path())
+            .map_err(|_| Error::Io)?
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
 fn bounded_download_reads_pinned_binary_file_without_reopening_path() -> Result<(), Error> {
     let root = fixture()?;
     let payload = [0_u8, 255, 13, 0, 128, 127, 4];

@@ -168,6 +168,30 @@ parameters, browser storage or logs. Verify the actual resolved collector
 endpoint from inside the server resource, not merely the existence of the
 variable.
 
+## SQLite backup and recovery
+
+For a running SQLite registry, take a consistent snapshot with the SQLite backup
+API or `VACUUM INTO` to a new file in a private, operator-owned directory.
+Do not copy only the active database file while WAL writes are possible. Protect
+the snapshot like the live registry; keep the existing encryption root available
+through its protected secret store, separately from the snapshot.
+
+Restore to an isolated database path first, with the original encryption root,
+and check integrity, migrations, approved identities, grant incarnations,
+revoked/unlinked access, audit and activity. Normal startup retires temporary
+registrations and uses a fresh routing epoch. A snapshot represents its capture
+time: before reopening ingress, reconcile all later device revocations, grant
+withdrawals and identity changes from authoritative records. If that cannot be
+done, keep affected devices denied. Never attach a second live writer to the
+production volume or restore over an active database/WAL pair. Quiesce the service,
+preserve its existing state for rollback, and switch to the checked restored
+database only under operator control.
+
+The persistence integration test exercises a consistent SQLite snapshot with
+open connections and synthetic identities, then reopens it with the original
+key and checks access and history. It is not a production disaster-recovery
+drill or proof of recovery from an arbitrary corrupted database.
+
 ## Data protection and autonomous local API
 
 `RDC_ENCRYPTION_KEY` must contain **64 hexadecimal characters**, generated
