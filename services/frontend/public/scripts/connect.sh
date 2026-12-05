@@ -86,7 +86,9 @@ rdc_connect() (
         pointer="$base/download/nightly/latest.txt"
         label=Nightly
     fi
-    # Revalidate the mutable pointer; pin every subsequent download to its tag.
+    # Revalidate the mutable pointer and avoid cached redirect responses.
+    # All version-qualified asset URLs remain unchanged.
+    pointer="$pointer?rdc_refresh=$(date +%s)-$$"
     if ! curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 -H 'Cache-Control: no-cache' -o "$dir/latest.txt" "$pointer"; then
         fail "$label release unavailable. Select --nightly explicitly for development builds; no automatic fallback."
     fi

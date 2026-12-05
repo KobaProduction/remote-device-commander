@@ -179,7 +179,7 @@ class LauncherTests(unittest.TestCase):
         # Isolate all package managers: tests must never invoke host installers.
         import shutil
         for tool in ("sh", "grep", "sed", "awk", "wc", "tr", "mktemp", "rm",
-                     "cp", "chmod", "mv", "sha256sum", "cat"):
+                     "cp", "chmod", "mv", "sha256sum", "cat", "date"):
             (self.bin / tool).symlink_to(shutil.which(tool))
         self.environment = dict(os.environ, TMPDIR=str(self.tmp), PATH=str(self.bin),
                                 RDC_FIXTURE_ASSETS=str(self.assets), RDC_FIXTURE_LOG=str(self.log),
@@ -201,8 +201,8 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s\\n' "$url" >> "$RDC_FIXTURE_REQUESTS"
 case "$url" in
-    */latest/download/latest.txt) name=stable-pointer ;;
-    */download/nightly/latest.txt) name=nightly-pointer ;;
+    */latest/download/latest.txt\\?rdc_refresh=*) name=stable-pointer ;;
+    */download/nightly/latest.txt\\?rdc_refresh=*) name=nightly-pointer ;;
     */download/nightly/nightly-*) name=${url##*/} ;;
     */download/v0.1.0/stable-*) name=${url##*/} ;;
     *) exit 22 ;;
