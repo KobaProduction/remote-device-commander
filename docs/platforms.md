@@ -1,6 +1,6 @@
 # Platforms and profiles
 
-The Rust server and device client are separate release artifacts from one monorepo. This foundation is checked on Windows and Linux hosts; that does not certify embedded runtime support.
+The Rust server and device client are separate release artifacts from one monorepo. Target support is evidence-based; successful builds do not certify embedded runtime support. See Issue #10 for current platform acceptance.
 
 ## Target strategy
 
@@ -11,7 +11,7 @@ The Rust server and device client are separate release artifacts from one monore
 | Linux AArch64 | ARM computers and embedded systems | Matched libc/kernel, real hardware or representative runtime verification |
 | Linux ARMv7 / older ARM | Alpine devices and OpenIPC-class firmware | CPU ISA, endian/float ABI, libc/linker, kernel and firmware-specific toolchain validation |
 
-Windows ARM64 and other CPU families may be added after establishing a verified target toolchain and execution environment. MIPS is not implicitly covered by ARM support. Bare-metal microcontrollers need a separate execution/runtime design and are not supported just because Rust can target them.
+Windows ARM64 is in the candidate build matrix; physical-device acceptance is separate. Other CPU families require a verified toolchain and execution environment. MIPS is not implicitly covered by ARM support. Bare-metal microcontrollers need a separate execution/runtime design and are not supported just because Rust can target them.
 
 OpenIPC firmware can use older uClibc/glibc toolchains. Alpine generally uses musl. One generic ARM binary cannot be assumed compatible with both. Static linking does not remove kernel/syscall, PTY, CPU, or TLS constraints.
 
@@ -120,8 +120,7 @@ environments. Proxy I/O is still disabled unless the operator supplies
 Profile loading rejects linked/reparse-point leaf objects, malformed or
 oversized config, and on Unix state/key permissions accessible to other
 users or writable shared configuration/root metadata. Existing Windows
-profiles require operator/installer-protected OS ACLs; native ACL validation
-and Windows native profile acceptance remain open. A missing key in an
+profiles require operator/installer-protected OS ACLs; native ACL validation and cross-user/machine DPAPI acceptance remain open. See Issue #10 for native profile and physical Windows acceptance evidence. A missing key in an
 existing profile does not trigger automatic replacement. Native profile
 creation does not approve the device: a separate TLS/WSS pairing exchange
 proves the saved key, then prints a same-origin HTTPS confirmation link and
@@ -224,8 +223,7 @@ Native DEB checks use Ubuntu; native RPM checks use digest-pinned
 Fedora 44; Alpine APK checks use a separate clean Alpine 3.22 rootfs.
 Rootfs tests do not establish booted systemd/OpenRC operation.
 
-These are **candidate gates**, not an assertion that the matrix has
-passed. Each job records actual target/build checks, package evidence
+These are **candidate gates**; exact-run results and supported targets are recorded in Issue #10. Each job records actual target/build checks, package evidence
 and SHA-256 files. The final bundle job requires all five target jobs
 to pass, verifies their exact commit, version, target set, acceptance
 metadata and every checksum, then creates a complete static download
@@ -262,10 +260,7 @@ key, checksums and signing/verification evidence. This does not sign
 Android APKs, Windows binaries/MSIs, RPM/DEB files or the global
 release manifest, and does not publish to the production site.
 
-Physical Windows/Linux WSS, Windows native profile
-ACL, optional Windows service integration, booted Linux services,
-specific embedded targets, release trust and the public download
-catalog are additional release boundaries. Candidate artifact upload is
+Physical WSS, Windows profile ACLs, optional Windows service integration, booted Linux services, embedded runtime, release trust and the public download catalog require separate evidence. Remaining target and release gaps are tracked in Issues #5, #7 and #10. Candidate artifact upload is
 not public release publication or production server deployment.
 
 ## System curl
@@ -276,4 +271,4 @@ System `curl` may assist enrollment diagnostics or ordinary HTTP downloads. It i
 
 Start with one server service, SQLite on a local persistent volume, TLS ingress, and outbound device connections. No separate database container is required by default. An installation can select external PostgreSQL through the persistence adapter when needed. Container deployment is optional for server hosts and not required on targets. Do not mount the host Docker socket or toolchain directories into devices by default. Environment identity, network, public endpoint, access policy, and retention are operator configuration.
 
-Client artifact build, package and deployment evidence are recorded separately. A verified local x86-64 GNU binary and DEB do not establish native support for the other candidate targets. Release signing and public distribution must be accepted before advertising verified downloadable releases.
+Client artifact build, package and deployment evidence are recorded separately. Evidence for one binary/package/ABI does not establish support for other targets. Release signing and public distribution must be accepted before advertising verified downloadable releases.

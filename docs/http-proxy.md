@@ -1,6 +1,6 @@
 # Device HTTP reverse proxy — opt-in MVP
 
-**Status:** the opt-in launch switch and bounded device-loopback HTTP adapter are implemented and exercised in isolated WSS fixtures. A **bounded HTTP Gateway is implemented for the autonomous locally derived API Bearer identity**, with current per-device access checks; Live HTTP/SSE response streaming now uses data-WSS byte credit and scoped cancellation in isolated fixtures; OAuth/OIDC, complete MCP host interoperability and real-device release acceptance remain unimplemented or unverified. [Entity model](system-model.md) defines identity; [device protocol](protocol.md) owns Protobuf and route fencing; [on-demand auxiliary channel](data-channel.md) owns two-WSS wake/sleep, timeout and sharing lifecycle. This page owns proxy opt-in, HTTP behavior and loopback safety requirements.
+This page owns proxy opt-in, HTTP behavior and loopback safety requirements. The device-loopback proxy uses the existing authenticated Gateway and MCP convenience methods with data-WSS credit and scoped cancellation. [Entity model](system-model.md) defines identity; [device protocol](protocol.md) owns Protobuf and route fencing; [on-demand auxiliary channel](data-channel.md) owns two-WSS wake/sleep, timeout and sharing lifecycle. See Issue #10 for scoped runtime acceptance.
 
 ## Activation is controlled by the device client
 
@@ -92,9 +92,7 @@ permission entity is introduced.
 ## Two independent authentication boundaries
 
 1. **External caller → RDC Server**: verify RDC's autonomous local API
-   Bearer credential (currently implemented) or, after the common verifier is
-   delivered, an OAuth/OIDC identity from the existing provider such as
-   **ZITADEL**. Check current per-device access and client HTTP opt-in on
+   Bearer credential or verified browser OIDC/BFF session at the existing Gateway, as specified by the HTTP API contract. Public MCP OAuth independently resolves a verified user principal. Check current per-device access and client HTTP opt-in on
    **every request**. Human browser BFF sessions, client OAuth and trusted
    machine-to-machine credentials must share this authorization boundary.
 2. **RDC Client → device-local HTTP/MCP target**: separately selected target
@@ -118,8 +116,7 @@ regardless of downstream caching directives.
 
 **Not yet implemented:** named upstream authentication profiles, server-side
 secret references/rotation, OAuth consent and token exchange for separately
-protected downstream MCP servers, public MCP OAuth protected-resource
-metadata/`WWW-Authenticate` discovery, authenticated browser BFF and real-device/live-MCP-host streaming acceptance. A future persistent profile must store *references* to an
+protected downstream MCP servers. Full downstream MCP-host interoperability and physical concurrent streaming acceptance remain distinct from the already exercised loopback proxy behavior. A future persistent profile must store *references* to an
 authorized secret manager rather than passwords, access tokens or refresh
 tokens in route identifiers, URLs, SQLite or Git. Upstream OAuth requires
 its own validated issuer, intended resource/audience and per-caller consent
@@ -133,10 +130,7 @@ credit. Dropped or stalled external readers cancel only that stream. The
 separate MCP JSON `proxy_request` convenience tool still aggregates a final
 response capped at **1 MiB**. Request bodies remain capped at 64 KiB in
 both modes. Isolated tests exercise delayed SSE completion, local loopback
-HTTP, payloads larger than 1 MiB and independent stream cancellation;
-physical remote-device and production MCP-host acceptance is still open.
-The management server currently binds HTTP to loopback; external HTTPS
-ingress and the common OAuth/OIDC verifier remain required for public use.
+HTTP, payloads larger than 1 MiB and independent stream cancellation. The management listener binds HTTP to loopback behind the HTTPS edge. Scope-specific physical-device and MCP-host evidence belongs to Issue #10.
 
 Additional network-level interoperability tests run the official pinned Rust
 `rmcp` SDK with MCP 2026-07-28 **without a legacy fallback**, through the
@@ -147,7 +141,7 @@ Bearer tokens. Another network fixture checks independent Basic and API-key
 authorization for an ordinary HTTP target. These fixtures use a test-only
 fixed-loopback adapter in place of the mTLS Data WSS segment; that segment
 has separate binary multiplexing and streaming-credit acceptance tests.
-A separate opt-in [live Linux acceptance test](../scripts/test-live-wss-e2e.py) now exercises the official SDK through the **real RDC Client and both signed-key control/data WSS sockets behind a test HTTPS edge** to a local MCP server. It also tests concurrent SSE and HTTP on one Data WSS, reuses that connection, and verifies HTTP is denied after restarting the client without opt-in. This is an actual executable single-host test with generated encrypted SQLite state, device keys and test-edge TLS; remote hardware, public HTTPS/OAuth and release acceptance are still outstanding.
+A separate opt-in [live Linux acceptance test](../scripts/test-live-wss-e2e.py) now exercises the official SDK through the **real RDC Client and both signed-key control/data WSS sockets behind a test HTTPS edge** to a local MCP server. It also tests concurrent SSE and HTTP on one Data WSS, reuses that connection, and verifies HTTP is denied after restarting the client without opt-in. This is an actual executable single-host test with generated encrypted SQLite state, device keys and test-edge TLS; this fixture is not itself physical-device or hosted OAuth acceptance.
 
 The Gateway targets the current
 [2026-07-28 MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)
@@ -207,5 +201,4 @@ are separate, later features.
 - Local MCP `initialize`, `tools/list` and `tools/call` work through the HTTP gateway
   for the actually supported MCP version, including appropriate SSE/streaming, while the data socket is shared with independent file transfers. Five-minute idle sleep and later re-wake are verified without dropping the registered route.
 
-No new source code, CI workflow, infrastructure deployment or authentication
-service is authorized by this design change alone.
+Current implementation and release gaps are tracked in Issue #10; independent acceptance belongs to Issue #9.

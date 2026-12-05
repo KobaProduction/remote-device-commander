@@ -99,5 +99,5 @@
     "cookie/CSRF/Origin/state/nonce/expiry/logout negative tests",
     "both actual transport/ingress paths and representative device ABI verified before runtime claims"
   ],
-  "evidence_boundary": "Local signed-key WSS and TLS-terminating edge fixture pass; independent cryptographic review, real Coolify HTTPS ingress, OIDC and hardware acceptance remain open"
+  "evidence_boundary": "Current runtime, ingress, OIDC and target-specific evidence: Issue #10. Independent security acceptance: Issue #9. A design policy is not proof of complete runtime acceptance."
 }

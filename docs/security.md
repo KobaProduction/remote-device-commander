@@ -1,6 +1,6 @@
 # Identity and access
 
-Security requirements and current boundary: the Rust server implements autonomous, locally derived Bearer authentication for HTTP/MCP (independent from its metadata-encryption subkey), approved P-256 device-key proofs over Coolify-terminated HTTPS/WSS and per-device access grants. A conditional browser BFF now provides authorization-code login with PKCE/nonce/state, verified OIDC ID tokens, opaque server-held sessions, and per-device grants on management reads. Browser sign-in and public MCP OAuth through ChatGPT DCR have passed deployed acceptance, including an authenticated device inventory call. Provider-role administration and complete security acceptance remain separate work. Never treat the current service credential as an OAuth-issued access token.
+The security boundary separates autonomous derived local API authentication, verified human browser/public MCP identity, explicit per-device grants and device-bound P-256 WSS authentication. Browser login uses server-held OIDC/BFF sessions with PKCE/nonce/state. Public MCP OAuth never falls back to the local technical principal. This document owns trust and authorization requirements; see Issue #10 for scoped runtime evidence and Issue #9 for independent acceptance. Never treat the local API credential as an OAuth-issued access token.
 
 The [conceptual model](system-model.md) proposes explicit identities for external principals, device enrollment/credentials, agent incarnations and scoped grants. It does not replace this document's trust boundaries or authorize a new authentication scheme. MCP protocol authorization must be checked against the currently applicable [MCP authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) when implementing.
 
@@ -27,9 +27,7 @@ Follow the applicable MCP authorization specification for discovery and protecte
 The source-level OAuth resource adapter follows the direct external-provider
 pattern used by Briareus, without a Briareus runtime dependency. Its ZITADEL
 profile supports RS256 JWT verification and authenticated RFC 7662 introspection
-of opaque or JWT access tokens. ChatGPT DCR and an authenticated device
-inventory call passed hosted acceptance; physical-device authorization and
-execution acceptance remain separate.
+of opaque or JWT access tokens. Use the same verified issuer/subject for authorized public MCP operations as for the cabinet; exact deployed acceptance is tracked in Issue #10.
 
 Preserve the existing public browser registration and use Authorization
 Code + PKCE S256 (and refresh when supported), with the connecting host's
@@ -155,15 +153,12 @@ The server CLI prints the derived credential only when an operator runs
 `rdc-server local-api-token` in a privileged local context. This
 is **not** Briareus integration, nor an OIDC identity. The fixed
 autonomous principal is `rdc-local/api`, and it receives no device access
-without explicit `grant-access`. Later external/OIDC integration must have
-its own identity boundary rather than sharing this root key.
+without explicit `grant-access`. External OIDC has its own identity boundary and does not share this root key.
 
 Encryption is **field-level**, not full SQLite/PostgreSQL encryption.
 Device UUIDs, public-key fingerprints, approval state, ACL grants and
 audit facts remain plaintext to preserve their authorized lookup and
-reconciliation semantics. The single initial migration `M0001` creates encrypted metadata columns
-directly. No legacy plaintext-to-ciphertext migration exists, because no
-production RDC registry has been deployed.
+reconciliation semantics. The initial migration creates encrypted metadata columns directly. A persistent registry exists; all later migrations and recovery must preserve its identities, encrypted data and grants. Do not assume an empty database or an automatic plaintext-to-ciphertext upgrade path.
 Loss of `RDC_ENCRYPTION_KEY` makes the ciphertext unreadable; switching
 the value is not key rotation. Rotation requires a reviewed, data-preserving
 migration and backup recovery test. An attacker with server-process access
@@ -172,7 +167,7 @@ a database-only compromise without that key.
 
 ## Standalone mode
 
-The autonomous standalone mode authenticates local HTTP/MCP callers using the separate credential derived from `RDC_ENCRYPTION_KEY`, and maps the fixed `rdc-local/api` principal to explicit per-device grants. This MCP credential is not mounted as a fallback on the configured public OAuth resource. Unassigned callers receive an access-denied result without leaking inaccessible device identities. List operations must not leak inaccessible devices. Enrollment and access administration remain privileged local CLI operations. External OIDC browser authentication is wired into the same per-device grants in source. Provider registration, real browser login/logout, and HTTPS ingress remain unverified.
+The autonomous standalone mode authenticates local HTTP/MCP callers using the separate credential derived from `RDC_ENCRYPTION_KEY`, and maps the fixed `rdc-local/api` principal to explicit per-device grants. This MCP credential is not mounted as a fallback on the configured public OAuth resource. Unassigned callers receive an access-denied result without leaking inaccessible device identities. List operations must not leak inaccessible devices. Privileged operator enrollment and global administration remain separate from normal browser-confirmed self-service pairing and account unlink/relink. Standalone local API access and verified browser/public MCP principals retain separate authentication boundaries.
 
 ## Shared management sessions and client-controlled proxy
 
@@ -202,14 +197,11 @@ the external user/agent via its existing server identity boundary and checks
 the same per-device grant before touching local services. The implemented
 autonomous local-API Bearer interface can accept a separate per-request upstream Basic or
 Bearer credential, but must not automatically forward its own Bearer token.
-A browser BFF and external OAuth/OIDC via a configured provider (for example,
-ZITADEL) must use that same caller authorization boundary once implemented.
+The browser BFF uses the same device authorization boundary; public MCP OAuth independently resolves a verified human principal.
 Downstream OAuth must use a separately validated resource/audience, user
 delegation or service identity and explicit consent where applicable. Never
 use an upstream refresh token, raw password, ID token or provider management
-credential as an RDC authorization shortcut. Named secret references, token
-rotation, OAuth discovery/challenges and human-browser access are future
-acceptance items, not operationally available auth modes today.
+credential as an RDC authorization shortcut. Named downstream secret references, token rotation and downstream OAuth consent/exchange require separate scope and acceptance; they are not supplied by the existing per-request credential mechanism.
 
 Both independent WSS connections use server-generated 32-byte challenges and the **same enrolled P-256 device key**. Each socket must verify a signature over the versioned, domain- and purpose-separated challenge plus the device UUID against the approved registry SPKI fingerprint, before processing its control or data Hello. The lazy auxiliary connection is never a new identity or authority: it additionally binds to the current control route fence and a short-lived, one-use server demand nonce. Missing/incorrect keys, signatures, expired/replayed nonces, revoked registrations, replaced generations and cross-device attachments fail closed; control loss or revocation invalidates the auxiliary. Coolify verifies the public HTTPS origin; the client must verify Coolify's certificate. Only the client initiates the socket. A remote command to wake or drain the auxiliary connection **must not** enable HTTP proxy when the local startup switch is off. See [auxiliary channel identity and lifetime](data-channel.md#identity-admission-and-binding).
 
@@ -235,7 +227,7 @@ On first enrollment the client generates a device UUID and key pair, stores priv
 
 Self-unlink deactivates only the caller's grant and records an explicit recovery marker. The `--pair` flow uses fresh proof and browser confirmation to restore only the same issuer/subject's self-unlinked grant on the same approved key. Migration M0002 defaults existing recovery markers to false, and administrator grant/revoke operations clear that marker. Device revocation is never undone by pairing. The one-time code is intended for the local operator console only; private keys, provider tokens and pairing codes must not be sent to telemetry.
 
-After approval, WSS authenticates the registered P-256 public key with an independent per-socket ECDSA-SHA256 signature over a cryptographically random nonce and device UUID. Control/data purposes cannot reuse proofs; no X.509 client certificate or separate RDC server certificate is required for WSS. An established route has a bounded 24-hour proof lifetime, with ongoing registry/revocation checks. The device authenticates Coolify's HTTPS origin through verified TLS; no insecure fallback is permitted. The bounded proof scheme has local integration evidence but requires independent security review, real ingress testing, key-rotation recovery design and hardening before production.
+After approval, WSS authenticates the registered P-256 public key with an independent per-socket ECDSA-SHA256 signature over a cryptographically random nonce and device UUID. Control/data purposes cannot reuse proofs; no X.509 client certificate or separate RDC server certificate is required for WSS. An established route has a bounded 24-hour proof lifetime, with ongoing registry/revocation checks. The device authenticates Coolify's HTTPS origin through verified TLS; no insecure fallback is permitted. The bounded proof scheme requires independent security review and key-rotation recovery design; see Issue #10 for actual ingress/device evidence and Issue #9 for independent acceptance.
 
 Revocation blocks new connections and further commands on existing connections within a documented bounded interval. Reinstallation/rekeying requires an explicit recovery/enrollment path; hardware fingerprints do not silently recover trust.
 
@@ -253,8 +245,7 @@ route. Idle control/data channels also revalidate on their existing periodic
 checks. Registry errors fail closed. These checks do not make persistence
 and network/OS effects one atomic operation, or guarantee rollback/termination
 of actions already executed. No new browser administrator or ordinary
-AccessGrant authority is granted by this change. Review of this candidate and
-its physical deployment remain separate gates. Do not mix prior server/CLI
+AccessGrant authority is granted by this change. Independent review and applicable target-specific acceptance remain separate gates. Do not mix prior server/CLI
 versions with registrations that have undergone suspension/resume; older
 decoders do not understand the new state or higher revision values.
 
@@ -292,11 +283,11 @@ Terminal and files are core capabilities. HTTP proxy belongs to the product MVP 
 
 ## Browser UI and persisted state
 
-The Vue UI authenticates through the configured external identity flow and calls authorized server APIs; it must not introduce a separate credential directory. Final browser session/cookie, CSRF and CORS behavior must be specified and tested before authenticated HTTP routes ship. Never persist access/refresh tokens, passwords, private device keys, command/output contents or transferred file payloads through Pinia persistence or browser local storage. Persist only explicitly selected non-sensitive preferences, validate hydration and clear user-scoped state on logout/account change. Persisted device/session identifiers and UI visibility never grant access; server-side authorization remains mandatory. See [frontend state ownership](frontend.md#state-and-persistence).
+The Vue UI authenticates through the configured external identity flow and calls authorized server APIs; it must not introduce a separate credential directory. Changes to browser session/cookie, CSRF and CORS behavior require specified and tested boundaries before publication. Never persist access/refresh tokens, passwords, private device keys, command/output contents or transferred file payloads through Pinia persistence or browser local storage. Persist only explicitly selected non-sensitive preferences, validate hydration and clear user-scoped state on logout/account change. Persisted device/session identifiers and UI visibility never grant access; server-side authorization remains mandatory. See [frontend state ownership](frontend.md#state-and-persistence).
 
-## Security decisions before real adapters
+## Security review and acceptance boundaries
 
-These are bounded design proposals requiring independent security/target review, not newly approved operational settings. The security contract owner freezes the trust sequence, concrete bounds and negative cases before the affected authenticated adapter is implemented. Domain/fake-port tests, deterministic schema export, FSD and build preparation remain independent.
+These are security requirements and review criteria, not claims that every proposed bound has independent acceptance. Changes require the relevant owner to settle trust, limits and negative cases before affected implementation. Current executable behavior is owned by source/tests; remaining decisions and acceptance are tracked in Issues #2, #4, #9 and #10.
 
 | Boundary | Proposed default and required evidence |
 | --- | --- |
@@ -314,6 +305,6 @@ Public addresses, transport choice, claim mappings, limits, and device labels ar
 Audit enrollment, approval/revocation, caller/device/operation identity, permission denials, and command lifecycle. Terminal output, command arguments, clipboard data, and transferred content may contain secrets: omit them by default and make any diagnostic capture explicit and bounded. Expose stable error codes and localizable presentations without leaking credentials.
 
 
-## Versioned C1 implementation candidate
+## Versioned security policy
 
-`docs/security/v1/policy.json` records the revised C1 candidate after the operator-selected Coolify WSS migration: device-bound signed CSR approval and a per-socket P-256 challenge/response over HTTPS-terminated WSS; bounded same-origin OIDC BFF sessions and CSRF/Origin enforcement; server-owned routing fences, live revocation, retention and uncertain-outcome behavior. It remains subject to independent C1 design acceptance before real authenticated adapters. A reviewed design does not prove deployed CA/IdP/ingress or runtime acceptance; the artifact names the required negative evidence. Pure wire/domain/build work remains independent of those runtime gates.
+`docs/security/v1/policy.json` records the v1 security design and required negative evidence for device-bound proof, OIDC/BFF, routing, revocation and recovery. The artifact still requires independent design/security acceptance; it is not an implementation inventory. Refer to Issue #10 for current live evidence and Issue #9 for independent verdict.

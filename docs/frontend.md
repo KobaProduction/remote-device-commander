@@ -1,6 +1,6 @@
 # Frontend architecture and tooling
 
-The implemented operator UI lives in the standalone `services/frontend/` service with its own Bun lockfile, Vue/FSD layers, and static Nginx deployment. Browser OIDC/BFF login/logout and a same-origin memory-only account feature now exist in local source; real provider registration, HTTPS acceptance and privileged operator management screens remain incomplete. These architecture rules govern further frontend work.
+The implemented operator UI lives in the standalone `services/frontend/` service with its own Bun lockfile, Vue/FSD layers, and static Nginx deployment. Browser OIDC/BFF, account-scoped inventory, pairing/unlink and activity use the server-owned HTTP API. Current live evidence and remaining workflows are tracked in Issues #8 and #10. These architecture rules govern frontend work.
 
 ## Selected stack
 
@@ -16,7 +16,7 @@ The implemented operator UI lives in the standalone `services/frontend/` service
 | Tests | Vitest, Vue Test Utils and `@pinia/testing` for focused behavior tests; Playwright for browser acceptance |
 | HTTP contracts | Generated TypeScript transport types and a typed client from [the server OpenAPI contract](http-api.md) |
 
-Resolve compatible versions and commit the lockfile during actual bootstrap. Verify the selected tooling runs under pinned Bun on Windows and Linux; provision a compatible build-only Node runtime if a selected tool requires it. Browser tooling must not become a requirement on the managed Rust device. No package installation is part of this documentation change.
+Keep compatible versions and the committed lockfile; use the pinned Bun and build-only Node runtime where required. Browser tooling must not become a requirement on the managed Rust device.
 
 ## FSD ownership
 
@@ -37,15 +37,15 @@ Configure shadcn-vue aliases to use `shared/ui` and scoped technical helpers. Ge
 
 Use [Steiger with the FSD plugin](https://github.com/feature-sliced/steiger) for structural/import enforcement. Prove coverage of aliases, `.vue` script imports, type-only imports and public APIs with valid and intentionally invalid fixtures. Close verified coverage gaps with a narrow complementary check; do not claim FSD enforcement from folders or Biome alone. Architecture lint does not replace review of whether business logic belongs to a given slice.
 
-### Minimal meaningful first slice
+### Device inventory ownership
 
-The first foundation proposal is a read-only device inventory, using [the shared HTTP inventory contract](http-api.md#proposed-first-contract-and-boundary-conventions). Initial placement is `app` for bootstrap/providers/router and app preferences; `pages/devices/ui` for the route; `entities/device/api` for typed calls and DTO-to-UI mapping; `entities/device/model` for UI-owned device values; and `entities/device/ui` for neutral status/summary rendering. Use `shared/api` for transport/generated schemas and `shared/ui` plus `shared/lib/style` for the actually used shadcn-vue primitives/helpers. A small unique screen does not require speculative widgets/features.
+The device inventory uses [the shared HTTP inventory contract](http-api.md#inventory-contract-and-boundary-conventions). Placement is `app` for bootstrap/providers/router and app preferences; `pages/devices/ui` for the route; `entities/device/api` for typed calls and DTO-to-UI mapping; `entities/device/model` for UI-owned device values; and `entities/device/ui` for neutral status/summary rendering. Use `shared/api` for transport/generated schemas and `shared/ui` plus `shared/lib/style` for the actually used shadcn-vue primitives/helpers. A small unique screen does not require speculative widgets/features.
 
 The generated schema module in Shared is an explicit transport-boundary exception: it remains mechanical wire data and must not collect handwritten domain models, policy/selectors or entity rendering. Components consume the owning UI model. Contract-derived fixtures may exercise the foundation before real API integration, but must be visibly identified as test/development fixtures; they cannot establish authenticated HTTP or remote device acceptance.
 
 ### Semantic and checker coverage
 
-Before frontend source work, the same actual checkout needs approved Vue and TypeScript language services in Serena: ready status, SFC/TS symbol lookup, SFC-to-TS reference navigation and an intentional template diagnostic. The current checked-in language selection is Rust only. Provisioning Vue/Volar and companion TypeScript services can require build-host dependencies and is a separate authorized infrastructure operation; do not silently install them or bypass Serena for unsupported edits/new files.
+Before frontend source work, the same actual checkout needs approved Vue and TypeScript language services in Serena: ready status, SFC/TS symbol lookup, SFC-to-TS reference navigation and an intentional template diagnostic. The checked-in language selection includes Rust and Vue; verify actual Vue/TypeScript readiness rather than inferring it from configuration. Provisioning Vue/Volar and companion TypeScript services can require build-host dependencies and is a separate authorized infrastructure operation; do not silently install them or bypass Serena for unsupported edits/new files.
 
 Architecture negative fixtures must exercise aliases, ordinary/setup SFC imports, type-only imports, dynamic imports/reexports and public API sidesteps. Pin and verify a released Steiger/FSD-plugin combination; upstream Vue parsing alone does not prove the selected release covers every case. Pinia test helpers stub actions by default: use a real store or `stubActions:false` when claiming store action behavior. Built-app browser smoke must check real startup/navigation, focus of used UI primitives, selective preference reload and absence of persisted secrets/live-resource payloads.
 
@@ -70,8 +70,8 @@ provider denial remain separate states.
 
 Browser identity/storage requirements belong to [security](security.md#browser-ui-and-persisted-state). A UI permission check is presentation convenience; the server authorizes every action.
 
-## Bootstrap acceptance
+## Integrated frontend acceptance
 
-Before the first frontend feature, wire format/lint, SFC and tooling type checks, FSD checks, focused behavior tests, production build and OpenAPI generation-drift checks into the common pre-push and CI contract. Add a browser smoke path for application startup/navigation and behavior acceptance as features arrive. Missing expected packages, schemas, tools or checks must fail that gate rather than silently skipping it.
+Maintain format/lint, SFC and tooling type checks, FSD checks, focused behavior tests, production build and OpenAPI generation-drift checks in the common pre-push and CI contract. Maintain browser smoke and scoped behavior acceptance as features change. Missing expected packages, schemas, tools or checks must fail that gate rather than silently skipping it.
 
-Follow [TDD](development.md#test-driven-development) for UI behavior, stores and adapters. Prove rejection of excessive complexity, unsafe types, forbidden imports and stale generated contracts using isolated negative fixtures during bootstrap. This acceptance has not been executed: `services/frontend`, its package scripts, Bun lockfile and all frontend gates are still absent.
+Follow [TDD](development.md#test-driven-development) for UI behavior, stores and adapters. Prove rejection of excessive complexity, unsafe types, forbidden imports and stale generated contracts with scoped negative fixtures. Use the existing frontend package and integrated gate; independent acceptance belongs to Issue #9.

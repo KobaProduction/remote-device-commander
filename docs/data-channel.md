@@ -1,6 +1,6 @@
 # On-demand auxiliary WSS channel — lifecycle and streaming contract
 
-**Status: partial implemented transport with isolated acceptance, not a deployed production data plane.** Signed-key-authenticated auxiliary WSS, Protobuf framing, bounded file/HTTP multiplexing, late file admission, per-stream cancellation and lifecycle timeouts have executable Rust tests. Full cross-device, externally authenticated HTTP/MCP gateway and release/security interoperability acceptance remain open. This document owns two-WebSocket lifecycle, sharing, timeout and stream-isolation requirements. [Device protocol](protocol.md) owns the versioned wire and fencing; [HTTP proxy](http-proxy.md) owns loopback/HTTP policy; [security](security.md) owns credentials and caller authorization; [development](development.md) owns acceptance. Source and tests, not this status paragraph, define current implemented behavior.
+This document owns two-WebSocket lifecycle, sharing, timeout and stream-isolation requirements. [Device protocol](protocol.md) owns the versioned wire and fencing; [HTTP proxy](http-proxy.md) owns loopback/HTTP policy; [security](security.md) owns credentials and caller authorization; [development](development.md) owns acceptance. Source and tests define implemented behavior; Issue #10 records deployed and target-specific evidence.
 
 ## Decision and scope
 
@@ -51,15 +51,15 @@ Channel close is allowed only after checking the current control generation and 
 
 ## Timers and progress
 
-The values are **initial configurable defaults requiring real device measurements**, not compiled constants or claims of existing behavior. Enforce local/server negotiated ceilings and use monotonic clocks. A control heartbeat or WebSocket ping/pong only proves transport liveness and **never resets work-idle timers**.
+The configurable defaults below are owned by the server runtime configuration; validate their suitability on actual devices. Enforce local/server negotiated ceilings and use monotonic clocks. A control heartbeat or WebSocket ping/pong only proves transport liveness and **never resets work-idle timers**.
 
-| Clock | Proposed default | Reset by | Expiry action |
+| Clock | Default | Reset by | Expiry action |
 | --- | --- | --- | --- |
 | Auxiliary dial/handshake | 15 s | Never; one attempt | Fail pending consumers, close incomplete socket, bounded retry only for still-live safe demand |
 | Active file progress | **10 s** | Actual newly acknowledged file bytes/offset or an explicitly confirmed transfer completion | Expire/cancel the affected transfer, stop its I/O, release its channel lease; clean temporary data under bounded retention |
 | Proxy warm-idle | **5 min (300 s)** | Actual authorized HTTP request/response headers or body activity on the route | After no live request/SSE remains, release proxy warm lease; close auxiliary WSS if no other consumer |
-| HTTP/SSE stream liveness | 5 min candidate | Downstream/upstream meaningful traffic, including a protocol heartbeat that reaches its intended consumer | Cancel a silent orphaned stream; never interpret an HTTP listener sitting idle without a request as activity |
-| Channel close grace | 2 s candidate | New demand cancels drain | Flush bounded acknowledgements; close only after rechecking leases |
+| HTTP/SSE stream liveness | 5 min | Downstream/upstream meaningful traffic, including a protocol heartbeat that reaches its intended consumer | Cancel a silent orphaned stream; never interpret an HTTP listener sitting idle without a request as activity |
+| Channel close grace | 2 s | New demand cancels drain | Flush bounded acknowledgements; close only after rechecking leases |
 | Control heartbeat/failure | Existing negotiated control contract | Valid control-channel traffic | Independently invalidate auxiliary lease on lost/revoked control |
 
 ### Runtime configuration (implemented in the server composition)
@@ -84,7 +84,7 @@ The failure of a local application/port does not require tearing down the device
 
 ## Typed multiplexing wire design
 
-The single authoritative Protobuf schema includes the following additive message families. Its initial control/data WSS adapters now route file, HTTP, admission and cancellation frames in isolated tests; protocol versions and compatibility still require independent security review before production rollout. Previous v1 tags remain intact:
+The single authoritative Protobuf schema includes the following additive message families. Control/data WSS adapters route file, HTTP, admission and cancellation frames. Protocol changes require compatibility and security review; whole-product independent acceptance remains Issue #9. Previous v1 tags remain intact:
 
 - Control `DataChannelDemand`, `DataChannelState`, `DataChannelClose` (demand, attach status, graceful drain/error, channel/fence identity).
 - Auxiliary `DataChannelHello/Welcome` and `DataFrame` containing full bound channel identity, a typed `stream_uuid` and oneof `TransferChunk`, `TransferAck`, `ProxyRequestHead`, `ProxyResponseHead`, `ProxyBodyChunk`, `WindowUpdate`, `StreamEnd`, `StreamCancel` or typed `Failure`.
@@ -94,13 +94,13 @@ The single authoritative Protobuf schema includes the following additive message
 - Send Protobuf `bytes` as binary WSS frames. No Base64 on the device network. Base64 is a presentation fallback only where an MCP JSON tool requires it. Do not buffer entire files or unbounded SSE responses in RAM.
 - A channel-level fair scheduler sends bounded chunks among active streams so a large file cannot indefinitely starve an HTTP request on the auxiliary link. The separate control TCP/TLS socket isolates command latency from auxiliary congestion; it does not remove TCP head-of-line blocking *inside* the auxiliary socket.
 
-The existing `Envelope`, `Command`, `TransferStatus`, `ProxyEvent` and resource IDs remain the semantic foundation. Their exact placement and transition to the new auxiliary frame family require a schema diff/compatibility review before writing the .proto. No silent acceptance of old peers that advertise files/proxy but cannot bind the auxiliary channel; respond with negotiated `CAPABILITY_DISABLED` or an explicit unsupported-version failure.
+The existing `Envelope`, `Command`, `TransferStatus`, `ProxyEvent` and resource IDs remain the semantic foundation. The tracked Protobuf schema owns exact message placement and field numbers; changes require a schema diff and compatibility review. No silent acceptance of old peers that advertise files/proxy but cannot bind the auxiliary channel; respond with negotiated `CAPABILITY_DISABLED` or an explicit unsupported-version failure.
 
-## Candidate additive Protobuf allocation — review required
+## Additive Protobuf allocation and compatibility
 
-The following allocation exists in the working-tree Protobuf schema and has both structural validation and isolated WSS adapter tests; it has **not received independent production security review or deployment acceptance**. Do not infer permission for an incompatible protocol rollout. The original `Envelope` uses payload tags 10–21; existing tags, reserved ranges and v1 message definitions must remain unchanged.
+The tracked Protobuf schema is authoritative; the allocation below describes the additive channel contract. Changes require compatibility review, and independent acceptance is tracked in Issue #9. Do not infer permission for an incompatible rollout. The original `Envelope` uses payload tags 10–21; existing tags, reserved ranges and v1 message definitions must remain unchanged.
 
-| Proposed location | Tag(s) | Meaning |
+| Location | Tag(s) | Meaning |
 | --- | --- | --- |
 | `Envelope.payload` (control) | 22 | `DataChannelDemand`: channel UUID, unpredictable 32-byte nonce, expiry, offered bounded data capacities |
 | `Envelope.payload` (control) | 23 | `DataChannelState`: requested/connecting/attached/closed status keyed to the exact channel UUID and route |
@@ -113,7 +113,7 @@ The following allocation exists in the working-tree Protobuf schema and has both
 
 The actual schema must preserve an unambiguous **typed owner** (`transfer_uuid` versus `proxy_session_uuid + stream_uuid`) in every data, credit, close and cancel message. Never use a UUID supplied by a remote caller as implicit authorization. Prohibit a data-frame payload in the initial socket handshake; accept only `Hello` first and no content before authenticated `Welcome`. Validate the nonce length, expiry and single-use consumption, **full** current route match, TLS peer identity, per-message size, bounded owner count, strictly increasing acknowledgments, byte offsets and credit **before allocation or OS effects**. Enforce an aggregate request-body budget separately from the per-frame limit.
 
-The server WSS ingress should use a distinct path (candidate `/device/v1/data`) on the server's loopback WSS listener behind Coolify TLS; this path is **not** an external MCP HTTP endpoint. The client computes the endpoint only from its already validated configured RDC Server origin. An old client/feature-off device must continue to use the current control protocol without attempting the auxiliary handshake. A version/minor and feature-negotiation decision, expiry/replay/signed-proof negative integration fixtures, and independent protocol/security review are required **before advertising or using** these tags on a live WSS connection.
+The server WSS ingress uses a distinct path (`/device/v1/data`) on the server's loopback WSS listener behind Coolify TLS; this path is **not** an external MCP HTTP endpoint. The client computes the endpoint only from its already validated configured RDC Server origin. An old client/feature-off device must continue to use the current control protocol without attempting the auxiliary handshake. Changes to this wire contract require a version/feature-negotiation decision, expiry/replay/signed-proof negative integration fixtures, and independent protocol/security review before broader support claims.
 
 ## File download/upload caller UX
 
@@ -167,7 +167,7 @@ Measure idle control-only RSS, active auxiliary RSS, two-socket TLS overhead, by
 
 ## Verification contract and rollout boundary
 
-Before implementation, the protocol owner and security reviewer must accept the concrete new .proto message tags, version negotiation, channel nonce lifecycle, same enrolled-key application authentication, timing policy and recovery errors. Keep existing gRPC code intact until explicitly retired; the two-WSS implementation is the selected primary path. Implementation follows focused red/green tests and only then full integrated acceptance:
+Before changing this contract, the protocol owner and security reviewer must accept affected message tags, negotiation, nonce lifecycle, enrolled-key authentication, timing and recovery semantics. Keep existing gRPC code intact until explicitly retired; the two-WSS implementation is the selected primary path. Implementation follows focused red/green tests and only then full integrated acceptance:
 
 1. Deterministic state-machine tests: concurrent wake coalescing; zero-demand dormancy; timers using a fake monotonic clock; idle proxy wake; shared leases; drain-vs-new-demand races; stale delayed callbacks; 10-second transfer expiration; five-minute proxy warm expiry.
 2. Real WSS signed proof on both connections: correct device/boot/route/nonce succeeds; wrong key/replay/expired nonce/revocation/new generation fails closed; no data before welcome; bounded attach failure leaves control functioning.
@@ -176,4 +176,4 @@ Before implementation, the protocol owner and security reviewer must accept the 
 5. Concurrency/transport stress: terminal responsiveness during a throttled multi-stream file transfer; data-only loss does not kill terminals; control loss invalidates auxiliary; high-frequency wake/sleep never leaks tasks, FDs or buffers.
 6. CLI/release: WSS-only build on Linux plus selected embedded targets, measured static size and idle/peak RSS; optional gRPC feature does not enter the lean build graph.
 
-**This is not proof that any two-channel behaviors exist in the current runtime.** Implement and test the new behavior before changing default capabilities or publishing a production support claim.
+These criteria are not a substitute for exact runtime evidence. Verify changed behavior before changing default capabilities or publishing support claims; see Issues #10 and #9.

@@ -1,4 +1,4 @@
-# Remote Device Commander — Coolify HTTPS/WSS pilot
+# Remote Device Commander — Coolify HTTPS/WSS deployment
 
 The **existing** Git-backed Coolify application owns the stack:
 `KobaProduction/remote-device-commander`, `main`, Base Directory
@@ -8,10 +8,7 @@ No duplicate RDC resource, local Docker deployment or public preview is needed.
 The Coolify-specific entrypoint is **generated, fully flattened Compose**:
 `node scripts/render-coolify-compose.mjs --write` renders from the canonical
 `deploy/docker-compose.yaml`. The checked-in `scripts/verify.sh` requires
-`--check` to pass. Coolify 4.7.5 previously lost the `web` service and the
-`rdc-state` declaration when parsing `extends`, leading to `service "server"
-refers to undefined volume rdc-state` before Docker build. The generated
-entrypoint instead explicitly declares both services, the existing named
+`--check` to pass. The generated entrypoint avoids parser-dependent Compose inheritance and explicitly declares both services, the existing named
 volume, one managed `SERVICE_URL_SERVER_8080` route and no host-published
 preview port. Do not recreate the volume to fix a parser error. Validate
 Coolify's deployable parser output and both containers after publication;
@@ -144,10 +141,7 @@ registration/provisioning command, token file, `identity.json`, new IdP containe
 or extra schema migration is required. The separate introspection client is
 operator-managed.
 
-Browser sign-in and public MCP OAuth with automatic ChatGPT registration
-and an authenticated device inventory call have passed deployed acceptance.
-Physical-device MCP execution remains open. The
-session is limited to 30-minute idle, eight-hour absolute lifetime and ID
+The browser session is limited to 30-minute idle, eight-hour absolute lifetime and ID
 token expiry. Browser calls to the device HTTP Gateway require exact Origin
 and session-bound CSRF, even for GET; the server still checks explicit
 issuer/subject/device grants on all operations.
@@ -185,8 +179,7 @@ processes. Losing it makes previously encrypted metadata unreadable;
 At rest, the SQLite/PostgreSQL registry encrypts device labels and
 architecture descriptions with AES-256-GCM using a purpose-specific
 HKDF-SHA256 subkey, fresh per-field nonce, row UUID and column-associated
-data. The sole initial migration `M0001` creates encrypted columns directly;
-there are no previous plaintext fields or legacy-data upgrade paths.
+data. The initial migration creates encrypted metadata columns; subsequent registry migrations must preserve existing encrypted data, device identities and grants. Consult the current migrations and recovery tests before upgrading.
 **This is field-level protection, not SQLCipher or full database encryption.**
 Device IDs, public-key fingerprints, device grants and audit events remain
 unsealed because they are required for identity, filtering or audit. A raw
@@ -200,10 +193,11 @@ configured public `/mcp` resource accepts provider-issued user access tokens
 instead and never falls back to the local credential. Never place the root or
 derived token in URL parameters, browser code, client installations or logs.
 There is no Briareus dependency or extra service token to configure. Local
-callers still need per-device grants. The deployed browser OIDC/BFF has passed
-provider sign-in; public MCP OAuth has a separate live-acceptance requirement.
+callers still need per-device grants. Browser OIDC and public MCP OAuth remain separate authentication boundaries; see Issue #10 for current live acceptance.
 
-## Enrollment without client certificates
+## Privileged operator enrollment without client certificates
+
+Normal users follow [self-service pairing](../README.md#run-or-package-the-native-client); this explicit CLI path is for authorized operator-managed identities, not the default onboarding flow.
 
 1. Generate and securely store an independent P-256 **PKCS#8 private key**
    per device. Create the corresponding signed PKCS#10 CSR.
@@ -240,8 +234,7 @@ in Git, a Docker layer or a shared browser environment.
 3. Confirm the generated Coolify public domain/certificate, access
    restrictions, and `RDC_ENCRYPTION_KEY`/`OTEL_ENDPOINT` values before
    any deployment. A configured URL is **not** evidence it is privately
-   restricted. Browser OIDC/BFF and CSRF acceptance remain unfinished:
-   do **not** expose an unauthenticated management panel as production.
+   restricted. Preserve browser OIDC/BFF and CSRF enforcement; do not expose unauthenticated management endpoints.
 4. No Docker host port `9032`, no public raw device WebSocket listener,
    no direct public management port `9030`. Do not turn off TLS
    verification in the client.
@@ -263,7 +256,7 @@ services/frontend/**
 shared/**
 ```
 
-This combined pilot intentionally couples frontend and server image updates.
+The combined deployment intentionally couples frontend and server image updates.
 `services/client/**` does not independently trigger server deployment.
 
 ## Local validation
@@ -275,9 +268,7 @@ temporary SQLite and P-256 credentials. It checks signed-key control/data
 WSS, authorized MCP/HTTP/SSE and proxy denial after client restart.
 No Docker containers are required for those tests.
 
-The source is **not** a complete release: browser OIDC/BFF, physical target
-acceptance, real Coolify ingress, provisioning ergonomics, migration/
-recovery and full security review remain separate work.
+Build and isolated fixture success do not establish release readiness. Track actual deployed and physical-target evidence and remaining recovery/security acceptance in Issue #10 and independent Issue #9.
 
 See [security](../docs/security.md), [protocol](../docs/protocol.md),
 [auxiliary channel](../docs/data-channel.md), and

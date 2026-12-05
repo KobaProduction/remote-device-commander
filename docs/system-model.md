@@ -1,6 +1,6 @@
 # Remote Device Commander — MVP entity model
 
-**Status:** design proposal for [Issue #2](https://github.com/KobaProduction/remote-device-commander/issues/2), not implemented. This document owns the **conceptual entities, relationships and application-level semantics**. See [architecture](architecture.md), [protocol](protocol.md), [security](security.md) and [HTTP proxy](http-proxy.md) for their respective contracts.
+This document owns the **conceptual entities, relationships and application-level semantics**. Conceptual boxes are not claims of implemented aggregates or tables. See [architecture](architecture.md), [protocol](protocol.md), [security](security.md) and [HTTP proxy](http-proxy.md) for their respective contracts; [Issue #2](https://github.com/KobaProduction/remote-device-commander/issues/2) owns remaining design decisions.
 
 ## System boundary
 
@@ -74,11 +74,11 @@ An `AccessSession` may reference several terminal sessions, transfers, and proxy
 
 ## Aggregate, projection and value ownership
 
-This refinement is a reviewable DDD proposal. A conceptual box above is not automatically an aggregate or a SQL table. Use modules inside meaningful layer crates first; do not create one empty crate or repository per concept.
+This is a conceptual DDD model. A conceptual box above is not automatically an aggregate or a SQL table. Use modules inside meaningful layer crates first; do not create one empty crate or repository per concept.
 
 | Owner/context | Aggregate or authoritative state | Read projection/value and invariants |
 | --- | --- | --- |
-| Server registry/enrollment | `DeviceRegistration`: device UUID, proved public identity, approval state and revision | Proposed pending -> approved/rejected, approved -> revoked. Approval binds the proved key; connectivity is a separate projection. Recovery/rekey is explicit. |
+| Server registry/enrollment | `DeviceRegistration`: device UUID, proved public identity, approval state and revision | Pending -> approved/rejected; approved -> suspended -> approved; approved/suspended -> permanently revoked. Approval binds the proved key; registration revision fences old routes, and connectivity is a separate projection. Recovery/rekey is explicit. |
 | Server access | Per-device `AccessGrant` for `PrincipalRef(issuer,subject)` | Current authorization is checked on every operation. Resource/session IDs grant no access. No DeviceGroup or proxy-grant aggregate. |
 | Server routing | Application-owned active `ConnectionLease` | Current device/boot/connection/epoch/generation tuple fences stale events. It is runtime state, not the client's terminal aggregate. |
 | Client terminal | One `TerminalSession` and its child/process ownership | Proposed starting -> running -> terminating -> exited/failed. Input-wait is a hint. Independent reader cursors and bounded output are not copied as an unbounded server aggregate. |
@@ -103,7 +103,7 @@ Acceptance starts with observable invariants and fake-port use cases, then real 
 The **device client** is the authority for whether HTTP proxying is available:
 
 - Default: **disabled**. Ordinary device connection, terminal and file features remain unaffected.
-- Explicit future CLI switch: `rdc-client --enable-http-proxy` (proposed interface; **not implemented in the current bootstrap**). The operator enables it when starting the client on the device; there is no API/server command to turn it on remotely.
+- Explicit CLI switch: `rdc-client --enable-http-proxy`. The operator enables it when starting the client on the device; there is no API/server command to turn it on remotely.
 - During connection negotiation, the client advertises `http_proxy: true` only if this runtime switch is enabled and the build supports the feature. Otherwise it advertises false/omits it.
 - The server exposes proxy methods for this device **only while** its current authenticated client connection advertises `http_proxy`. A request while disabled returns `CAPABILITY_DISABLED`; it cannot create a `ProxySession`.
 - The device client **also checks the local startup flag** before opening a local HTTP connection, even if the server sends a request. Restarting the client without the flag disables proxying again. On disconnect, proxy requests stop; no silent fallback.
@@ -135,4 +135,4 @@ An HTTP MCP server on the device can be reached through the authenticated RDC ga
 - A disabled proxy must never appear enabled in the server's device capabilities, create a proxy session, connect to a local HTTP service or remain active after a restart without the flag. Enablement is determined by current client runtime, not by persisted server settings.
 - Test terminal/file behavior with proxy on and off. For the proxy-enabled case, verify loopback HTTP and local MCP requests, bounded streaming/SSE, cancellation and independent control/data WSS lifecycles. gRPC compatibility is a separate deferred adapter concern.
 - Keep the security model limited to **existing** device authentication and server-side caller access. A caller authorized to use this device can use all features that its running client enabled. A caller not authorized for the device cannot use any of them.
-- The command/terminal path has a partial live runtime and isolated MCP-to-Linux-client execution evidence. File/proxy runtime, lazy two-WSS lifecycle, broad auth/browser integration and full-MVP acceptance remain unimplemented/unverified. This design page is not proof of deployment or of those missing behaviors.
+- For implemented behavior use source and tests; for current runtime and target acceptance see [Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10). Independent whole-product acceptance is owned by [Issue #9](https://github.com/KobaProduction/remote-device-commander/issues/9).
