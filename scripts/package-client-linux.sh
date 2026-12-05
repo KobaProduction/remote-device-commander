@@ -16,7 +16,10 @@ format=${5:-deb}
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 packaging="$repo/services/client/packaging/linux"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+~.-][0-9A-Za-z.+~-]+)?$ ]]
-[[ -f "$binary" && -x "$binary" ]]
+[[ -f "$binary" && -x "$binary" ]] || {
+    echo 'Expected a regular executable input; restore artifact execute mode before packaging.' >&2
+    exit 1
+}
 
 need_deb=false
 need_rpm=false

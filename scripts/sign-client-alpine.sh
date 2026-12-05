@@ -66,6 +66,8 @@ for spec in \
     platform=${rest#*:}
     name="rdc-client-$target"
     mkdir "$output/$target"
+    printf 'Signing Alpine target: %s (artifact mode %s)\n' \
+        "$target" "$(stat -c '%a' "$source_dir/$target/$name")"
     docker run --rm --network none --platform "$platform" \
         --mount "type=bind,source=$repo,target=/repo,readonly" \
         --mount "type=bind,source=$source_dir/$target,target=/candidate,readonly" \
@@ -73,7 +75,10 @@ for spec in \
         --mount "type=bind,source=$key_dir,target=/signing,readonly" \
         "rdc-apk-signing:$image_arch" /bin/sh -eu -c '
             install -m644 /signing/rdc-alpine-apk-release.rsa.pub /etc/apk/keys/rdc-alpine-apk-release.rsa.pub
-            sh /repo/scripts/package-client-alpine.sh "$1" "$2" "/candidate/$3" /signed /signing/rdc-alpine-apk-release.rsa --offline
+            # Actions ZIP artifact downloads do not guarantee executable modes.
+            # Restore only the mode of an isolated copy; the verified input stays read-only.
+            install -m755 "/candidate/$3" "/tmp/$3"
+            sh /repo/scripts/package-client-alpine.sh "$1" "$2" "/tmp/$3" /signed /signing/rdc-alpine-apk-release.rsa --offline
         ' sh "$target" "$version" "$name"
     cmp -s "$output/$target/rdc-alpine-apk-release.rsa.pub" "$output/rdc-alpine-apk-release.rsa.pub"
     # The bundle carries a single public key, not redundant per-target copies.
