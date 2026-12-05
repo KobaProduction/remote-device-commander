@@ -99,13 +99,13 @@ cat > "$tmp/notes" <<EOF
 
 Commit: $GITHUB_SHA
 
-[Portable connection and downloads](https://remote-device-commander.koba.nexus/downloads)
+[Nightly downloads](https://remote-device-commander.koba.nexus/downloads/nightly)
 
 [Current download manifest](https://github.com/$GITHUB_REPOSITORY/releases/download/nightly/$prefix-catalog.json) · [SHA-256 checksums](https://github.com/$GITHUB_REPOSITORY/releases/download/nightly/$prefix-SHA256SUMS)
 
 Linux (x86-64, ARM64, ARMv7 hard-float):
 \`\`\`sh
-curl -fsSL https://remote-device-commander.koba.nexus/scripts/connect.sh | sh
+curl -fsSL https://remote-device-commander.koba.nexus/scripts/connect.sh | sh -s -- --nightly
 \`\`\`
 
 Current asset prefix: \`$prefix-\`. The catalog, SHA256SUMS, build evidence, portable binaries and DEB/RPM/APK/MSI packages use this prefix. $alpine_note No Authenticode or whole-manifest signature is claimed. ARMv7 execution is emulated in CI. Installation and account pairing are separate.

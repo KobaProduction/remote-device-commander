@@ -161,20 +161,39 @@ For the hosted development instance, connect from Linux with one command:
 curl -fsSL https://remote-device-commander.koba.nexus/scripts/connect.sh | sh
 ```
 
-The launcher selects x86-64, ARM64 or ARMv7 hard-float, downloads the current
-Nightly executable over HTTPS, verifies SHA-256 and runs its native self-check
-before starting a one-session portable connection in a private directory under
-`${TMPDIR:-/tmp}`. Each launch creates a new identity. No installation, sudo
-or automatic approval occurs. Confirm the printed link and code in your
-signed-in browser. Disconnect retires the device; normal exit and handled
-signals clean the temporary files. SIGKILL cannot run local cleanup.
-For permanent access, install the matching native package and enroll the
-system service once; its identity survives restarts.
-Use `sh -s -- --server https://your-rdc-server` for an explicitly selected
-self-hosted instance; the generic binary has no baked-in server origin.
+The default is **Stable + Portable**. Select the development channel or
+system installation independently:
 
-[Download Nightly portable executables and native packages](https://remote-device-commander.koba.nexus/downloads)
-for Linux and Windows, or browse the [rolling GitHub prerelease](https://github.com/KobaProduction/remote-device-commander/releases/tag/nightly).
+| Linux launcher arguments | Release channel | Mode |
+| --- | --- | --- |
+| none | Stable | Temporary Portable |
+| `--nightly` | Nightly | Temporary Portable |
+| `--install` | Stable | Native package installation |
+| `--nightly --install` | Nightly | Native package installation |
+
+Use `sh -s -- --nightly` instead of `sh` for development builds until the
+first Stable release is published. Missing Stable never falls back to Nightly.
+The launcher selects x86-64, ARM64 or ARMv7 hard-float, downloads the chosen
+release over HTTPS and verifies the selected asset against SHA-256.
+Portable runs native self-check before starting a one-session connection in
+a private directory under `${TMPDIR:-/tmp}`. Each launch creates a new
+identity. No installation, sudo or automatic approval occurs. Confirm the
+printed link and code in your signed-in browser. Disconnect retires the
+device; normal exit and handled signals clean the temporary files. SIGKILL
+cannot run local cleanup.
+
+For permanent access, run the launcher through `sudo sh -s -- --install`
+(or `sudo sh -s -- --nightly --install`). It installs the verified native
+package through the available Linux package manager, preserves existing
+identity and prints the explicit pairing and service startup instructions.
+It never starts the service or enrolls a device automatically. Alpine requires
+the already trusted release signing key. Use `--server https://your-rdc-server`
+with either mode to select a self-hosted instance; the generic binary has no
+baked-in server origin.
+
+[Stable downloads](https://remote-device-commander.koba.nexus/downloads) and
+[Nightly downloads](https://remote-device-commander.koba.nexus/downloads/nightly)
+contain portable executables and native packages for Linux and Windows.
 Windows users select the matching x64/ARM64 EXE or MSI and run the portable
 EXE with `--portable --server https://remote-device-commander.koba.nexus`.
 Nightly is for development/testing, not a stable-release support claim.

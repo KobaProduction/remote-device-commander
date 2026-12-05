@@ -42,13 +42,14 @@ Commit: $GITHUB_SHA
 
 Verified five-target native build and package matrix. Alpine packages use the configured release key; ARMv7 execution is emulated in CI. SHA-256 integrity does not claim an independent whole-manifest signature or Authenticode. Installers and device enrollment are separate. Nightly remains a separate development channel.
 EOF
-gh release create "$tag" "$source_dir"/* --target "$GITHUB_SHA" --draft --latest=false \
+printf '%s\n' "$prefix" > "$tmp/latest.txt"
+gh release create "$tag" "$source_dir"/* "$tmp/latest.txt" --target "$GITHUB_SHA" --draft --latest=false \
     --title "RDC Stable $version" --notes-file "$tmp/notes"
 gh release view "$tag" --json isDraft,isPrerelease,tagName,assets,targetCommitish > "$tmp/uploaded"
 jq -e --arg tag "$tag" --arg sha "$GITHUB_SHA" '
     .isDraft and (.isPrerelease | not) and .tagName == $tag and .targetCommitish == $sha
 ' "$tmp/uploaded" >/dev/null
-for path in "$source_dir"/*; do
+for path in "$source_dir"/* "$tmp/latest.txt"; do
     filename="${path##*/}"
     size=$(wc -c < "$path" | tr -d ' ')
     jq -e --arg name "$filename" --argjson size "$size" '

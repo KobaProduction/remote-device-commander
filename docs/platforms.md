@@ -294,18 +294,37 @@ retains the commit; package numeric versions are chosen explicitly and are
 not guaranteed to upgrade from a higher-numbered Nightly. No automatic
 stable promotion is configured.
 
-The hosted `/downloads` route points to the rolling prerelease. The
-`/scripts/connect.sh` launcher uses HTTPS, selects Linux x86-64/AArch64/ARMv7 hard-float,
-checks the selected immutable version-qualified asset against SHA256SUMS,
-runs native self-check, then starts the verified binary in a fresh private
-`rdc-portable.*` directory under the system temp directory. The one-session
-profile is retired on disconnect and the launcher-owned files are removed on
-normal exit or handled signals. It inherits caller privileges and never installs
-a service or enables proxying by default. The former `/connect.sh` URL redirects
-to the new path. Explicit `--server HTTPS_ORIGIN` before other launcher
-arguments selects a self-hosted server. The hosted default is a property of
-the launcher, not the generic Rust binary. The manifest is HTTPS-distributed;
-SHA-256 integrity is not an independent publisher signature.
+The hosted `/downloads` route selects GitHub Latest (Stable); `/downloads/nightly`
+selects the rolling prerelease. The `/scripts/connect.sh` Linux launcher defaults
+to Stable and one-session Portable. Explicit `--nightly` selects development
+builds; `--install` selects native package installation. The two selectors are
+independent (`--stable` and `--portable` are also explicit choices). Conflicting
+selectors and unknown arguments fail before downloading. Stable publication
+includes `latest.txt` with its exact asset prefix, resolved through GitHub Latest;
+Nightly uses its separate rolling pointer. Missing Stable never falls back to
+Nightly. Both pointers are revalidated and subsequent downloads use the exact
+release tag and version-qualified filenames.
+
+The launcher selects Linux x86-64/AArch64/ARMv7 hard-float and verifies the
+selected file against SHA256SUMS. Portable runs native self-check and starts
+a fresh private `rdc-portable.*` directory under the system temp directory.
+The one-session profile is retired on disconnect; normal exit and handled
+signals remove launcher-owned files. Portable inherits caller privileges and
+does not install a service. Explicit `--install` requires root and selects an
+existing package manager (Alpine apk, Debian-family apt-get, or RPM); ARMv7
+RPM is unsupported. It installs the verified native package without automatic
+enrollment or service start, then prints the foreground pairing and service
+instructions. Existing profile state is retained. APK requires an already
+trusted release key and successful apk verification; no unsigned fallback or
+automatic trust-root installation occurs. Package manager dependency and
+version rules apply; no forced downgrade.
+
+The former `/connect.sh` URL redirects to the new path. Explicit
+`--server HTTPS_ORIGIN` selects a self-hosted server for the portable session
+or printed installation/pairing instructions. Portable also supports explicit
+`--enable-http-proxy` and `--file-root PATH`. The hosted default is a launcher
+property, not a generic binary default. SHA-256 integrity over HTTPS is not
+an independent publisher signature.
 
 ## System curl
 

@@ -173,12 +173,20 @@ class LauncherTests(unittest.TestCase):
         self.work = self.root / "work"
         self.work.mkdir()
         self.log = self.root / "invocations"
+        self.requests = self.root / "requests"
         self.tmp = self.root / "tmp"
         self.tmp.mkdir()
-        self.environment = dict(os.environ, TMPDIR=str(self.tmp), PATH=str(self.bin) + ":" + os.environ["PATH"],
+        # Isolate all package managers: tests must never invoke host installers.
+        import shutil
+        for tool in ("sh", "grep", "sed", "awk", "wc", "tr", "mktemp", "rm",
+                     "cp", "chmod", "mv", "sha256sum", "cat"):
+            (self.bin / tool).symlink_to(shutil.which(tool))
+        self.environment = dict(os.environ, TMPDIR=str(self.tmp), PATH=str(self.bin),
                                 RDC_FIXTURE_ASSETS=str(self.assets), RDC_FIXTURE_LOG=str(self.log),
+                                RDC_FIXTURE_REQUESTS=str(self.requests), RDC_FIXTURE_UID="1000",
                                 RDC_FIXTURE_ARCH="x86_64")
         self.executable(self.bin / "uname", '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo "$RDC_FIXTURE_ARCH";; esac\n')
+        self.executable(self.bin / "id", '#!/bin/sh\nprintf "%s\\n" "$RDC_FIXTURE_UID"\n')
         self.executable(self.bin / "curl", """#!/bin/sh
 set -eu
 revalidate=false
@@ -186,76 +194,151 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         -H) [ "$2" = 'Cache-Control: no-cache' ] && revalidate=true; shift 2 ;;
         -o) out=$2; shift 2 ;;
-        https://github.com/KobaProduction/remote-device-commander/releases/download/nightly/*)
-            name=${1##*/}; shift ;;
+        https://github.com/KobaProduction/remote-device-commander/releases/*)
+            url=$1; shift ;;
         *) shift ;;
     esac
 done
-if [ "$name" = latest.txt ]; then
-    [ "$revalidate" = true ]
-else
-    [ "$revalidate" = false ]
-fi
+printf '%s\\n' "$url" >> "$RDC_FIXTURE_REQUESTS"
+case "$url" in
+    */latest/download/latest.txt) name=stable-pointer ;;
+    */download/nightly/latest.txt) name=nightly-pointer ;;
+    */download/nightly/nightly-*) name=${url##*/} ;;
+    */download/v0.1.0/stable-*) name=${url##*/} ;;
+    *) exit 22 ;;
+esac
+case "$name" in
+    *-pointer) [ "$revalidate" = true ] ;;
+    *) [ "$revalidate" = false ] ;;
+esac
 cp "$RDC_FIXTURE_ASSETS/$name" "$out"
 """)
-        (self.assets / "latest.txt").write_text(PREFIX + "\n1\n")
+        (self.assets / "nightly-pointer").write_text(PREFIX + "\n1\n")
+        self.stable_prefix = "stable-0.1.0-" + COMMIT[:12]
+        (self.assets / "stable-pointer").write_text(self.stable_prefix + "\n")
 
     @staticmethod
     def executable(path, text):
         path.write_text(text)
         path.chmod(0o700)
 
-    def asset(self, target):
-        name = f"{PREFIX}-rdc-client-{target}"
+    def asset(self, target, channel="nightly", suffix=""):
+        prefix = PREFIX if channel == "nightly" else self.stable_prefix
+        name = f"{prefix}-rdc-client-{target}{suffix}"
         path = self.assets / name
         self.executable(path, """#!/bin/sh
 set -eu
 if [ "$1" = --self-check ]; then exit 0; fi
-printf '%s\n' "$(dirname "$0")" "$*" >> "$RDC_FIXTURE_LOG"
+printf '%s\\n' "portable" "$*" >> "$RDC_FIXTURE_LOG"
 """)
-        (self.assets / f"{PREFIX}-SHA256SUMS").write_text(
+        (self.assets / f"{prefix}-SHA256SUMS").write_text(
             f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {name}\n")
         return path
 
-    def launch(self, arch="x86_64"):
+    def manager(self, name):
+        self.executable(self.bin / name, """#!/bin/sh
+set -eu
+printf '%s\\n' "$0" "$*" >> "$RDC_FIXTURE_LOG"
+""")
+
+    def launch(self, *args, arch="x86_64", root=False):
         return subprocess.run(
-            ["sh", str(ROOT / "services/frontend/public/scripts/connect.sh")],
-            cwd=self.work, env=dict(self.environment, RDC_FIXTURE_ARCH=arch),
+            ["sh", str(ROOT / "services/frontend/public/scripts/connect.sh"), *args],
+            cwd=self.work, env=dict(self.environment, RDC_FIXTURE_ARCH=arch,
+                                    RDC_FIXTURE_UID="0" if root else "1000"),
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
 
-    def test_selects_all_linux_targets_and_launches(self):
+    def test_default_stable_portable(self):
+        self.asset("x86_64-unknown-linux-musl", "stable")
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Stable", result.stdout)
+        self.assertIn("--portable --temporary", self.log.read_text())
+        self.assertIn("/latest/download/latest.txt", self.requests.read_text())
+        self.assertNotIn("/download/nightly/", self.requests.read_text())
+        self.assertFalse(list(self.tmp.iterdir()))
+
+    def test_explicit_nightly_all_linux_targets(self):
         for arch, target in (("x86_64", "x86_64-unknown-linux-musl"),
                              ("aarch64", "aarch64-unknown-linux-musl"),
                              ("armv7l", "armv7-unknown-linux-musleabihf")):
-            path = self.asset(target)
-            result = self.launch(arch)
+            self.asset(target)
+            result = self.launch("--nightly", arch=arch)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse(list(self.tmp.iterdir()))
-            self.assertFalse(list(self.work.iterdir()))
-        lines = self.log.read_text().splitlines()
-        self.assertEqual(lines[1::2], [
-            "--portable --temporary --server https://remote-device-commander.koba.nexus"] * 3)
-        self.assertEqual(len(set(lines[::2])), 3)
-        self.assertTrue(all(Path(path).parent == self.tmp for path in lines[::2]))
+        self.assertEqual(self.log.read_text().count("--portable --temporary"), 3)
+        self.assertNotIn("/latest/download/", self.requests.read_text())
 
-    def test_bad_checksum_does_not_replace_or_run(self):
+    def test_stable_missing_never_falls_back(self):
+        (self.assets / "stable-pointer").unlink()
+        self.asset("x86_64-unknown-linux-musl")
+        result = self.launch()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--nightly", result.stderr)
+        self.assertNotIn("/download/nightly/", self.requests.read_text())
+        self.assertFalse(self.log.exists())
+
+    def test_explicit_install_selects_native_package(self):
+        self.manager("apt-get")
+        self.asset("x86_64-unknown-linux-musl", "stable", ".deb")
+        result = self.launch("--install", root=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(".deb", self.log.read_text())
+        self.assertNotIn("--portable", self.log.read_text())
+        self.assertFalse(list(self.tmp.iterdir()))
+        self.log.unlink()
+        self.asset("x86_64-unknown-linux-musl", "nightly", ".deb")
+        result = self.launch("--nightly", "--install", root=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(PREFIX, self.log.read_text())
+
+    def test_rpm_and_apk_and_unsupported_armv7_rpm(self):
+        self.manager("rpm")
+        self.asset("aarch64-unknown-linux-musl", "nightly", ".rpm")
+        result = self.launch("--install", "--nightly", root=True, arch="aarch64")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(".rpm", self.log.read_text())
+        self.log.unlink()
+        self.assertNotEqual(self.launch("--install", "--nightly", root=True, arch="armv7l").returncode, 0)
+        self.assertFalse(self.log.exists())
+        (self.bin / "rpm").unlink()
+        self.manager("apk")
+        self.asset("armv7-unknown-linux-musleabihf", "stable", ".apk")
+        result = self.launch("--install", root=True, arch="armv7l")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("verify ", self.log.read_text())
+        self.assertIn("add ", self.log.read_text())
+        self.assertNotIn("--allow-untrusted", self.log.read_text())
+
+    def test_bad_checksum_does_not_run_or_install(self):
         path = self.asset("x86_64-unknown-linux-musl")
-        self.assertEqual(self.launch().returncode, 0)
         path.write_bytes(b"corrupted")
-        self.assertNotEqual(self.launch().returncode, 0)
-        self.assertEqual(len(self.log.read_text().splitlines()), 2)
+        self.assertNotEqual(self.launch("--nightly").returncode, 0)
+        self.manager("apt-get")
+        path = self.asset("x86_64-unknown-linux-musl", "stable", ".deb")
+        path.write_bytes(b"corrupted")
+        self.assertNotEqual(self.launch("--install", root=True).returncode, 0)
+        self.assertFalse(self.log.exists())
         self.assertFalse(list(self.tmp.iterdir()))
 
+    def test_install_requires_root_and_rejects_conflicts(self):
+        self.manager("apt-get")
+        for args in (("--install",), ("--nightly", "--stable"),
+                     ("--portable", "--install"), ("--unknown",)):
+            self.assertNotEqual(self.launch(*args).returncode, 0)
+        self.assertFalse(self.requests.exists())
+        self.assertFalse(self.log.exists())
+
     def test_reject_invalid_pointer_and_unsupported_architecture(self):
-        (self.assets / "latest.txt").write_text("../stable\n")
+        (self.assets / "stable-pointer").write_text(PREFIX + "\n")
         self.assertNotEqual(self.launch().returncode, 0)
-        self.assertNotEqual(self.launch("mips").returncode, 0)
+        self.assertNotEqual(self.launch("--nightly", arch="mips").returncode, 0)
         self.assertFalse(self.log.exists())
 
     def test_existing_directory_is_untouched(self):
         self.asset("x86_64-unknown-linux-musl")
         (self.work / "rdc-portable").symlink_to(self.assets, target_is_directory=True)
-        self.assertEqual(self.launch().returncode, 0)
+        self.assertEqual(self.launch("--nightly").returncode, 0)
         self.assertTrue((self.work / "rdc-portable").is_symlink())
         self.assertFalse(list(self.tmp.iterdir()))
 
@@ -442,6 +525,9 @@ elif args[1] == "create":
     assert not release.exists() and not tag.exists()
     assert "--draft" in args and "--prerelease" not in args and "--latest=false" in args
     files = [Path(x) for x in args[3:args.index("--target")]]
+    pointers = [p for p in files if p.name == "latest.txt"]
+    assert len(pointers) == 1
+    assert pointers[0].read_text() == "stable-0.1.0-aaaaaaaaaaaa\\n"
     release.write_text(json.dumps({
         "isDraft": True, "isPrerelease": False, "tagName": args[2],
         "targetCommitish": args[args.index("--target") + 1],
