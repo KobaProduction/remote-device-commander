@@ -49,6 +49,13 @@ shared host use `CARGO_BUILD_JOBS=1 ./scripts/verify.sh`. Avoid varying
 `RUSTFLAGS`, profiles, feature combinations or toolchains arbitrarily across
 repeated verification runs: Cargo may keep separate compiled dependency copies.
 
+The server Dockerfile uses a bounded default of four Cargo jobs (the existing
+build argument remains overridable) and BuildKit cache mounts for the registry
+and the server release target. Only the installed binary leaves the build
+stage. Cache retention depends on the builder; a cold builder may still
+compile the full graph. Do not clear the builder cache as part of normal
+redeployment.
+
 Inspect the actual checkout before more builds with `du -sh target` and
 `df -h .` (on Linux). `cargo clean` is a **manual** reset only when the
 operator agrees to discard the cache. Verification does not delete arbitrary
