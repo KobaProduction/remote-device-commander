@@ -2,13 +2,15 @@
 import { computed, onMounted, ref } from "vue";
 import { Button } from "@/shared/ui/button/index.ts";
 import { type Confirmation, confirmPairing, fetchPairing, type PairingPreview } from "../api/pairing.ts";
+import { clearPairingLink } from "../lib/link.ts";
 
-const props = defineProps<{ pairingId: string; csrfToken: string }>();
-const emit = defineEmits<{ approved: [deviceId: string] }>();
+const props = defineProps<{ pairingId: string; csrfToken: string; linkCode?: string | null }>();
+const emit = defineEmits<{ approved: [deviceId: string]; consumed: [] }>();
 const preview = ref<PairingPreview | null>(null);
 const loading = ref(true);
 const busy = ref(false);
-const code = ref("");
+const linked = Boolean(props.linkCode);
+const code = ref(props.linkCode ?? "");
 const message = ref("");
 const approved = ref(false);
 const codePattern = /^[A-Fa-f0-9]{10}$/u;
@@ -16,7 +18,7 @@ const validCode = computed(() => codePattern.test(code.value.trim()));
 
 function errorText(result: Confirmation): string {
   switch (result) {
-    case "invalid-code": return "Incorrect verification code. Check the client console.";
+    case "invalid-code": return "Incorrect or invalid pairing credential. Check the client console.";
     case "missing": return "The request expired or the client disconnected. Restart the client.";
     case "conflict": return "This device identity is already registered.";
     case "unauthorized": return "Your session is no longer authorized. Sign in again.";
@@ -25,11 +27,15 @@ function errorText(result: Confirmation): string {
 }
 
 onMounted(async () => {
+  clearPairingLink();
+  emit("consumed");
   const result = await fetchPairing(props.pairingId);
   loading.value = false;
   if (result.kind === "ready") {
     preview.value = result.preview;
   } else {
+    clearPairingLink();
+    code.value = "";
     message.value = errorText(result.kind);
   }
 });
@@ -41,13 +47,14 @@ async function confirm(): Promise<void> {
   busy.value = true;
   message.value = "";
   const result = await confirmPairing(props.pairingId, code.value, props.csrfToken);
+  clearPairingLink();
   code.value = "";
   busy.value = false;
   if (result === "approved") {
     approved.value = true;
     emit("approved", preview.value.device_uuid);
   } else {
-    message.value = errorText(result);
+    message.value = linked ? `${errorText(result)} Reopen the original pairing link to retry.` : errorText(result);
   }
 }
 </script>
@@ -74,11 +81,14 @@ async function confirm(): Promise<void> {
         </dl>
         <p class="muted text-sm">Confirm only a device you control. Registration grants this account remote terminal and file access under the client’s OS permissions.</p>
         <form class="space-y-3" @submit.prevent="confirm">
-          <label for="pairing-code" class="block text-sm font-medium">Verification code from the RDC Client console</label>
-          <input id="pairing-code" v-model="code" autocomplete="off" spellcheck="false" maxlength="10" class="w-full max-w-xs rounded-md border border-border bg-background px-3 py-2 font-mono" />
+          <template v-if="!linked">
+            <label for="pairing-code" class="block text-sm font-medium">Verification code from the RDC Client console</label>
+            <input id="pairing-code" v-model="code" autocomplete="off" spellcheck="false" maxlength="10" class="w-full max-w-xs rounded-md border border-border bg-background px-3 py-2 font-mono" />
+          </template>
+          <p v-else class="text-sm font-medium">Ready to confirm this device.</p>
           <div class="flex flex-wrap gap-2">
             <Button type="submit" :disabled="busy || !validCode">{{ busy ? "Registering…" : "Confirm device" }}</Button>
-            <a href="/devices" class="self-center text-sm underline">Cancel</a>
+            <a href="/devices" class="self-center text-sm underline" @click="clearPairingLink">Cancel</a>
           </div>
         </form>
       </div>

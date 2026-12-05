@@ -228,6 +228,12 @@ class Scenario {
     assert.equal((await this.finish(await this.tool('read_process_output',{sid:second.sid}))).page.state,'terminated');
     const sessions=(await this.tool('list_sessions')).sessions;
     assert.ok(sessions.length<=8 && sessions.every(s=>s.state!=='running'));
+    await waitFor('server-processed control result count', () => {
+      const counts=[...read(this.cli.path).matchAll(/calls=(\d+)  handled=(\d+)  queued=(\d+)  sent=(\d+)  server=(\d+)  failed=(\d+)/g)].at(-1);
+      return counts && Number(counts[1])>140 && counts[1]===counts[2] && counts[2]===counts[3] && counts[3]===counts[4] && counts[4]===counts[5];
+    },20000);
+    assert.doesNotMatch(read(this.cli.path),/RDC_SLOT_|fixture-message|\[command\]/);
+    console.log('PASS default console counters, actual server receipts and payload-free summary');
     console.log('PASS interactive input/exit, 140 sequential commands/reaping, UTF-8 cursors, independent readers and parallel termination');
   }
   get gateway() { return '/devices/'+this.device; }
@@ -303,9 +309,12 @@ class Scenario {
     await this.client('paused portable launch',['--portable'],portableBinary);
     assert.match(await this.client('resume same identity',['--portable','--resume'],portableBinary),/connection_intent=enabled/);
     equalFile(join(profile,'device.json'),original);
-    const off=this.fixture.start('rdc-client-proxy-disabled',portableBinary,['--portable','--ca-cert',join(root,'ca.pem')],{cwd:portable,env:this.clientEnv});
+    const off=this.fixture.start('rdc-client-proxy-disabled',portableBinary,['--portable','--verbose','--ca-cert',join(root,'ca.pem')],{cwd:portable,env:this.clientEnv});
     await this.online(off,false,'portable reconnect with proxy disabled',22000);
     assert.equal((await this.fetch(this.gateway+'/'+this.ssePort+'/http/health')).status,409);
+    await this.terminal('printf rdc-verbose-fixture','rdc-verbose-fixture');
+    await waitFor('verbose command and result',()=>/\[command\][\s\S]*printf rdc-verbose-fixture\n\n[\s\S]*\[result\][\s\S]*rdc-verbose-fixture/.test(read(off.path)),10000);
+    console.log('PASS verbose local command and terminal result');
     await this.fixture.stop(off); await this.offline();
     this.serviceState=join(root,'service-state'); renameSync(profile,this.serviceState);
     const identity=json(join(this.serviceState,'device.json')), key=decode(identity.private_key_base64);
@@ -344,7 +353,7 @@ class Scenario {
     assert.equal(migrated.legacy_provisioned,true); assert.equal(read(join(this.serviceFiles,'keep.txt')),'legacy-user-content');
     await this.terminal('pwd',this.serviceFiles);
     await this.download(join(this.serviceFiles,'keep.txt').slice(1),Buffer.from('legacy-user-content'));
-    assert.doesNotMatch(read(this.daemon.path),/Verification code:/); equalFile(this.legacyConfig,this.legacyBytes);
+    assert.doesNotMatch(read(this.daemon.path),/Verification code:|#confirm=/); equalFile(this.legacyConfig,this.legacyBytes);
     if(this.oldPayload) await this.download(join(this.serviceFiles,'old-runtime.bin').slice(1),this.oldPayload);
     this.legacyKey.fill(0);
     this.serviceDocument=document; this.beforeServicePause=bytes(document);

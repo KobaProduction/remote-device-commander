@@ -176,7 +176,7 @@ check_booted_systemd() {
     sleep 2
     first=$(check_running_systemd)
     journalctl -u rdc-client.service --no-pager -o cat | grep -F '[config] Server: wss://fixture.invalid/device/v1/connect'
-    if journalctl -u rdc-client.service --no-pager -o cat | grep -F 'Verification code:'; then
+    if journalctl -u rdc-client.service --no-pager -o cat | grep -E 'Verification code:|#confirm='; then
         echo "daemon must not emit a pairing code" >&2
         exit 1
     fi

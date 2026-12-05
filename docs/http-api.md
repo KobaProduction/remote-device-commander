@@ -28,7 +28,11 @@ requires the exact configured Origin, the session CSRF header and JSON
 commits an approved device and account grant. The confirmation response is
 204; malformed codes, missing/expired requests and conflicts return bounded
 400/404/409 responses. The code is independently delivered on the live
-device socket, not carried in the URL or returned by the browser API.
+device socket, never in an HTTP query or returned by the browser API.
+New clients put it in the private link's `#confirm=` fragment. The browser
+strips the fragment, retains the credential briefly in tab-local session storage
+only for sign-in navigation, then submits it in the existing authenticated POST
+after explicit confirmation. Legacy clients retain manual entry.
 
 `DELETE /api/v1/devices/{device_uuid}` uses the same browser mutation
 boundary and unlinks only the current account, returning 204. Other

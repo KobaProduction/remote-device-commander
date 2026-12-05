@@ -21,6 +21,7 @@ pub(super) struct Session {
     limits: DecodeLimits,
     max_envelope: usize,
     last_sequence: u64,
+    processed_results: u64,
     last_heartbeat: tokio::time::Instant,
     credential_deadline: tokio::time::Instant,
 }
@@ -127,6 +128,7 @@ impl Session {
             limits,
             max_envelope,
             last_sequence: 0,
+            processed_results: 0,
             last_heartbeat: tokio::time::Instant::now(),
             credential_deadline,
         })
@@ -138,8 +140,8 @@ impl Session {
 
     pub(super) async fn received(&mut self, frame: v1::Envelope) -> Result<(), TransportError> {
         self.checked(&frame).await?;
-        if let Some(v1::envelope::Payload::Heartbeat(heartbeat)) = frame.payload {
-            if heartbeat.sequence <= self.last_sequence {
+        if let Some(v1::envelope::Payload::Heartbeat(mut heartbeat)) = frame.payload {
+            if heartbeat.sequence <= self.last_sequence || heartbeat.processed_results.is_some() {
                 return Err(TransportError::InvalidFrame);
             }
             self.state
@@ -149,6 +151,7 @@ impl Session {
                 .map_err(|_| TransportError::Unauthenticated)?;
             self.last_sequence = heartbeat.sequence;
             self.last_heartbeat = tokio::time::Instant::now();
+            heartbeat.processed_results = Some(self.processed_results);
             self.outgoing
                 .try_send(envelope(
                     self.lease,
@@ -169,7 +172,12 @@ impl Session {
         ) {
             return Err(TransportError::InvalidFrame);
         }
-        self.state.handler.received(self.lease, frame).await
+        let result = matches!(frame.payload, Some(v1::envelope::Payload::CommandResult(_)));
+        self.state.handler.received(self.lease, frame).await?;
+        if result {
+            self.processed_results = self.processed_results.saturating_add(1);
+        }
+        Ok(())
     }
 
     pub(super) async fn checked(&self, frame: &v1::Envelope) -> Result<(), TransportError> {

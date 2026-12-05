@@ -20,6 +20,7 @@ use rustls::{ClientConfig, RootCertStore};
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
@@ -360,9 +361,18 @@ fn checked(envelope: &Envelope) -> Result<(), Error> {
 pub struct Connection {
     outgoing: mpsc::Sender<Envelope>,
     incoming: mpsc::Receiver<Result<Envelope, Error>>,
+    sent_results: Option<Arc<AtomicU64>>,
     pump: tokio::task::JoinHandle<()>,
 }
 impl Connection {
+    /// Result frames successfully written by the WSS pump, if observable.
+    #[must_use]
+    pub fn sent_results(&self) -> Option<u64> {
+        self.sent_results
+            .as_ref()
+            .map(|count| count.load(Ordering::Relaxed))
+    }
+
     /// Queue one structurally valid envelope without unbounded buffering.
     ///
     /// # Errors
@@ -1770,6 +1780,7 @@ async fn connect_grpc(
     Ok(Connection {
         outgoing,
         incoming,
+        sent_results: None,
         pump,
     })
 }
@@ -1808,12 +1819,16 @@ async fn connect_wss(
         .map_err(|_| Error::DeviceUnavailable)?;
     let (outgoing, mut messages) = mpsc::channel::<Envelope>(QUEUE);
     let (sender, incoming) = mpsc::channel(QUEUE);
+    let sent_results = Arc::new(AtomicU64::new(0));
+    let sent = Arc::clone(&sent_results);
     let pump = tokio::spawn(async move {
         loop {
             tokio::select! {
                 outgoing = messages.recv() => {
                     let Some(outgoing) = outgoing else { break; };
+                    let is_result = matches!(&outgoing.payload, Some(v1::envelope::Payload::CommandResult(_)));
                     if socket.send(Message::Binary(outgoing.encode_to_vec().into())).await.is_err() { break; }
+                    if is_result { sent.fetch_add(1, Ordering::Relaxed); }
                 }
                 next = socket.next() => {
                     let next = match next {
@@ -1830,6 +1845,7 @@ async fn connect_wss(
     Ok(Connection {
         outgoing,
         incoming,
+        sent_results: Some(sent_results),
         pump,
     })
 }

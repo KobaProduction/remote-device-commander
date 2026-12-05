@@ -104,7 +104,7 @@ cd /var/lib/rdc-client/files
 /usr/bin/rdc-client --data-dir /var/lib/rdc-client --file-root /var/lib/rdc-client/files --server https://your-rdc-server --once
 ```
 
-Open the confirmation link and enter its one-time code before starting the
+Open the private confirmation link and click Confirm device before starting the
 service. Foreground preparation selects the empty package-created work directory;
 the root service explicitly overrides the transfer root to `/` at launch. For offline preparation add `--init` instead of `--once` and
 complete pairing in a later foreground launch. The package-created empty
@@ -125,8 +125,8 @@ users or writable shared configuration/root metadata. Existing Windows
 profiles require operator/installer-protected OS ACLs; native ACL validation and cross-user/machine DPAPI acceptance remain open. See Issue #10 for native profile and physical Windows acceptance evidence. A missing key in an
 existing profile does not trigger automatic replacement. Native profile
 creation does not approve the device: a separate TLS/WSS pairing exchange
-proves the saved key, then prints a same-origin HTTPS confirmation link and
-one-time code. The client waits for authenticated browser confirmation before
+proves the saved key, then prints one private same-origin HTTPS confirmation
+link with a one-time credential in its fragment. The client waits for authenticated browser confirmation before
 connecting the control channel. `--init` is the offline preparation mode.
 `--pair` explicitly requests restoration of a self-removed account grant on
 the same approved device; administrator revocations cannot be restored by

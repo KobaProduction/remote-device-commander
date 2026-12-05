@@ -11,6 +11,7 @@ rdc_connect() (
     mode=
     server=https://remote-device-commander.koba.nexus
     proxy=false
+    verbose=false
     file_root=
     while [ "$#" -gt 0 ]; do
         case "$1" in
@@ -24,6 +25,7 @@ rdc_connect() (
                 [ "$#" -ge 2 ] || fail '--server requires HTTPS_ORIGIN.'
                 server=$2; shift ;;
             --enable-http-proxy) proxy=true ;;
+            --verbose) verbose=true ;;
             --file-root)
                 [ "$#" -ge 2 ] && [ -n "$2" ] || fail '--file-root requires a path.'
                 file_root=$2; shift ;;
@@ -31,7 +33,7 @@ rdc_connect() (
                 printf '%s\n' 'Usage: connect.sh [--stable | --nightly] [--portable | --install] [--server HTTPS_ORIGIN]' \
                     'Defaults: Stable, temporary Portable (no installation).' \
                     'Install: root required; native package only. Pair and start the service explicitly.' \
-                    'Portable only: --enable-http-proxy, --file-root PATH.'
+                    'Portable only: --enable-http-proxy, --file-root PATH, --verbose.'
                 exit 0 ;;
             *) fail "Unknown launcher argument: $1 (see --help)." ;;
         esac
@@ -56,8 +58,8 @@ rdc_connect() (
     log "Architecture: $target"
     suffix=
     if [ "$mode" = install ]; then
-        [ "$proxy" = false ] && [ -z "$file_root" ] ||
-            fail 'Proxy and file-root launch options are portable-only.'
+        [ "$proxy" = false ] && [ "$verbose" = false ] && [ -z "$file_root" ] ||
+            fail 'Proxy, verbose and file-root launch options are portable-only.'
         [ "$(id -u)" = 0 ] || fail 'System installation requires root; run with sudo sh or as root.'
         if command -v apk >/dev/null; then
             suffix=.apk
@@ -171,6 +173,7 @@ rdc_connect() (
     printf 'Temporary profile: %s\n' "$dir"
     set -- --portable --temporary --server "$server"
     if [ "$proxy" = true ]; then set -- "$@" --enable-http-proxy; fi
+    if [ "$verbose" = true ]; then set -- "$@" --verbose; fi
     if [ -n "$file_root" ]; then set -- "$@" --file-root "$file_root"; fi
     if [ -r /dev/tty ] && ( : </dev/tty ) 2>/dev/null; then
         "$dir/rdc-client" "$@" </dev/tty &

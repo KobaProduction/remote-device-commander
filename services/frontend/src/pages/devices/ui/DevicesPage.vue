@@ -3,13 +3,15 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { DeviceCard, useDeviceInventory } from "@/entities/device/index.ts";
 import { ActivityHistory } from "@/features/activity-history/index.ts";
 import { AuthControl, useBrowserAccount } from "@/features/auth-session/index.ts";
-import { AddDevicePanel, PairingPanel, pairingLocator } from "@/features/device-pairing/index.ts";
+import { AddDevicePanel, capturePairingLink, clearPairingLink, PairingPanel, pairingLocator } from "@/features/device-pairing/index.ts";
 import { UnlinkAllDevices, UnlinkDevice } from "@/features/device-unlink/index.ts";
 import { Button } from "@/shared/ui/button/index.ts";
 import { Pagination } from "@/shared/ui/pagination/index.ts";
 
 const props = defineProps<{ loginError?: unknown; pairing?: unknown }>();
 const pairingId = computed(() => pairingLocator(props.pairing));
+const linkCode = ref<string | null>(null);
+watch(pairingId, id => { linkCode.value = capturePairingLink(id); }, { immediate: true });
 const account = useBrowserAccount();
 const csrfToken = computed(() => account.csrfToken);
 const inventory = useDeviceInventory();
@@ -24,6 +26,8 @@ onMounted(() => inventory.first());
 watch(() => account.state.kind, (kind, previous) => {
   if (previous === "authenticated" && kind !== "authenticated") {
     inventory.clear();
+    clearPairingLink();
+    linkCode.value = null;
     view.value = "devices";
     selected.value = null;
   }
@@ -43,7 +47,7 @@ onBeforeUnmount(() => inventory.clear());
       <Button v-if="inventory.status !== 'unauthorized' && view === 'devices'" type="button" variant="outline" :disabled="inventory.status === 'loading'" @click="inventory.first()">Refresh</Button>
     </div>
     <AuthControl v-if="inventory.status === 'unauthorized' || pairingId || (inventory.status === 'ready' && !csrfToken) || account.state.kind === 'unauthenticated'" :login-error="loginError" :pairing-id="pairingId" />
-    <PairingPanel v-if="pairingId && csrfToken" :key="pairingId" :pairing-id="pairingId" :csrf-token="csrfToken" @approved="inventory.followPairing($event)" />
+    <PairingPanel v-if="pairingId && csrfToken" :key="pairingId" :pairing-id="pairingId" :link-code="linkCode" :csrf-token="csrfToken" @consumed="linkCode = null" @approved="inventory.followPairing($event)" />
     <nav v-if="csrfToken" class="section-nav" aria-label="Device views">
       <Button type="button" :variant="view === 'devices' ? 'secondary' : 'ghost'" :aria-pressed="view === 'devices'" @click="view = 'devices'">My devices</Button>
       <Button type="button" :variant="view === 'activity' ? 'secondary' : 'ghost'" :aria-pressed="view === 'activity'" @click="showActivity(null)">Activity</Button>

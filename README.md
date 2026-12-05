@@ -193,7 +193,7 @@ release over HTTPS and verifies the selected asset against SHA-256.
 Portable runs native self-check before starting a one-session connection in
 a private directory under `${TMPDIR:-/tmp}`. Each launch creates a new
 identity. No installation, sudo or automatic approval occurs. Confirm the
-printed link and code in your signed-in browser. Disconnect retires the
+device by opening the printed private link in your signed-in browser and clicking Confirm. Disconnect retires the
 device; normal exit and handled signals clean the temporary files. SIGKILL
 cannot run local cleanup.
 
@@ -230,10 +230,23 @@ A later launch reuses the saved identity. `--data-dir PATH` selects an explicit
 profile, instead of the default per-user or portable directory.
 
 **First-run enrollment:** open the HTTPS link printed by the client, sign in
-to your account, and confirm using the independently displayed one-time code.
+to your account, and click Confirm device. The link carries the one-time
+credential in a URL fragment, not an HTTP query. Do not share it. Older clients
+may still display a separate verification code.
 The request expires after ten minutes. The client waits for approval and
-connects automatically; subsequent starts reuse the saved identity. The
-portable profile is stored as one private `rdc-data/device.json` beside the
+connects automatically; subsequent starts reuse the saved identity.
+
+**Console:** the default view shows per-control-connection counts of received
+calls, locally handled results, queued replies, replies written to WSS,
+server-processed replies and
+failed results. The server count arrives in heartbeats; older servers show
+`unknown`. These are control protocol frames, not MCP request totals or OS
+exit statuses. Pass `--verbose` to the client (or portable launcher) for bounded
+local command and terminal output with blank-line separation. Verbose output
+may contain sensitive text; do not enable it in shared logs. Colors are
+terminal-only and respect `NO_COLOR`.
+
+The portable profile is stored as one private `rdc-data/device.json` beside the
 executable. It contains the versioned server/UUID, Base64-encoded protected
 key and signed public request, and optional explicit file root. The empty
 `runtime.lock` is only an OS synchronization file. `--init` prepares or

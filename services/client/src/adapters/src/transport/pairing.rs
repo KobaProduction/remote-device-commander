@@ -26,12 +26,10 @@ pub enum PairingError {
     Transport(Error),
 }
 
-/// A link and independent one-time code to display only on the local console.
+/// One-time confirmation link to display only on the local console.
 pub struct Offer {
     /// Same-origin confirmation URL, derived locally from the selected RDC server.
     pub url: String,
-    /// Verification code required in the authenticated browser.
-    pub code: String,
     /// Remaining bounded approval period in seconds.
     pub expires_seconds: u32,
 }
@@ -106,8 +104,10 @@ fn offer(reply: &DevicePairingReply, origin: &str) -> Result<Offer, PairingError
         return Err(invalid);
     }
     Ok(Offer {
-        url: format!("{origin}/devices?pairing={id}"),
-        code: reply.verification_code.clone(),
+        url: format!(
+            "{origin}/devices?pairing={id}#confirm={}",
+            reply.verification_code
+        ),
         expires_seconds: reply.expires_seconds,
     })
 }
@@ -210,6 +210,25 @@ pub async fn pair(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmation_link_uses_only_a_valid_fragment() -> Result<(), PairingError> {
+        let mut reply = DevicePairingReply {
+            pairing_uuid: Some(wire::Uuid { value: vec![1; 16] }),
+            verification_code: "0123456789".into(),
+            expires_seconds: 600,
+            ..Default::default()
+        };
+        let link = offer(&reply, "https://fixture.invalid")?;
+        assert_eq!(
+            link.url,
+            "https://fixture.invalid/devices?pairing=01010101-0101-0101-0101-010101010101#confirm=0123456789"
+        );
+        reply.verification_code = "bad&value!".into();
+        assert!(offer(&reply, "https://fixture.invalid").is_err());
+        Ok(())
+    }
+
     #[test]
     fn only_the_configured_origin_can_be_used_for_pairing() {
         assert_eq!(

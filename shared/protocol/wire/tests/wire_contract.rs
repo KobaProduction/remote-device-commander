@@ -96,7 +96,10 @@ fn missing_nil_and_malformed_message_identity_are_rejected() {
 
 #[test]
 fn routed_messages_require_the_whole_nonzero_server_fence() {
-    let payload = v1::envelope::Payload::Heartbeat(v1::Heartbeat { sequence: 1 });
+    let payload = v1::envelope::Payload::Heartbeat(v1::Heartbeat {
+        sequence: 1,
+        processed_results: None,
+    });
     let mut frame = routed(payload);
     frame.fence = None;
     assert_eq!(

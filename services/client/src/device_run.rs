@@ -111,6 +111,7 @@ struct ClientResources {
     proxies: Arc<Mutex<ProxyRoutes>>,
 }
 
+mod console;
 mod profile;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -153,6 +154,7 @@ struct Settings {
     state_directory: Option<PathBuf>,
     mode: LaunchMode,
     enable_http_proxy: bool,
+    console_mode: ConsoleMode,
     _profile_lock: Option<profile::ProfileLock>,
     identity: IdentityMode,
     device_uuid: String,
@@ -167,11 +169,19 @@ enum ConnectionLifetime {
     Temporary,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ConsoleMode {
+    #[default]
+    Summary,
+    Verbose,
+}
+
 #[derive(Default)]
 struct LaunchArguments<'a> {
     values: BTreeMap<&'a str, &'a str>,
     mode: LaunchMode,
     enable_http_proxy: bool,
+    console_mode: ConsoleMode,
     portable: bool,
     relink: bool,
     lifetime: ConnectionLifetime,
@@ -195,6 +205,13 @@ impl<'a> LaunchArguments<'a> {
                     return Err(Error::InvalidArgument);
                 }
                 parsed.lifetime = ConnectionLifetime::Temporary;
+                continue;
+            }
+            if key == "--verbose" {
+                if parsed.console_mode == ConsoleMode::Verbose {
+                    return Err(Error::InvalidArgument);
+                }
+                parsed.console_mode = ConsoleMode::Verbose;
                 continue;
             }
             let switch = match key {
@@ -262,6 +279,7 @@ impl<'a> LaunchArguments<'a> {
 
 fn manage_local(action: profile::LocalAction, args: &LaunchArguments<'_>) -> Result<(), Error> {
     if args.enable_http_proxy
+        || args.console_mode == ConsoleMode::Verbose
         || args.relink
         || args.lifetime == ConnectionLifetime::Temporary
         || args
@@ -353,6 +371,7 @@ impl Settings {
             state_directory: None,
             mode: args.mode,
             enable_http_proxy: args.enable_http_proxy,
+            console_mode: args.console_mode,
             _profile_lock: None,
             identity: IdentityMode::Explicit,
             device_uuid: args.required("--device-uuid")?.to_owned(),
@@ -386,6 +405,7 @@ impl Settings {
             state_directory: Some(profile.directory),
             mode: args.mode,
             enable_http_proxy: args.enable_http_proxy,
+            console_mode: args.console_mode,
             _profile_lock: Some(profile.lock),
             identity: if profile.fresh {
                 IdentityMode::Generated
@@ -497,6 +517,7 @@ fn heartbeat(route: &wire::RouteFence, sequence: u64) -> wire::Envelope {
         trace_context: None,
         payload: Some(wire::envelope::Payload::Heartbeat(wire::Heartbeat {
             sequence,
+            processed_results: None,
         })),
     }
 }
@@ -650,6 +671,24 @@ fn proxy_status(enabled: bool) -> &'static str {
     if enabled { "on" } else { "off" }
 }
 
+async fn check_once(
+    connection: &mut Connection,
+    current: RouteFence,
+    proxy: bool,
+) -> Result<(), Error> {
+    let message = tokio::time::timeout(Duration::from_secs(5), connection.receive())
+        .await
+        .map_err(|_| Error::DeadlineExceeded)??;
+    current.require_current(route_from_wire(
+        message.fence.ok_or(Error::InvalidArgument)?,
+    )?)?;
+    if !matches!(message.payload, Some(wire::envelope::Payload::Heartbeat(_))) {
+        return Err(Error::InvalidArgument);
+    }
+    println!("connected heartbeat=ok http_proxy={}", proxy_status(proxy));
+    Ok(())
+}
+
 async fn connected(
     connection: &mut Connection,
     route: wire::RouteFence,
@@ -670,25 +709,16 @@ async fn connected(
     let mut data_task = DataTask::new();
     connection.send(heartbeat(&route, sequence))?;
     if settings.mode == LaunchMode::Once {
-        let message = tokio::time::timeout(Duration::from_secs(5), connection.receive())
-            .await
-            .map_err(|_| Error::DeadlineExceeded)??;
-        current.require_current(route_from_wire(
-            message.fence.ok_or(Error::InvalidArgument)?,
-        )?)?;
-        if !matches!(message.payload, Some(wire::envelope::Payload::Heartbeat(_))) {
-            return Err(Error::InvalidArgument);
-        }
-        println!(
-            "connected heartbeat=ok http_proxy={}",
-            proxy_status(settings.enable_http_proxy)
-        );
-        return Ok(());
+        return check_once(connection, current, settings.enable_http_proxy).await;
     }
     println!(
         "connected http_proxy={}",
         proxy_status(settings.enable_http_proxy)
     );
+    console::status("connection", "Online · waiting for remote calls", "32");
+    let mut console = console::Console::new(settings.console_mode == ConsoleMode::Verbose);
+    console.transmitted(connection.sent_results());
+    console.show();
     let mut timer = tokio::time::interval(Duration::from_secs(15));
     timer.tick().await;
     let mut last_received = Instant::now();
@@ -705,7 +735,7 @@ async fn connected(
                 current.require_current(route_from_wire(message.fence.clone().ok_or(Error::InvalidArgument)?)?)?;
                 last_received = Instant::now();
                 match message.payload.as_ref() {
-                    Some(wire::envelope::Payload::Heartbeat(_)) => {},
+                    Some(wire::envelope::Payload::Heartbeat(heartbeat)) => { console.transmitted(connection.sent_results()); console.heartbeat(heartbeat); },
                     Some(wire::envelope::Payload::DataChannelDemand(demand)) => {
                         // This will be reachable only after file/proxy capability
                         // admission is implemented and negotiated on control.
@@ -739,9 +769,10 @@ async fn connected(
                         }
                     },
                     Some(wire::envelope::Payload::Command(_)) => {
+                        console.received(&message);
                         let accepted = wire::Envelope { version: message.version, message_uuid: Some(wire_terminal::new_message_uuid()), fence: message.fence.clone(), operation_uuid: message.operation_uuid.clone(), trace_context: message.trace_context.clone(), payload: Some(wire::envelope::Payload::CommandAccepted(wire::CommandAccepted { state: wire::OperationState::Accepted.into() })) };
                         connection.send(accepted)?;
-                        connection.send(command(
+                        let result = command(
                             ClientResources {
                                 device: Arc::clone(&device),
                                 files: Arc::clone(&files),
@@ -752,7 +783,10 @@ async fn connected(
                             current,
                             &capabilities,
                             limits.max_terminals
-                        ).await?)?;
+                        ).await?;
+                        console.handled(&result);
+                        connection.send(result)?;
+                        console.queued(connection.sent_results());
                     }
                     _ => return Err(Error::InvalidArgument),
                 }
@@ -762,6 +796,13 @@ async fn connected(
 }
 
 fn startup_summary(settings: &Settings) {
+    if settings.console_mode == ConsoleMode::Verbose {
+        console::status(
+            "console",
+            "Verbose mode: local command/output text may contain sensitive data.",
+            "33",
+        );
+    }
     eprintln!("[config] Server: {}", settings.server);
     eprintln!("[identity] Device UUID: {}", settings.device_uuid);
     eprintln!(
@@ -827,10 +868,13 @@ async fn prepare_pairing(settings: &Settings, credentials: &TlsCredentials) -> R
         settings.temporary,
         saved_csr.as_deref(),
         |offer| {
-            // One-time code and URL are only displayed locally to the operator.
-            eprintln!("[pairing] Open this link in your browser and sign in:");
+            // The one-time link is a local console credential, not telemetry.
+            console::status(
+                "pairing",
+                "Open this private link and confirm the device:",
+                "36",
+            );
             eprintln!("{}", offer.url);
-            eprintln!("Verification code: {}", offer.code);
             eprintln!(
                 "[pairing] Confirm this device within {} seconds. Waiting for approval...",
                 offer.expires_seconds
@@ -847,7 +891,11 @@ async fn prepare_pairing(settings: &Settings, credentials: &TlsCredentials) -> R
     };
     match outcome {
         Ok(()) => {
-            eprintln!("[pairing] Device registration approved. Connecting control WSS...");
+            console::status(
+                "pairing",
+                "Device registration approved. Connecting control WSS...",
+                "32",
+            );
             Ok(())
         }
         Err(PairingError::Unsupported)

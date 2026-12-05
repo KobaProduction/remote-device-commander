@@ -79,6 +79,13 @@ test('explicit Nightly on all Linux architectures', t => {
   assert.equal(read(f.log).split('--portable --temporary').length - 1, 3);
   assert.doesNotMatch(read(f.requests), /\/latest\/download\//);
 });
+test('verbose is explicit and portable-only', t => {
+  const f = launcherFixture(t); f.asset(X64);
+  pass(f.launch(['--nightly','--verbose']));
+  assert.match(read(f.log), /--portable --temporary.*--verbose/);
+  f.manager('apt-get');
+  fail(f.launch(['--nightly','--install','--verbose'], 'x86_64', true));
+});
 test('missing Stable does not fall back', t => {
   const f = launcherFixture(t); rmSync(join(f.assets, 'stable-pointer')); f.asset(X64);
   const result = f.launch(); fail(result); assert.match(result.stderr, /--nightly/);

@@ -103,7 +103,12 @@ message ClientHello {
 }
 
 message ServerWelcome { Capabilities capabilities = 1; Limits limits = 2; }
-message Heartbeat { uint64 sequence = 1; }
+message Heartbeat {
+  uint64 sequence = 1;
+  // Server-only cumulative control result frames accepted by the route handler.
+  // Absent on client heartbeats and older servers; diagnostic, not execution proof.
+  optional uint64 processed_results = 2;
+}
 
 // Resource reconciliation never authorizes replaying an unknown mutation.
 // Each typed request/response collection is a set; unrelated types may reuse IDs.
