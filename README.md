@@ -21,8 +21,8 @@ Commander is independent of Briareus and uses its own device-access policy.
 | Description | Securely manage authorized remote devices through MCP. Execute terminal commands, manage terminal sessions, transfer files, and access explicitly enabled device-local HTTP and MCP services. |
 | Transport | Streamable HTTP over HTTPS |
 | Authentication | OAuth with the configured identity provider; individual human account |
-| MCP endpoint (hosted instance) | https://remote-device-commander.koba-nexus.ru/mcp |
-| Icon (hosted instance) | https://remote-device-commander.koba-nexus.ru/logo.png |
+| MCP endpoint (hosted instance) | https://remote-device-commander.koba.nexus/mcp |
+| Icon (hosted instance) | https://remote-device-commander.koba.nexus/logo.png |
 
 The hosted instance addresses above are connection information, not runtime
 defaults. For a self-hosted installation, use its own verified HTTPS origin
