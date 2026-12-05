@@ -161,6 +161,21 @@ For the hosted development instance, connect from Linux with one command:
 curl -fL --progress-bar --connect-timeout 15 --max-time 60 https://remote-device-commander.koba.nexus/scripts/connect.sh | sh
 ```
 
+Alternatively fetch the identical launcher directly from GitHub main,
+without downloading it from the RDC server:
+
+```sh
+curl -fL --progress-bar --connect-timeout 15 --max-time 60 https://raw.githubusercontent.com/KobaProduction/remote-device-commander/main/services/frontend/public/scripts/connect.sh | sh -s -- --server https://remote-device-commander.koba.nexus
+```
+
+Append `--nightly` for development builds and/or `--install` for package
+installation (with `sudo sh`). The source of the launcher does not select
+the release channel. Both sources use GitHub Releases for client assets.
+The GitHub main launcher is mutable source, not a version-pinned release
+artifact. The Devices cabinet can generate either command with the selected
+channel, mode and server address. The GitHub alternative does not bypass the
+need for a working HTTPS/WSS connection to the chosen RDC server.
+
 The default is **Stable + Portable**. Select the development channel or
 system installation independently:
 

@@ -6,6 +6,7 @@ const origin = globalThis.location.origin;
 const hostedOrigin = "https://remote-device-commander.koba.nexus";
 const channel = ref<"stable" | "nightly">("stable");
 const mode = ref<"portable" | "install">("portable");
+const source = ref<"hosted" | "github">("hosted");
 const copyState = ref("");
 const command = computed(() => {
   const args: string[] = [];
@@ -15,11 +16,14 @@ const command = computed(() => {
   if (mode.value === "install") {
     args.push("--install");
   }
-  if (origin !== hostedOrigin) {
+  if (source.value === "github" || origin !== hostedOrigin) {
     args.push("--server", `"${origin}"`);
   }
   const shell = mode.value === "install" ? "sudo sh" : "sh";
-  const launcher = `curl -fL --progress-bar --connect-timeout 15 --max-time 60 "${origin}/scripts/connect.sh" | ${shell}`;
+  const url = source.value === "github"
+    ? "https://raw.githubusercontent.com/KobaProduction/remote-device-commander/main/services/frontend/public/scripts/connect.sh"
+    : `${origin}/scripts/connect.sh`;
+  const launcher = `curl -fL --progress-bar --connect-timeout 15 --max-time 60 "${url}" | ${shell}`;
   if (args.length === 0) {
     return launcher;
   }
@@ -39,7 +43,7 @@ async function copyCommand(): Promise<void> {
 <template>
   <details class="panel mb-4">
     <summary class="cursor-pointer font-semibold">Add device</summary>
-    <p class="muted mt-3">Select a release channel and connection mode for Linux.</p>
+    <p class="muted mt-3">Select a release channel, connection mode and launcher source for Linux.</p>
     <div class="mt-3 flex flex-wrap gap-3">
       <label class="flex flex-col gap-1 text-sm" for="rdc-release-channel">Release channel
         <select id="rdc-release-channel" v-model="channel" class="rounded-md border border-border bg-background px-3 py-2">
@@ -53,7 +57,14 @@ async function copyCommand(): Promise<void> {
           <option value="install">Install (persistent)</option>
         </select>
       </label>
+      <label class="flex flex-col gap-1 text-sm" for="rdc-launcher-source">Launcher source
+        <select id="rdc-launcher-source" v-model="source" class="rounded-md border border-border bg-background px-3 py-2">
+          <option value="hosted">RDC server</option>
+          <option value="github">GitHub (main)</option>
+        </select>
+      </label>
     </div>
+    <p v-if="source === 'github'" class="muted mt-3 text-sm">Fetch the launcher directly from GitHub. The selected release channel and connection mode remain unchanged; registration still requires access to this RDC server.</p>
     <p v-if="channel === 'stable'" class="muted mt-3 text-sm">Requires a published Stable release. If none exists, choose Nightly explicitly.</p>
     <p v-else class="muted mt-3 text-sm">Nightly is a tested development build, not a Stable release.</p>
     <pre class="mt-2 overflow-auto rounded-md border border-border bg-background p-3 text-sm"><code>{{ command }}</code></pre>
