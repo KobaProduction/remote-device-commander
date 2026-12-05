@@ -43,8 +43,7 @@ node scripts/render-coolify-compose.mjs --check
 # POSIX downloader and GitHub publication fixtures run on the Linux build host.
 # Windows target/package tests remain in the native artifact matrix.
 if [[ "$(uname -s)" == Linux ]]; then
-  PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-stage-client-release.py
-  PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-client-nightly.py
+  node --test scripts/test-client-release.mjs scripts/test-client-launcher.mjs scripts/test-client-publication.mjs
 fi
 
 for required in \

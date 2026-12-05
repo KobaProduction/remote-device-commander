@@ -241,7 +241,7 @@ in Git, a Docker layer or a shared browser environment.
 5. Once approved, verify actual parser/deployment/container health,
    source domain `wss://.../device/v1/connect` and lazy data WSS,
    denied unknown/changed-key devices, grant/revoke and reconnect behavior.
-   The local Python E2E simulates a TLS-terminating edge; it **does not**
+   The local WSS E2E simulates a TLS-terminating edge; it **does not**
    establish a real public Coolify domain or device hardware acceptance.
 6. Real OTLP traces, metrics and logs require collector observation.
    Nginx emits access/error logs to container stdout/stderr; they are
@@ -262,7 +262,7 @@ The combined deployment intentionally couples frontend and server image updates.
 ## Local validation
 
 Use `./scripts/verify.sh` from the repository root. The owned
-`scripts/test-live-wss-e2e.py` launches two server binaries, a client
+`scripts/test-live-wss-e2e.mjs` launches two server binaries, a client
 and a synthetic TLS-terminating relay on random loopback ports, with
 temporary SQLite and P-256 credentials. It checks signed-key control/data
 WSS, authorized MCP/HTTP/SSE and proxy denial after client restart.

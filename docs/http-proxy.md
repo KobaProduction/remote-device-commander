@@ -141,7 +141,7 @@ Bearer tokens. Another network fixture checks independent Basic and API-key
 authorization for an ordinary HTTP target. These fixtures use a test-only
 fixed-loopback adapter in place of the mTLS Data WSS segment; that segment
 has separate binary multiplexing and streaming-credit acceptance tests.
-A separate opt-in [live Linux acceptance test](../scripts/test-live-wss-e2e.py) now exercises the official SDK through the **real RDC Client and both signed-key control/data WSS sockets behind a test HTTPS edge** to a local MCP server. It also tests concurrent SSE and HTTP on one Data WSS, reuses that connection, and verifies HTTP is denied after restarting the client without opt-in. This is an actual executable single-host test with generated encrypted SQLite state, device keys and test-edge TLS; this fixture is not itself physical-device or hosted OAuth acceptance.
+A separate opt-in [live Linux acceptance test](../scripts/test-live-wss-e2e.mjs) now exercises the official SDK through the **real RDC Client and both signed-key control/data WSS sockets behind a test HTTPS edge** to a local MCP server. It also tests concurrent SSE and HTTP on one Data WSS, reuses that connection, and verifies HTTP is denied after restarting the client without opt-in. This is an actual executable single-host test with generated encrypted SQLite state, device keys and test-edge TLS; this fixture is not itself physical-device or hosted OAuth acceptance.
 
 The Gateway targets the current
 [2026-07-28 MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)

@@ -92,7 +92,7 @@ During development, run checks for the affected package/behavior and batch relat
 
 ## Opt-in local end-to-end acceptance (Linux, no Docker)
 
-The black-box [live WSS/MCP test](../scripts/test-live-wss-e2e.py) launches
+The black-box [live WSS/MCP test](../scripts/test-live-wss-e2e.mjs) launches
 actual `rdc-server` and `rdc-client` binaries plus a local MCP service,
 using isolated SQLite and separate generated encryption roots, dynamically allocated loopback ports, a
 temporary TLS-terminating test proxy, a signed P-256 CSR and approved
@@ -102,13 +102,14 @@ while another HTTP request completes on the same data socket. Finally the
 client restarts without its proxy flag and the Gateway must deny HTTP.
 
 ```sh
+export CARGO_TARGET_DIR="$PWD/target"
 CARGO_BUILD_JOBS=1 cargo build --locked --manifest-path services/server/Cargo.toml
 CARGO_BUILD_JOBS=1 cargo build --locked --manifest-path services/client/Cargo.toml
 CARGO_BUILD_JOBS=1 cargo test --locked --manifest-path services/server/Cargo.toml -p rdc-server-adapters --test mcp_smoke --no-run
-python3 scripts/test-live-wss-e2e.py
+node scripts/test-live-wss-e2e.mjs
 ```
 
-Requires `openssl` and Python 3; no Docker or external PostgreSQL instance.
+Requires `openssl` and the pinned Node.js 24.19.0 host tooling; no Docker or external PostgreSQL instance.
 Only temporary host-local listeners and files are created; the script
 terminates its own processes and deletes generated private keys and SQLite
 state even when a check fails. This is a **single-host Linux integration
@@ -122,8 +123,8 @@ After building the current native debug server and client in the shared
 `target/` cache, run:
 
 ```sh
-python3 scripts/test-live-telemetry.py
-RDC_E2E_TELEMETRY_WSS=1 python3 scripts/test-live-telemetry.py
+node scripts/test-live-telemetry.mjs
+RDC_E2E_TELEMETRY_WSS=1 node scripts/test-live-telemetry.mjs
 ```
 
 The first command launches an isolated actual server and a local OTLP/HTTP

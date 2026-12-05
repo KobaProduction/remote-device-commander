@@ -89,7 +89,7 @@ independent client-side lifecycle telemetry remain separate work.
 
 Runtime handles Unix SIGTERM and Ctrl+C, drains listeners with a bounded deadline and attempts all three provider flushes. Export failure is reported locally and does not replace the actual service shutdown outcome. No collector availability check grants or denies device operations.
 
-Acceptance must demonstrate correlated traces across MCP/server/device, metric export, real OTLP log records with trace correlation, queue limits during collector failure, redaction, and shutdown flushing. The opt-in [actual receiver fixture](../scripts/test-live-telemetry.py) exercises real server operations and WSS channels; server-side correlation alone does not establish client instrumentation or cross-process trace propagation.
+Acceptance must demonstrate correlated traces across MCP/server/device, metric export, real OTLP log records with trace correlation, queue limits during collector failure, redaction, and shutdown flushing. The opt-in [actual receiver fixture](../scripts/test-live-telemetry.mjs) exercises real server operations and WSS channels; server-side correlation alone does not establish client instrumentation or cross-process trace propagation.
 
 ## Storage and migrations
 

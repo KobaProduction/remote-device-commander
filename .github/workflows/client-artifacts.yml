@@ -59,13 +59,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.19.0
       - name: Select release version
         shell: bash
         env:
           STABLE_VERSION: ${{ inputs.stable_version }}
         run: |
           [[ "$GITHUB_REF" == refs/heads/main ]]
-          version=$(python3 scripts/client-nightly-version.py "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$STABLE_VERSION")
+          version=$(node scripts/client-release.mjs version "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$STABLE_VERSION")
           echo "RDC_BUILD_VERSION=$version" >> "$GITHUB_ENV"
       - name: Provision isolated build and packaging tools
         shell: bash
@@ -91,7 +94,7 @@ jobs:
           cargo test --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
           test "$("$CARGO_TARGET_DIR/$TARGET/release/rdc-client" --version)" = "rdc-client $RDC_BUILD_VERSION"
           "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" --self-check
-          python3 "$GITHUB_WORKSPACE/scripts/test-client-linux-native.py" "$CARGO_TARGET_DIR/$TARGET/release/rdc-client"
+          node "$GITHUB_WORKSPACE/scripts/test-client-native.mjs" "$CARGO_TARGET_DIR/$TARGET/release/rdc-client"
       - name: Cross-build ARMv7 and exercise the emulated executable
         if: matrix.execution == 'emulated'
         shell: bash
@@ -101,7 +104,7 @@ jobs:
           cross test --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
           test "$(qemu-arm-static "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" --version)" = "rdc-client $RDC_BUILD_VERSION"
           qemu-arm-static "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" --self-check
-          python3 "$GITHUB_WORKSPACE/scripts/test-client-linux-native.py" "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" "$(command -v qemu-arm-static)"
+          node "$GITHUB_WORKSPACE/scripts/test-client-native.mjs" "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" "$(command -v qemu-arm-static)"
       - name: Package portable and systemd installers from identical bytes
         shell: bash
         run: |
@@ -253,13 +256,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.19.0
       - name: Select release version
         shell: pwsh
         env:
           STABLE_VERSION: ${{ inputs.stable_version }}
         run: |
           if ($env:GITHUB_REF -ne "refs/heads/main") { throw "Releases require main" }
-          $version = python scripts/client-nightly-version.py $env:GITHUB_RUN_NUMBER $env:GITHUB_SHA "$env:STABLE_VERSION"
+          $version = node scripts/client-release.mjs version $env:GITHUB_RUN_NUMBER $env:GITHUB_SHA "$env:STABLE_VERSION"
           if ($LASTEXITCODE -ne 0) { throw "Release version generation failed" }
           "RDC_BUILD_VERSION=$version" >> $env:GITHUB_ENV
       - name: Build once and validate the native executable
@@ -279,7 +285,7 @@ jobs:
       - name: Verify native Windows profile and DPAPI
         shell: pwsh
         run: |
-          python "$env:GITHUB_WORKSPACE/scripts/test-client-windows-native.py" "$env:CARGO_TARGET_DIR/$env:TARGET/release/rdc-client.exe"
+          node "$env:GITHUB_WORKSPACE/scripts/test-client-native.mjs" "$env:CARGO_TARGET_DIR/$env:TARGET/release/rdc-client.exe"
           if ($LASTEXITCODE -ne 0) { throw "Native Windows profile acceptance failed" }
       - name: Build external MSI and verify its payload
         shell: pwsh
@@ -386,6 +392,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.19.0
       - uses: actions/download-artifact@v4
         with:
           pattern: rdc-client-*-${{ github.sha }}
@@ -394,8 +403,8 @@ jobs:
       - name: Validate full candidate set and stage static download catalog
         shell: bash
         run: |
-          PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-stage-client-release.py
-          python3 scripts/stage-client-release.py candidates release "$GITHUB_SHA"
+          node --test scripts/test-client-release.mjs
+          node scripts/client-release.mjs stage candidates release "$GITHUB_SHA"
           (cd release && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
@@ -428,6 +437,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.19.0
       - uses: actions/download-artifact@v4
         with:
           name: rdc-client-bundle-${{ github.sha }}
@@ -447,10 +459,10 @@ jobs:
           if [[ "$ALPINE_SIGNED" == true ]]; then
             actual=$(openssl pkey -pubin -in signed/rdc-alpine-apk-release.rsa.pub -outform DER | sha256sum | cut -d ' ' -f1)
             test "$actual" = "$fingerprint"
-            python3 scripts/prepare-client-nightly.py candidate signed nightly "$GITHUB_SHA" "$fingerprint"
+            node scripts/client-release.mjs prepare candidate signed nightly "$GITHUB_SHA" "$fingerprint"
           else
             echo "::warning::Protected Alpine signing did not pass; no APKs will be published."
-            python3 scripts/prepare-client-nightly.py candidate signed nightly "$GITHUB_SHA" "$fingerprint" --without-apk
+            node scripts/client-release.mjs prepare candidate signed nightly "$GITHUB_SHA" "$fingerprint" --without-apk
           fi
           bash scripts/publish-client-nightly.sh nightly "$GITHUB_RUN_NUMBER"
 
@@ -470,6 +482,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.19.0
       - uses: actions/download-artifact@v4
         with:
           name: rdc-client-bundle-${{ github.sha }}
@@ -489,5 +504,5 @@ jobs:
           fingerprint=6179c6f0db143655af13bd4465ea29278e8cb072704f04b7e2e598d67c05ff57
           actual=$(openssl pkey -pubin -in signed/rdc-alpine-apk-release.rsa.pub -outform DER | sha256sum | cut -d ' ' -f1)
           test "$actual" = "$fingerprint"
-          python3 scripts/prepare-client-nightly.py candidate signed stable "$GITHUB_SHA" "$fingerprint" --stable-version "$VERSION"
+          node scripts/client-release.mjs prepare candidate signed stable "$GITHUB_SHA" "$fingerprint" --stable-version "$VERSION"
           bash scripts/publish-client-stable.sh stable "$VERSION"

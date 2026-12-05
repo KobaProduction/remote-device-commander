@@ -8,6 +8,10 @@ Every local Rust package must declare `[package.metadata.rdc]` with `service` (`
 
 The integrated gate requires the actual frontend application, strict TypeScript/SFC checks, FSD, tests and production build. An absent expected package must fail rather than pass a filtered workspace command. The frontend package owns its typecheck, FSD, test, build and browser-smoke scripts. The server owns deterministic OpenAPI export; pinned TypeScript generation and schema/type drift checks validate the shared HTTP boundary. Maintain positive and negative tooling fixtures when these boundaries change. See [Issue #5](https://github.com/KobaProduction/remote-device-commander/issues/5) for remaining distribution and build acceptance.
 
+## Host release and acceptance tooling
+
+Repository-owned release orchestration and acceptance scripts use the existing pinned Node.js runtime and standard library, not Python. `scripts/client-release.mjs` owns version selection, candidate staging, and release preparation. The integrated Linux gate executes the release, launcher, and publication fixtures via `node --test`. Native profile tests run against each built artifact in the target matrix; the isolated WSS and OTLP scenarios remain opt-in as described in [development.md](development.md). None of these host-only scripts is a client or server runtime dependency.
+
 ## Disk-conscious Rust compilation
 
 Cargo's default unoptimized development/test profiles emit extensive full
