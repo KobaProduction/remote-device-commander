@@ -401,7 +401,7 @@ jobs:
       expected_public_key_sha256: 6179c6f0db143655af13bd4465ea29278e8cb072704f04b7e2e598d67c05ff57
 
   publish-nightly:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.bundle.result == 'success'
     needs: [bundle, sign-nightly]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -420,6 +420,7 @@ jobs:
           name: rdc-client-bundle-${{ github.sha }}
           path: candidate
       - uses: actions/download-artifact@v4
+        if: needs.sign-nightly.result == 'success'
         with:
           name: rdc-alpine-signed-${{ github.sha }}
           path: signed
@@ -427,9 +428,15 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          ALPINE_SIGNING_RESULT: ${{ needs.sign-nightly.result }}
         run: |
           fingerprint=6179c6f0db143655af13bd4465ea29278e8cb072704f04b7e2e598d67c05ff57
-          actual=$(openssl pkey -pubin -in signed/rdc-alpine-apk-release.rsa.pub -outform DER | sha256sum | cut -d ' ' -f1)
-          test "$actual" = "$fingerprint"
-          python3 scripts/prepare-client-nightly.py candidate signed nightly "$GITHUB_SHA" "$fingerprint"
+          if [[ "$ALPINE_SIGNING_RESULT" == success ]]; then
+            actual=$(openssl pkey -pubin -in signed/rdc-alpine-apk-release.rsa.pub -outform DER | sha256sum | cut -d ' ' -f1)
+            test "$actual" = "$fingerprint"
+            python3 scripts/prepare-client-nightly.py candidate signed nightly "$GITHUB_SHA" "$fingerprint"
+          else
+            echo "::warning::Protected Alpine signing did not pass; no APKs will be published."
+            python3 scripts/prepare-client-nightly.py candidate signed nightly "$GITHUB_SHA" "$fingerprint" --without-apk
+          fi
           bash scripts/publish-client-nightly.sh nightly "$GITHUB_RUN_NUMBER"

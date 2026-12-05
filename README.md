@@ -242,9 +242,10 @@ memory and executable build information as JSON without creating a profile
 or connecting to a server. Installation and OS service registration remain
 the responsibility of external packages. See the [startup and external packaging contract](docs/platforms.md#native-client-startup-and-packaging).
 
-Each push to main starts the client candidate matrix. Only after all five
-targets, bundle verification and protected Alpine signing succeed does CI
-update the single `nightly` prerelease. Its numeric package version is derived
+Each push to main starts the client candidate matrix. After all five targets
+and bundle verification succeed, CI updates the single `nightly` prerelease.
+Alpine APKs are included only after protected signing succeeds; a signing
+failure withholds APKs and does not block the other verified downloads. Its numeric package version is derived
 from the Cargo version and increasing workflow build number, with the exact
 commit in build metadata. Failed or older builds cannot replace a newer
 successful Nightly. Manual candidate/signing runs do not publish releases.

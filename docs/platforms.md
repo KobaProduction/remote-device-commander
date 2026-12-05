@@ -272,8 +272,11 @@ not public release publication or production server deployment.
 ## Release channels and portable launcher
 
 Every push to main starts the complete candidate matrix. A successful bundle
-and protected Alpine signing are prerequisites to updating the one rolling
-`nightly` GitHub prerelease; manual candidate runs remain unpublished.
+is required to update the one rolling `nightly` GitHub prerelease; manual
+candidate runs remain unpublished. Include APKs only after successful
+protected signing; otherwise explicitly withhold APKs and their key while
+publishing the remaining verified native artifacts. Do not publish APKs
+signed with ephemeral CI keys.
 The native numeric package version adds the workflow run number to the base
 Cargo patch version and appends the short commit as build metadata. MSI/APK
 receive the numeric version; binary version and machine information report the

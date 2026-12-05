@@ -81,6 +81,18 @@ class NightlyTests(unittest.TestCase):
         subprocess.run(["sha256sum", "-c", f"{PREFIX}-SHA256SUMS"],
                        cwd=self.output, check=True, stdout=subprocess.DEVNULL)
 
+    def test_portable_and_installers_without_alpine_signature(self):
+        nightly.prepare(self.candidate, None, self.output, COMMIT, FINGERPRINT)
+        catalog = json.loads((self.output / f"{PREFIX}-catalog.json").read_text())
+        self.assertEqual(catalog["alpine_packages"], "withheld")
+        self.assertIsNone(catalog["alpine_signing_key_sha256"])
+        self.assertEqual(len(catalog["targets"]), 5)
+        self.assertEqual(sum(len(x["files"]) for x in catalog["targets"]), 12)
+        self.assertTrue(all(x["apk_public_key"] is None for x in catalog["targets"]))
+        self.assertFalse(any(".apk" in p.name or ".rsa" in p.name for p in self.output.iterdir()))
+        subprocess.run(["sha256sum", "-c", f"{PREFIX}-SHA256SUMS"],
+                       cwd=self.output, check=True, stdout=subprocess.DEVNULL)
+
     def test_reject_corrupt_candidate(self):
         (self.candidate / "catalog.json").write_text("{}")
         with self.assertRaises(ValueError):

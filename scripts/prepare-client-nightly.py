@@ -62,7 +62,7 @@ def metadata(path):
 
 def prepare(candidate, signed, destination, commit, fingerprint):
     candidate_sums = verified_tree(candidate)
-    signed_sums = verified_tree(signed)
+    signed_sums = verified_tree(signed) if signed is not None else {}
     catalog = json.loads((candidate / "catalog.json").read_text())
     version = catalog["version"]
     require(re.fullmatch(r"[0-9a-f]{40}", commit), "Invalid commit")
@@ -71,14 +71,15 @@ def prepare(candidate, signed, destination, commit, fingerprint):
             catalog["commit"] == commit and catalog["release_signature"] is None and
             re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+\+" + commit[:12], version),
             "Wrong candidate identity")
-    signing = metadata(signed / "signing-info")
-    evidence = metadata(signed / "verification-info")
-    require(signing.get("commit") == commit and signing.get("version") == version and
-            signing.get("public_key_sha256") == fingerprint,
-            "Signed APKs do not match candidate or pinned key")
-    for field in ("signature_verification", "unknown_key_rejection",
-                  "installed_payload_identity", "install_self_check_remove"):
-        require(evidence.get(field) == "passed", f"Missing signing acceptance: {field}")
+    if signed is not None:
+        signing = metadata(signed / "signing-info")
+        evidence = metadata(signed / "verification-info")
+        require(signing.get("commit") == commit and signing.get("version") == version and
+                signing.get("public_key_sha256") == fingerprint,
+                "Signed APKs do not match candidate or pinned key")
+        for field in ("signature_verification", "unknown_key_rejection",
+                      "installed_payload_identity", "install_self_check_remove"):
+            require(evidence.get(field) == "passed", f"Missing signing acceptance: {field}")
     prefix = "nightly-" + version.replace("+", "-") + "-"
     entries = catalog["targets"]
     require(len(entries) == len(TARGETS) and
@@ -88,14 +89,16 @@ def prepare(candidate, signed, destination, commit, fingerprint):
         if ".apk" in suffixes:
             name = "rdc-client-" + target
             expected_signed.update({f"{target}/{name}.apk", f"{target}/{name}.apk-info"})
-    require(set(signed_sums) == expected_signed, "Unexpected signed artifact set")
+    if signed is not None:
+        require(set(signed_sums) == expected_signed, "Unexpected signed artifact set")
     require(not destination.exists(), "Release destination already exists")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
         out = Path(temp) / "nightly"
         out.mkdir()
-        for filename in (KEY, "signing-info", "verification-info"):
-            shutil.copyfile(signed / filename, out / (prefix + filename))
+        if signed is not None:
+            for filename in (KEY, "signing-info", "verification-info"):
+                shutil.copyfile(signed / filename, out / (prefix + filename))
         for entry in entries:
             target = entry["target"]
             name = "rdc-client-" + target
@@ -109,6 +112,10 @@ def prepare(candidate, signed, destination, commit, fingerprint):
                 require(file["path"] == path and candidate_sums.get(path) == file["sha256"]
                         and (candidate / path).stat().st_size == file["size_bytes"],
                         f"Invalid catalog entry: {path}")
+                # Never distribute the ephemeral CI-signed APK. Other verified
+                # native payloads do not depend on the Alpine signing key.
+                if filename.endswith(".apk") and signed is None:
+                    continue
                 source = signed / path if filename.endswith(".apk") else candidate / path
                 asset = out / (prefix + filename)
                 shutil.copyfile(source, asset)
@@ -123,8 +130,13 @@ def prepare(candidate, signed, destination, commit, fingerprint):
                 shutil.copyfile(candidate / target / filename, out / (prefix + filename))
             entry["build_info"] = prefix + name + ".build-info"
             entry["checksums"] = prefix + "SHA256SUMS"
-            entry["apk_public_key"] = prefix + KEY if ".apk" in TARGETS[target] else None
-        catalog.update(channel="nightly", alpine_signing_key_sha256=fingerprint)
+            entry["files"] = [file for file in entry["files"]
+                              if signed is not None or not file["name"].endswith(".apk")]
+            entry["apk_public_key"] = (
+                prefix + KEY if signed is not None and ".apk" in TARGETS[target] else None)
+        catalog.update(channel="nightly",
+                       alpine_signing_key_sha256=fingerprint if signed is not None else None,
+                       alpine_packages="signed" if signed is not None else "withheld")
         (out / (prefix + "catalog.json")).write_text(json.dumps(catalog, indent=2) + "\n")
         (out / (prefix + "SHA256SUMS")).write_text("".join(
             f"{digest(path)}  {path.name}\n" for path in sorted(out.iterdir())))
@@ -137,4 +149,9 @@ if __name__ == "__main__":
         parser.add_argument(name, type=Path)
     parser.add_argument("commit")
     parser.add_argument("fingerprint")
-    prepare(**vars(parser.parse_args()))
+    parser.add_argument("--without-apk", action="store_true",
+                        help="Omit APKs when protected signing did not succeed")
+    args = vars(parser.parse_args())
+    if args.pop("without_apk"):
+        args["signed"] = None
+    prepare(**args)

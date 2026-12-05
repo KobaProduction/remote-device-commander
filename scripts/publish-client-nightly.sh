@@ -88,6 +88,12 @@ if ! gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" \
 fi
 printf '%s\n%s\n' "$prefix" "$run_number" > "$tmp/latest.txt"
 gh release upload nightly "$tmp/latest.txt" --clobber
+alpine=$(jq -er '.alpine_packages // "withheld"' "${catalogs[0]}")
+case "$alpine" in
+    signed) alpine_note="APKs are signed with the configured Alpine release key." ;;
+    withheld) alpine_note="APKs withheld: protected signing did not pass. Portable Linux binaries remain available." ;;
+    *) exit 1 ;;
+esac
 cat > "$tmp/notes" <<EOF
 **Nightly prerelease $version** — tested development builds, not a stable release.
 
@@ -102,7 +108,7 @@ Linux (x86-64, ARM64, ARMv7 hard-float):
 curl -fsSL https://remote-device-commander.koba.nexus/connect.sh | sh
 \`\`\`
 
-Current asset prefix: \`$prefix-\`. The catalog, SHA256SUMS, build evidence, portable binaries and DEB/RPM/APK/MSI packages use this prefix. APKs are signed with the configured Alpine release key; no Authenticode or whole-manifest signature is claimed. ARMv7 execution is emulated in CI. Installation and account pairing are separate.
+Current asset prefix: \`$prefix-\`. The catalog, SHA256SUMS, build evidence, portable binaries and DEB/RPM/APK/MSI packages use this prefix. $alpine_note No Authenticode or whole-manifest signature is claimed. ARMv7 execution is emulated in CI. Installation and account pairing are separate.
 
 Stable releases are published separately and explicitly.
 EOF
