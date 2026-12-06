@@ -205,3 +205,63 @@ it("keeps authenticated mobile layout within viewport and clears account on logo
     ),
   ).toBeGreaterThanOrEqual(800);
 });
+
+it("switches accounts only after logout and replaces the previous inventory", async ({
+  page,
+}) => {
+  let principal: "first" | "none" | "second" = "first";
+  const requests: string[] = [];
+  await page.route("**/auth/me", (route) =>
+    principal === "none"
+      ? route.fulfill({ status: 401 })
+      : route.fulfill({
+          json: {
+            issuer: "https://fixture.invalid",
+            subject: principal,
+            display_name:
+              principal === "first" ? "Test account" : "Second account",
+            csrf_token: principal === "first" ? CSRF : "b".repeat(43),
+          },
+        }),
+  );
+  await page.route("**/api/v1/devices?**", (route) =>
+    principal === "none"
+      ? route.fulfill({ status: 401 })
+      : route.fulfill({
+          json: paged(
+            principal === "first" ? devices : [],
+            new URL(route.request().url()).searchParams,
+          ),
+        }),
+  );
+  await page.route("**/auth/logout", (route) => {
+    requests.push(route.request().method() + " logout");
+    expect(route.request().headers()["x-rdc-csrf"]).toBe(CSRF);
+    principal = "none";
+    return route.fulfill({ status: 204 });
+  });
+  await page.route("**/auth/login", (route) => {
+    requests.push(route.request().method() + " login");
+    expect(principal).toBe("none");
+    principal = "second";
+    return route.fulfill({ status: 303, headers: { location: "/devices" } });
+  });
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Fixture workstation" }),
+  ).toBeVisible();
+  const switchAccount = page.getByRole("button", { name: "Switch account" });
+  await expect(switchAccount).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= globalThis.innerWidth,
+    ),
+  ).toBe(true);
+  await switchAccount.click();
+  await expect(page.getByText("Second account", { exact: true })).toBeVisible();
+  await expect(page.getByText("0 registered to your account")).toBeVisible();
+  await expect(page.locator("article")).toHaveCount(0);
+  expect(requests).toEqual(["POST logout", "GET login"]);
+});

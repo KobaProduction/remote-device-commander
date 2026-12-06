@@ -11,7 +11,9 @@ use openidconnect::{
     EndpointMaybeSet, EndpointNotSet, EndpointSet, IssuerUrl, Nonce, OAuth2TokenResponse,
     PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RequestTokenError,
     SignatureVerificationError, TokenResponse,
-    core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata, CoreTokenResponse},
+    core::{
+        CoreAuthPrompt, CoreAuthenticationFlow, CoreClient, CoreProviderMetadata, CoreTokenResponse,
+    },
     reqwest,
 };
 use rdc_server_domain::PrincipalRef;
@@ -320,6 +322,7 @@ impl OidcFlow {
             )
             // The OIDC library already adds openid; no profile claims are consumed.
             .set_pkce_challenge(challenge)
+            .add_prompt(CoreAuthPrompt::SelectAccount)
             .url();
         let login_cookie = CsrfToken::new_random().secret().clone();
         let pending = PendingLogin {
@@ -522,6 +525,10 @@ mod tests {
         let url = openidconnect::url::Url::parse(&started.authorization_url)?;
         let query: BTreeMap<_, _> = url.query_pairs().collect();
         assert_eq!(query.get("scope").map(AsRef::as_ref), Some("openid"));
+        assert_eq!(
+            query.get("prompt").map(AsRef::as_ref),
+            Some("select_account")
+        );
         assert_eq!(
             query.get("client_id").map(AsRef::as_ref),
             Some("public-oidc-client")

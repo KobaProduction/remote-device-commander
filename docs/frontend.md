@@ -65,7 +65,12 @@ The account feature presents a single sign-in panel rather than a duplicate
 inventory denial. It maps the bounded [browser navigation error categories](http-api.md#browser-navigation-and-session-failures)
 to local, actionable messages; unknown URL values are ignored, and raw provider
 payloads never enter the interface. A new login starts a fresh server-owned
-transaction. Network/session unavailability, unconfigured OIDC, and explicit
+transaction with explicit provider account selection. The authenticated header
+offers Sign out (local session only) and Switch account (successful local logout
+before a new login). Both share the same logout guard and clear account-scoped
+state before full navigation; failure leaves the current account and a retryable
+error. Shared provider sessions and public MCP OAuth are not changed by these
+controls. Network/session unavailability, unconfigured OIDC, and explicit
 provider denial remain separate states.
 
 Browser identity/storage requirements belong to [security](security.md#browser-ui-and-persisted-state). A UI permission check is presentation convenience; the server authorizes every action.

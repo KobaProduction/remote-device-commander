@@ -336,6 +336,10 @@ async fn begin_login(app: &axum::Router) -> Result<LoginRequest, Box<dyn std::er
         Some("S256")
     );
     assert_eq!(params.get("scope").map(String::as_str), Some("openid"));
+    assert_eq!(
+        params.get("prompt").map(String::as_str),
+        Some("select_account")
+    );
     Ok(LoginRequest {
         cookie: cookie_pair(login.headers(), "__Host-rdc_login")?,
         state: params.get("state").ok_or("state missing")?.clone(),

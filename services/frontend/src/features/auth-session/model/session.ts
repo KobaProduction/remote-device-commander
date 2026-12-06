@@ -28,7 +28,7 @@ export const useBrowserAccount = defineStore("rdc.account", () => {
       });
     return pending;
   }
-  async function signOut(): Promise<void> {
+  async function leave(destination: "/" | "/auth/login"): Promise<void> {
     const csrf = csrfToken.value;
     if (!csrf || busy.value) {
       return;
@@ -37,11 +37,25 @@ export const useBrowserAccount = defineStore("rdc.account", () => {
     logoutFailed.value = false;
     if (await endBrowserSession(csrf)) {
       state.value = { kind: "unauthenticated" };
-      globalThis.location.replace("/");
+      globalThis.location.replace(destination);
       return;
     }
     logoutFailed.value = true;
     busy.value = false;
   }
-  return { state, csrfToken, busy, logoutFailed, refresh, signOut };
+  function signOut(): Promise<void> {
+    return leave("/");
+  }
+  function switchAccount(): Promise<void> {
+    return leave("/auth/login");
+  }
+  return {
+    state,
+    csrfToken,
+    busy,
+    logoutFailed,
+    refresh,
+    signOut,
+    switchAccount,
+  };
 });

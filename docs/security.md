@@ -116,8 +116,12 @@ RDC follows the [Services Deployment OIDC contract](https://github.com/ArthurKob
 issuer/client configuration: Coolify supplies `OIDC_ISSUER_URL` and
 `OIDC_CLIENT_ID` to the server, while `SERVICE_URL_SERVER` supplies the
 managed, validated public origin used to derive its own callback. The public
-PKCE client requests only `openid` and discovers provider endpoints. Local
-logout clears the BFF session; provider-session logout is not implemented. No
+PKCE client requests only `openid`, discovers provider endpoints and requests
+`prompt=select_account` on every explicit sign-in. Local logout clears the BFF
+session without terminating shared provider sessions. Switching accounts first
+requires successful Origin/CSRF-protected logout, then starts a fresh browser-bound
+OIDC transaction; the provider owns account selection. No global provider logout
+or MCP connection switch is performed. No
 provider-specific administrative credential is needed by the Rust BFF for
 browser sign-in. The ID token must contain the exact registered client ID in
 `aud`. The BFF explicitly trusts auxiliary audience labels assigned by its

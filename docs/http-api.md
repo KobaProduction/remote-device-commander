@@ -5,6 +5,11 @@ The Rust server owns versioned OpenAPI 3.1 exported from registered HTTP handler
 ## Browser navigation and session failures
 
 `GET /auth/login` and `GET /auth/callback` are browser navigation endpoints.
+Every explicit login requests OIDC `prompt=select_account` with unchanged PKCE,
+state, nonce and minimal `openid` scope. Account switching first completes the
+existing CSRF-protected `POST /auth/logout`, then navigates to `/auth/login`;
+logout alone returns to the signed-out cabinet. No provider-wide session
+termination or device-grant changes occur.
 Successful callback issues only the opaque secure session cookie and redirects
 with 303 to `/` (or `/devices?pairing=<UUID>` when the validated
 pairing locator was captured in the one-use login state); failure clears the
