@@ -41,6 +41,49 @@ export async function fetchPairing(id: string): Promise<Result> {
   }
 }
 
+export async function lookupPairing(
+  code: string,
+  csrf: string,
+): Promise<
+  | { kind: "located"; id: string }
+  | {
+      kind:
+        | "missing"
+        | "limited"
+        | "invalid-code"
+        | "unauthorized"
+        | "unavailable";
+    }
+> {
+  try {
+    const client = createManagementClient(globalThis.location.origin);
+    const result = await client.POST("/api/v1/pairings/lookup", {
+      params: { header: { "x-rdc-csrf": csrf } },
+      body: { verification_code: code.trim().toUpperCase() },
+      cache: "no-store",
+    });
+    switch (result.response.status) {
+      case 400:
+        return { kind: "invalid-code" };
+      case 401:
+      case 403:
+        return { kind: "unauthorized" };
+      case 404:
+        return { kind: "missing" };
+      case 429:
+        return { kind: "limited" };
+      default: {
+        const id = pairingLocator(result.data?.pairing_uuid);
+        return result.response.ok && id
+          ? { kind: "located", id }
+          : { kind: "unavailable" };
+      }
+    }
+  } catch {
+    return { kind: "unavailable" };
+  }
+}
+
 function confirmationStatus(status: number): Confirmation {
   switch (status) {
     case 204:

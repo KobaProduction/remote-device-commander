@@ -70,7 +70,7 @@ flowchart TB
     class CR,CN,H local
 ```
 
-An `AccessSession` may reference several terminal sessions, transfers, and proxy sessions. Different AI agents can use that context **only while each has normal authorization for the device**. An access-session handle is not an authentication credential. Each terminal/file/proxy operation is independently addressed by its **own** typed UUID. For a shared terminal, readers use independent output cursors and concurrent input is serialized.
+An `AccessSession` may reference several terminal sessions, transfers, and proxy sessions. Different AI agents can use that context **only under the currently granted verified account**. An access-session handle is not an authentication credential. Each terminal/file/proxy operation is independently addressed by its **own** typed UUID. For a shared terminal, readers use independent output cursors and concurrent input is serialized.
 
 ## Aggregate, projection and value ownership
 
@@ -79,7 +79,7 @@ This is a conceptual DDD model. A conceptual box above is not automatically an a
 | Owner/context | Aggregate or authoritative state | Read projection/value and invariants |
 | --- | --- | --- |
 | Server registry/enrollment | `DeviceRegistration`: device UUID, proved public identity, approval state and revision | Pending -> approved/rejected; approved -> suspended -> approved; approved/suspended -> permanently revoked. Approval binds the proved key; registration revision fences old routes, and connectivity is a separate projection. Recovery/rekey is explicit. |
-| Server access | Per-device `AccessGrant` for `PrincipalRef(issuer,subject)` | Current authorization is checked on every operation. Resource/session IDs grant no access. No DeviceGroup or proxy-grant aggregate. |
+| Server access | Per-device `AccessGrant` for `PrincipalRef(issuer,subject)` | At most one active account grant per device; self-unlink releases it for a fresh proof-bound pairing by any account without replacing identity. Current authorization is checked on every operation. Resource/session IDs grant no access. No permanent owner, DeviceGroup or proxy-grant aggregate. |
 | Server routing | Application-owned active `ConnectionLease` | Current device/boot/connection/epoch/generation tuple fences stale events. It is runtime state, not the client's terminal aggregate. |
 | Client terminal | One `TerminalSession` and its child/process ownership | Proposed starting -> running -> terminating -> exited/failed. Input-wait is a hint. Independent reader cursors and bounded output are not copied as an unbounded server aggregate. |
 | Client files | One `FileTransfer` | Created -> transferring -> verifying -> published/completed, or aborted/expired/failed. Size/hash validation precedes atomic publication; source changes during download fail explicitly. |

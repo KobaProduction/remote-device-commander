@@ -1013,6 +1013,11 @@ struct PairingConfirmation {
     verification_code: String,
 }
 
+#[derive(Serialize, ToSchema)]
+struct PairingLocator {
+    pairing_uuid: Uuid,
+}
+
 fn pairing_id(path: Result<Path<String>, PathRejection>) -> Result<Uuid, ApiError> {
     let Path(value) = path.map_err(|_| ApiError::invalid())?;
     value
@@ -1031,10 +1036,16 @@ fn pairing_error(error: ConfirmError) -> ApiError {
             "Incorrect verification code",
             RetryDto::Never,
         ),
+        ConfirmError::RateLimited => ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::DeviceUnavailable,
+            "Pairing lookup capacity reached; try again shortly",
+            RetryDto::Never,
+        ),
         ConfirmError::Conflict => ApiError::new(
             StatusCode::CONFLICT,
             ErrorCode::OperationConflict,
-            "Device identity already registered",
+            "Device is already linked or is not released for pairing",
             RetryDto::Never,
         ),
         ConfirmError::Unavailable => ApiError::unavailable(),
@@ -1057,6 +1068,27 @@ async fn get_pairing(
     Ok((
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         Json(preview),
+    )
+        .into_response())
+}
+
+#[utoipa::path(post, path = "/api/v1/pairings/lookup", operation_id = "lookupPairing",
+    params(("x-rdc-csrf" = String, Header)),
+    request_body = PairingConfirmation,
+    responses((status = 200, body = PairingLocator), (status = 400, body = ErrorEnvelope), (status = 401, body = ErrorEnvelope), (status = 403, body = ErrorEnvelope), (status = 404, body = ErrorEnvelope), (status = 429, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
+    security(("browserCookie" = [])))]
+async fn lookup_pairing(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    body: Result<Json<PairingConfirmation>, axum::extract::rejection::JsonRejection>,
+) -> Result<Response, ApiError> {
+    state.browser_principal(&headers, true)?;
+    let Json(body) = body.map_err(|_| ApiError::invalid())?;
+    let hub = state.pairing.as_ref().ok_or_else(ApiError::unavailable)?;
+    let pairing_uuid = hub.lookup(&body.verification_code).map_err(pairing_error)?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(PairingLocator { pairing_uuid }),
     )
         .into_response())
 }
@@ -1137,6 +1169,7 @@ pub fn router(state: HttpState) -> (Router, OpenApi) {
         .routes(routes!(get_device))
         .routes(routes!(list_terminals))
         .routes(routes!(get_pairing))
+        .routes(routes!(lookup_pairing))
         .routes(routes!(confirm_pairing))
         .routes(routes!(unlink_device))
         .split_for_parts();

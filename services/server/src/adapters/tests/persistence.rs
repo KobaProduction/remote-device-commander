@@ -93,7 +93,7 @@ async fn assert_migrations_and_sealed_columns(url: &str) -> Result<(), Box<dyn s
         ))
         .await?
         .ok_or("missing initial migration")?;
-    assert_eq!(migration.try_get::<i64>("", "total")?, 5);
+    assert_eq!(migration.try_get::<i64>("", "total")?, 6);
     database.close().await?;
     Ok(())
 }
@@ -253,7 +253,7 @@ async fn temporary_leases_are_single_use_and_restart_preserves_permanent_devices
 }
 
 #[tokio::test]
-async fn only_self_unlinked_grants_can_be_restored_by_the_proved_key()
+async fn exclusive_grant_can_move_to_another_account_after_unlink()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let url = format!(
@@ -274,24 +274,54 @@ async fn only_self_unlinked_grants_can_be_restored_by_the_proved_key()
         .complete_pairing(confirmed_pairing(device, &owner)?)
         .await
         .map_err(mapped)?;
-    commands
-        .grant(&admin, &other, device, true)
+    let original = store
+        .get(device)
         .await
-        .map_err(mapped)?;
-    commands.unlink(&owner, device).await.map_err(mapped)?;
-    assert!(!store.permits(&owner, device).await.map_err(mapped)?);
-    assert!(store.permits(&other, device).await.map_err(mapped)?);
+        .map_err(mapped)?
+        .ok_or("missing device")?;
+    let first = active_grant(&store, &owner, device).await?;
+    assert_eq!(
+        commands.grant(&admin, &other, device, true).await,
+        Err(RegistryError::Conflict)
+    );
     assert_eq!(
         commands
             .complete_relink(confirmed_pairing(device, &other)?)
             .await,
         Err(RegistryError::Conflict)
     );
+    assert_eq!(active_grant(&store, &owner, device).await?, first);
+    assert!(!store.permits(&other, device).await.map_err(mapped)?);
+    commands.unlink(&owner, device).await.map_err(mapped)?;
+    assert!(!store.permits(&owner, device).await.map_err(mapped)?);
+    commands
+        .complete_relink(confirmed_pairing(device, &other)?)
+        .await
+        .map_err(mapped)?;
+    assert!(store.permits(&other, device).await.map_err(mapped)?);
+    assert!(!store.permits(&owner, device).await.map_err(mapped)?);
+    assert_eq!(
+        commands
+            .complete_relink(confirmed_pairing(device, &owner)?)
+            .await,
+        Err(RegistryError::Conflict)
+    );
+    let current = store
+        .get(device)
+        .await
+        .map_err(mapped)?
+        .ok_or("missing device")?;
+    assert_eq!(current.registration.key(), original.registration.key());
+    assert_eq!(
+        current.registration.revision(),
+        original.registration.revision()
+    );
+    commands.unlink(&other, device).await.map_err(mapped)?;
     commands
         .complete_relink(confirmed_pairing(device, &owner)?)
         .await
         .map_err(mapped)?;
-    assert!(store.permits(&owner, device).await.map_err(mapped)?);
+    assert_ne!(active_grant(&store, &owner, device).await?, first);
     commands.unlink(&owner, device).await.map_err(mapped)?;
     commands
         .grant(&admin, &owner, device, false)
@@ -303,7 +333,12 @@ async fn only_self_unlinked_grants_can_be_restored_by_the_proved_key()
             .await,
         Err(RegistryError::Conflict)
     );
-    commands.unlink(&other, device).await.map_err(mapped)?;
+    assert_eq!(
+        commands
+            .complete_relink(confirmed_pairing(device, &other)?)
+            .await,
+        Err(RegistryError::Conflict)
+    );
     commands.revoke(&admin, device).await.map_err(mapped)?;
     assert_eq!(
         commands
@@ -311,6 +346,65 @@ async fn only_self_unlinked_grants_can_be_restored_by_the_proved_key()
             .await,
         Err(RegistryError::Conflict)
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_rebinding_has_only_one_winner() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("registry.db").display()
+    );
+    let root = "a".repeat(64);
+    let store = Arc::new(
+        SeaRegistry::connect_with_key(&url, &root)
+            .await
+            .map_err(mapped)?,
+    );
+    let writer = Arc::new(
+        SeaRegistry::connect_with_key(&url, &root)
+            .await
+            .map_err(mapped)?,
+    );
+    let first = RegistryCommands::new(store.clone(), Arc::new(Routes));
+    let second = RegistryCommands::new(writer, Arc::new(Routes));
+    let a = PrincipalRef::new("issuer".into(), "first".into())?;
+    let b = PrincipalRef::new("issuer".into(), "second".into())?;
+    let c = PrincipalRef::new("issuer".into(), "third".into())?;
+    let device = DeviceUuid::new(uuid::Uuid::new_v4())?;
+    first
+        .complete_pairing(confirmed_pairing(device, &a)?)
+        .await
+        .map_err(mapped)?;
+    assert!(!first.relink_available(device).await.map_err(mapped)?);
+    first.unlink(&a, device).await.map_err(mapped)?;
+    assert!(first.relink_available(device).await.map_err(mapped)?);
+    let (left, right) = tokio::join!(
+        first.complete_relink(confirmed_pairing(device, &b)?),
+        second.complete_relink(confirmed_pairing(device, &c)?)
+    );
+    assert!(matches!(
+        (left, right),
+        (Ok(()), Err(RegistryError::Conflict)) | (Err(RegistryError::Conflict), Ok(()))
+    ));
+    assert_ne!(
+        store.permits(&b, device).await.map_err(mapped)?,
+        store.permits(&c, device).await.map_err(mapped)?
+    );
+    assert!(!store.permits(&a, device).await.map_err(mapped)?);
+    assert!(!first.relink_available(device).await.map_err(mapped)?);
+    // Raw writes cannot bypass the persisted invariant either.
+    let db = Database::connect(&url).await?;
+    let result = db
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "UPDATE access_grant SET active = TRUE WHERE device_uuid = ? AND subject = 'first'",
+            [device.value().to_string().into()],
+        ))
+        .await;
+    assert!(result.is_err());
+    db.close().await?;
     Ok(())
 }
 
@@ -340,8 +434,9 @@ async fn bulk_unlink_preserves_other_accounts_and_administrative_revocations()
             .await
             .map_err(mapped)?;
     }
+    let other_device = DeviceUuid::new(uuid::Uuid::new_v4())?;
     commands
-        .grant(&admin, &other, a, true)
+        .complete_pairing(confirmed_pairing(other_device, &other)?)
         .await
         .map_err(mapped)?;
     commands
@@ -354,7 +449,7 @@ async fn bulk_unlink_preserves_other_accounts_and_administrative_revocations()
     for device in [a, b, revoked] {
         assert!(!store.permits(&owner, device).await.map_err(mapped)?);
     }
-    assert!(store.permits(&other, a).await.map_err(mapped)?);
+    assert!(store.permits(&other, other_device).await.map_err(mapped)?);
     commands.unlink_all(&owner).await.map_err(mapped)?;
     assert_eq!(store.audit_count().await.map_err(mapped)?, before + 2);
     assert_eq!(
@@ -401,12 +496,13 @@ async fn grant_incarnation_survives_reopen_but_not_unlink_or_admin_regrant()
         .complete_pairing(confirmed_pairing(device, &owner)?)
         .await
         .map_err(mapped)?;
+    let other_device = DeviceUuid::new(uuid::Uuid::new_v4())?;
     commands
-        .grant(&admin, &other, device, true)
+        .complete_pairing(confirmed_pairing(other_device, &other)?)
         .await
         .map_err(mapped)?;
     let first = active_grant(&store, &owner, device).await?;
-    let other_first = active_grant(&store, &other, device).await?;
+    let other_first = active_grant(&store, &other, other_device).await?;
     assert_ne!(first, rdc_server_domain::GrantIncarnation::LEGACY);
     commands.unlink(&owner, device).await.map_err(mapped)?;
     assert_eq!(
@@ -435,7 +531,7 @@ async fn grant_incarnation_survives_reopen_but_not_unlink_or_admin_regrant()
     assert_ne!(second, third);
     assert_eq!(
         store
-            .active_incarnation(&other, device)
+            .active_incarnation(&other, other_device)
             .await
             .map_err(mapped)?,
         Some(other_first)
@@ -459,7 +555,7 @@ async fn grant_incarnation_survives_reopen_but_not_unlink_or_admin_regrant()
     );
     assert_eq!(
         reopened
-            .active_incarnation(&other, device)
+            .active_incarnation(&other, other_device)
             .await
             .map_err(mapped)?,
         Some(other_first)
@@ -504,10 +600,10 @@ async fn consistent_sqlite_backup_restores_identity_grants_and_history()
             .await
             .map_err(mapped)?;
     }
-    commands
-        .grant(&admin, &other, active, true)
-        .await
-        .map_err(mapped)?;
+    assert_eq!(
+        commands.grant(&admin, &other, active, true).await,
+        Err(RegistryError::Conflict)
+    );
     commands
         .grant(&admin, &other, active, false)
         .await

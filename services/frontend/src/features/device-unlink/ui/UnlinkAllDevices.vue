@@ -29,7 +29,7 @@ async function remove(): Promise<void> {
   <div class="my-4 space-y-2">
     <Button v-if="!confirming" type="button" variant="outline" @click="confirming = true; failed = false">Remove all devices</Button>
     <div v-else class="panel space-y-2">
-      <p class="text-sm">Remove every device from your account, including devices on other pages? Your access will be revoked. Other accounts, device registrations and local files will not be deleted.</p>
+      <p class="text-sm">Remove every device from your account, including devices on other pages? Your access will end and the devices can be paired again. Other accounts' devices, device registrations and local files are preserved.</p>
       <div class="flex flex-wrap gap-2">
         <Button data-test="confirm-unlink-all" type="button" variant="destructive" :disabled="busy" @click="remove">{{ busy ? "Removing…" : "Remove all from account" }}</Button>
         <Button data-test="cancel-unlink-all" type="button" variant="outline" :disabled="busy" @click="confirming = false">Cancel</Button>

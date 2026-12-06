@@ -10,6 +10,7 @@ impl MigratorTrait for Migrator {
             Box::new(M0003),
             Box::new(M0004),
             Box::new(M0005),
+            Box::new(M0006),
         ]
     }
 }
@@ -266,6 +267,33 @@ impl MigrationTrait for M0005 {
     }
 }
 
+struct M0006;
+impl MigrationName for M0006 {
+    fn name(&self) -> &'static str {
+        "m0006_exclusive_device_grant"
+    }
+}
+#[async_trait::async_trait]
+impl MigrationTrait for M0006 {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        // Both supported backends implement partial unique indexes. Reject
+        // existing ambiguous grants rather than guessing which account to keep.
+        manager.get_connection().execute_unprepared(
+            "CREATE UNIQUE INDEX IF NOT EXISTS access_grant_one_active_device ON access_grant (device_uuid) WHERE active = TRUE"
+        ).await?;
+        // Historical self-unlinks cannot release a device that is currently bound.
+        manager.get_connection().execute_unprepared(
+            "UPDATE access_grant SET relink_allowed = FALSE WHERE relink_allowed = TRUE AND device_uuid IN (SELECT device_uuid FROM access_grant WHERE active = TRUE)"
+        ).await?;
+        Ok(())
+    }
+    async fn down(&self, _manager: &SchemaManager) -> Result<(), DbErr> {
+        Err(DbErr::Migration(
+            "Exclusive device grants must not be downgraded".into(),
+        ))
+    }
+}
+
 #[derive(DeriveMigrationName)]
 struct M0001;
 #[async_trait::async_trait]
@@ -406,6 +434,45 @@ mod tests {
             "INSERT INTO audit_event (audit_uuid,recorded_unix_ms,issuer,subject,device_uuid,kind) VALUES (?,?,?,?,?,?)",
             [uuid::Uuid::new_v4().to_string().into(), 1_i64.into(), "operator".into(), "admin".into(), device_id.into(), "access.revoked".into()],
         )).await?;
+        db.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn exclusive_migration_rejects_ambiguous_legacy_grants_without_choosing_an_account()
+    -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            directory.path().join("registry.db").display()
+        );
+        let root = "a".repeat(64);
+        let id = uuid::Uuid::new_v4().to_string();
+        seed_legacy_registry(&url, &root, &id).await?;
+        let db = Database::connect(&url).await?;
+        Migrator::up(&db, Some(4)).await?;
+        db.execute_unprepared("UPDATE access_grant SET active = TRUE")
+            .await?;
+        assert!(Migrator::up(&db, None).await.is_err());
+        let count = db
+            .query_one_raw(Statement::from_string(
+                DbBackend::Sqlite,
+                "SELECT COUNT(*) AS n FROM access_grant WHERE active = TRUE",
+            ))
+            .await?
+            .ok_or("missing count")?;
+        assert_eq!(count.try_get::<i64>("", "n")?, 2);
+        // Only an explicit operator disposition resolves legacy ambiguity.
+        db.execute_unprepared(
+            "UPDATE access_grant SET active = FALSE WHERE issuer = 'issuer-retired'",
+        )
+        .await?;
+        Migrator::up(&db, None).await?;
+        assert!(
+            db.execute_unprepared("UPDATE access_grant SET active = TRUE")
+                .await
+                .is_err()
+        );
         db.close().await?;
         Ok(())
     }

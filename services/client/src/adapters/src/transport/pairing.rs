@@ -30,6 +30,8 @@ pub enum PairingError {
 pub struct Offer {
     /// Same-origin confirmation URL, derived locally from the selected RDC server.
     pub url: String,
+    /// Same one-time verification code for manual entry, local console only.
+    pub code: String,
     /// Remaining bounded approval period in seconds.
     pub expires_seconds: u32,
 }
@@ -108,6 +110,7 @@ fn offer(reply: &DevicePairingReply, origin: &str) -> Result<Offer, PairingError
             "{origin}/devices?pairing={id}#confirm={}",
             reply.verification_code
         ),
+        code: reply.verification_code.clone(),
         expires_seconds: reply.expires_seconds,
     })
 }
@@ -224,6 +227,7 @@ mod tests {
             link.url,
             "https://fixture.invalid/devices?pairing=01010101-0101-0101-0101-010101010101#confirm=0123456789"
         );
+        assert_eq!(link.code, "0123456789");
         reply.verification_code = "bad&value!".into();
         assert!(offer(&reply, "https://fixture.invalid").is_err());
         Ok(())

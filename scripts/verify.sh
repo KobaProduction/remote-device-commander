@@ -107,3 +107,14 @@ for binary in rdc-client rdc-server; do
   fi
   "$executable" --version
 done
+
+# Pairing semantics cross the real native client, browser API and signed WSS.
+# Run this profile after the native binaries exist, rather than silently
+# leaving the ignored integration cases outside the Linux quality gate.
+if [[ "$(uname -s)" == Linux ]]; then
+  (
+    cd services/server
+    RDC_E2E_CLIENT_BINARY="$target_root/debug/rdc-client$binary_extension" \
+      cargo test --locked -p rdc-server-adapters --test portable_pairing -- --ignored --test-threads=1
+  )
+fi

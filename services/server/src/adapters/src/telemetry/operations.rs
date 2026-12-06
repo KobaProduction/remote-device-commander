@@ -258,6 +258,7 @@ fn http_operation(method: &Method, matched: Option<&str>, is_mcp: bool) -> &'sta
         (&Method::GET, Some("/api/v1/devices/{device_uuid}/terminals")) => "list_terminals",
         (&Method::GET, Some("/api/v1/pairings/{pairing_uuid}")) => "get_pairing",
         (&Method::POST, Some("/api/v1/pairings/{pairing_uuid}/confirm")) => "confirm_pairing",
+        (&Method::POST, Some("/api/v1/pairings/lookup")) => "lookup_pairing",
         (
             _,
             Some(

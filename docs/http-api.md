@@ -29,17 +29,23 @@ commits an approved device and account grant. The confirmation response is
 204; malformed codes, missing/expired requests and conflicts return bounded
 400/404/409 responses. The code is independently delivered on the live
 device socket, never in an HTTP query or returned by the browser API.
-New clients put it in the private link's `#confirm=` fragment. The browser
-strips the fragment, retains the credential briefly in tab-local session storage
-only for sign-in navigation, then submits it in the existing authenticated POST
-after explicit confirmation. Legacy clients retain manual entry.
+Clients put it in the private link's `#confirm=` fragment and may print it
+separately for manual entry. The browser strips the fragment and retains the
+credential briefly in tab-local session storage only for sign-in navigation.
+For code-only entry, `POST /api/v1/pairings/lookup` uses the same JSON code
+body, authenticated session, exact Origin and CSRF. It returns
+`{pairing_uuid}` (200, no-store), rejects malformed/unknown codes (400/404)
+and excess lookups (429; global 128 per 60 seconds). Lookup does not claim
+or consume the request. Both paths show the existing preview and require
+explicit confirmation; manual secrets remain in memory, never in URLs.
 
 `DELETE /api/v1/devices/{device_uuid}` uses the same browser mutation
 boundary and unlinks only the current account, returning 204. Other
-accounts and device files are untouched; absent/inaccessible grants are
-masked as 404. Explicit device-side re-pairing restores only a previously
-self-removed grant for the same approved key. Administrative revocation
-remains independent. No local technical Bearer or forwarded identity can
+accounts' other devices and local files are untouched; absent/inaccessible
+grants are masked as 404. A device has at most one active account grant.
+Self-unlink releases it for fresh explicit device-side pairing by any account
+with the same approved key. Occupied devices and administrative revocations
+cannot be reassigned by self-service pairing. No local technical Bearer or forwarded identity can
 substitute for a browser session on these endpoints.
 
 `DELETE /api/v1/devices` unlinks the current account's active grants as a

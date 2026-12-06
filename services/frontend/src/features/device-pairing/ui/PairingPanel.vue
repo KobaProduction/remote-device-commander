@@ -20,7 +20,7 @@ function errorText(result: Confirmation): string {
   switch (result) {
     case "invalid-code": return "Incorrect or invalid pairing credential. Check the client console.";
     case "missing": return "The request expired or the client disconnected. Restart the client.";
-    case "conflict": return "This device identity is already registered.";
+    case "conflict": return "This device is already linked or is not released for pairing. Unlink it in the current account and start a new pairing.";
     case "unauthorized": return "Your session is no longer authorized. Sign in again.";
     default: return "Registration could not be completed. Check the server and client.";
   }
@@ -54,7 +54,7 @@ async function confirm(): Promise<void> {
     approved.value = true;
     emit("approved", preview.value.device_uuid);
   } else {
-    message.value = linked ? `${errorText(result)} Reopen the original pairing link to retry.` : errorText(result);
+    message.value = linked ? `${errorText(result)} Use the pairing link or enter the code again to retry.` : errorText(result);
   }
 }
 </script>

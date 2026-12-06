@@ -1,6 +1,30 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { Button } from "@/shared/ui/button/index.ts";
+import { lookupPairing } from "../api/pairing.ts";
+
+const props = defineProps<{ csrfToken?: string }>();
+const emit = defineEmits<{ located: [id: string, code: string] }>();
+const code = ref("");
+const looking = ref(false);
+const lookupMessage = ref("");
+const codePattern = /^[A-Fa-f0-9]{10}$/u;
+const codeValid = computed(() => codePattern.test(code.value.trim()));
+const lookupMessages = { missing: "Code not found or expired. Check the client console.", limited: "Too many lookup attempts. Try again shortly.", "invalid-code": "Enter a valid verification code.", unauthorized: "Sign in again before pairing.", unavailable: "Pairing lookup is unavailable." } as const;
+async function locate(): Promise<void> {
+  if (!props.csrfToken || looking.value || !codeValid.value) { return; }
+  looking.value = true;
+  lookupMessage.value = "";
+  const secret = code.value.trim().toUpperCase();
+  const result = await lookupPairing(secret, props.csrfToken);
+  looking.value = false;
+  if (result.kind === "located") {
+    code.value = "";
+    emit("located", result.id, secret);
+  } else {
+    lookupMessage.value = lookupMessages[result.kind];
+  }
+}
 
 const origin = globalThis.location.origin;
 const hostedOrigin = "https://remote-device-commander.koba.nexus";
@@ -43,7 +67,15 @@ async function copyCommand(): Promise<void> {
 <template>
   <details class="panel mb-4">
     <summary class="cursor-pointer font-semibold">Add device</summary>
-    <p class="muted mt-3">Select a release channel, connection mode and launcher source for Linux.</p>
+    <form v-if="csrfToken" class="mt-3 space-y-2" @submit.prevent="locate">
+      <label for="manual-pairing-code" class="block text-sm font-medium">Verification code from the device</label>
+      <div class="flex flex-wrap gap-2">
+        <input id="manual-pairing-code" v-model="code" autocomplete="off" spellcheck="false" maxlength="10" class="w-full max-w-xs rounded-md border border-border bg-background px-3 py-2 font-mono" />
+        <Button type="submit" :disabled="looking || !codeValid">{{ looking ? "Checking…" : "Find device" }}</Button>
+      </div>
+      <p v-if="lookupMessage" role="alert" class="text-sm text-destructive">{{ lookupMessage }}</p>
+    </form>
+    <p class="muted mt-3">Or start a client: select a release channel, connection mode and launcher source for Linux.</p>
     <div class="mt-3 flex flex-wrap gap-3">
       <label class="flex flex-col gap-1 text-sm" for="rdc-release-channel">Release channel
         <select id="rdc-release-channel" v-model="channel" class="rounded-md border border-border bg-background px-3 py-2">
@@ -69,7 +101,7 @@ async function copyCommand(): Promise<void> {
     <p v-else class="muted mt-3 text-sm">Nightly is a tested development build, not a Stable release.</p>
     <pre class="mt-2 overflow-auto rounded-md border border-border bg-background p-3 text-sm"><code>{{ command }}</code></pre>
     <div class="mt-2 flex items-center gap-2"><Button type="button" variant="outline" size="sm" @click="copyCommand">Copy command</Button><span role="status" class="muted text-sm">{{ copyState }}</span></div>
-    <p v-if="mode === 'portable'" class="muted mt-3 text-sm">The launcher verifies the download and starts a fresh temporary identity. Open its link and enter the verification code. Disconnecting retires the device and removes launcher-owned files.</p>
+    <p v-if="mode === 'portable'" class="muted mt-3 text-sm">The launcher verifies the download and starts a fresh temporary identity. Open its private link or enter the verification code above. Disconnecting retires the device and removes launcher-owned files.</p>
     <p v-else class="muted mt-3 text-sm">The installer requires root and selects a verified native package. It preserves any existing identity and does not start the service. Follow its printed instructions to pair a new device and enable persistent access. Alpine requires a trusted package signature.</p>
     <p class="muted mt-3 text-sm"><a :href="downloads" class="underline">Download selected channel binaries and installers</a> for Linux or Windows.</p>
   </details>

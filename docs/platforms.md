@@ -126,11 +126,12 @@ profiles require operator/installer-protected OS ACLs; native ACL validation and
 existing profile does not trigger automatic replacement. Native profile
 creation does not approve the device: a separate TLS/WSS pairing exchange
 proves the saved key, then prints one private same-origin HTTPS confirmation
-link with a one-time credential in its fragment. The client waits for authenticated browser confirmation before
+link with a one-time credential in its fragment and the same manual code.
+The client waits for explicit authenticated browser confirmation before
 connecting the control channel. `--init` is the offline preparation mode.
-`--pair` explicitly requests restoration of a self-removed account grant on
-the same approved device; administrator revocations cannot be restored by
-this flow. Service-mode `--config` consumes an already prepared identity;
+`--pair` explicitly requests fresh pairing of a released permanent device
+using its existing key. Any account may confirm after self-unlink; at most
+one active grant is allowed. Administrative revocation is not a release. Service-mode `--config` consumes an already prepared identity;
 legacy explicit identity flags remain operator-provisioned. Migration
 between different machines/users or
 rotation to another key remains a separate explicit operation.

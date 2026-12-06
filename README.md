@@ -230,10 +230,11 @@ and local profile. No OpenSSL or UUID-generating command is required.
 A later launch reuses the saved identity. `--data-dir PATH` selects an explicit
 profile, instead of the default per-user or portable directory.
 
-**First-run enrollment:** open the HTTPS link printed by the client, sign in
-to your account, and click Confirm device. The link carries the one-time
-credential in a URL fragment, not an HTTP query. Do not share it. Older clients
-may still display a separate verification code.
+**First-run enrollment:** open the private HTTPS link printed by the client
+or enter its one-time verification code in Add device in the signed-in cabinet.
+Review the device and click Confirm device. The link carries the credential
+in a URL fragment, not an HTTP query; manual lookup sends it only in an
+authenticated, CSRF-protected POST body. Do not share either credential.
 The request expires after ten minutes. The client waits for approval and
 connects automatically; subsequent starts reuse the saved identity.
 
@@ -263,10 +264,13 @@ pairing is required before starting a new service. The console reports
 generation or reuse, paths,
 the selected server, registration and connection outcomes.
 
-The Devices page provides Add device instructions, pairing confirmation and
-Remove device. Removal only unlinks the signed-in account; `--pair` on the
-same device can restore its self-removed grant with a fresh browser confirmation.
-It cannot override an administrator's revocation. Never copy a private key or
+The Devices page provides Add device instructions, manual code lookup, pairing
+confirmation and Remove device. A device has at most one active account grant;
+multiple agents of that account can use it. Removal releases the device for a
+fresh `--pair` with any signed-in account, preserving UUID, key and local files.
+Stop a running client/service before invoking explicit pairing with its existing
+profile. Normal reconnect cannot change the account. Administrative revocation
+does not release access for self-service pairing. Never copy a private key or
 account token to the server. Existing operator-provisioned profiles remain
 supported. See [Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10) for current platform and account-flow acceptance.
 

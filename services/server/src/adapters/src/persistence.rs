@@ -276,8 +276,6 @@ impl RegistryStore for SeaRegistry {
                 .begin()
                 .await
                 .map_err(|_| UseCaseError::Unavailable)?;
-            // Lock the current approved registration before touching the grant.
-            // A concurrent device revoke cannot be overwritten by this operation.
             let approved = status_code(EnrollmentStatus::Approved);
             let current = device::Entity::update_many()
                 .col_expr(device::Column::Status, Expr::value(approved))
@@ -288,27 +286,11 @@ impl RegistryStore for SeaRegistry {
                 .exec(&transaction)
                 .await
                 .map_err(|_| UseCaseError::Unavailable)?;
-            if current.rows_affected != 1 {
+            if current.rows_affected != 1 || !released(&transaction, device_uuid).await? {
                 return Ok(false);
             }
-            let changed = grant::Entity::update_many()
-                .col_expr(grant::Column::Active, Expr::value(true))
-                .col_expr(grant::Column::RelinkAllowed, Expr::value(false))
-                .col_expr(
-                    grant::Column::Incarnation,
-                    Expr::value(uuid::Uuid::new_v4().to_string()),
-                )
-                .filter(grant::Column::Issuer.eq(principal.issuer()))
-                .filter(grant::Column::Subject.eq(principal.subject()))
-                .filter(grant::Column::DeviceUuid.eq(device_uuid.value().to_string()))
-                .filter(grant::Column::Active.eq(false))
-                .filter(grant::Column::RelinkAllowed.eq(true))
-                .exec(&transaction)
-                .await
-                .map_err(|_| UseCaseError::Unavailable)?;
-            if changed.rows_affected != 1 {
-                return Ok(false);
-            }
+            upsert_grant(&transaction, principal, device_uuid, true).await?;
+            clear_release_markers(&transaction, device_uuid).await?;
             write_audit(&transaction, principal, device_uuid, "access.relinked").await?;
             transaction
                 .commit()
@@ -316,6 +298,10 @@ impl RegistryStore for SeaRegistry {
                 .map_err(|_| UseCaseError::Unavailable)?;
             Ok(true)
         })
+    }
+
+    fn relink_available(&self, device_uuid: DeviceUuid) -> PortFuture<'_, bool> {
+        Box::pin(released(&self.db, device_uuid))
     }
 
     fn csr_digest(&self, device_uuid: DeviceUuid) -> PortFuture<'_, Option<[u8; 32]>> {
@@ -454,29 +440,33 @@ impl RegistryStore for SeaRegistry {
         principal: &'a PrincipalRef,
         device_uuid: DeviceUuid,
         active: bool,
-    ) -> PortFuture<'a, ()> {
+    ) -> PortFuture<'a, bool> {
         Box::pin(async move {
             let transaction = self
                 .db
                 .begin()
                 .await
                 .map_err(|_| UseCaseError::Unavailable)?;
-            let model = grant_model(principal, device_uuid, active);
-            grant::Entity::insert(model)
-                .on_conflict(
-                    OnConflict::columns([
-                        grant::Column::Issuer,
-                        grant::Column::Subject,
-                        grant::Column::DeviceUuid,
-                    ])
-                    .update_column(grant::Column::Active)
-                    .update_column(grant::Column::RelinkAllowed)
-                    .update_column(grant::Column::Incarnation)
-                    .to_owned(),
-                )
-                .exec_without_returning(&transaction)
+            // Serialize binding decisions on the device row. The partial unique
+            // index also prevents a second active grant through other writers.
+            let locked = device::Entity::update_many()
+                .col_expr(device::Column::Status, Expr::col(device::Column::Status))
+                .filter(device::Column::DeviceUuid.eq(device_uuid.value().to_string()))
+                .exec(&transaction)
                 .await
                 .map_err(|_| UseCaseError::Unavailable)?;
+            if locked.rows_affected != 1 {
+                return Ok(false);
+            }
+            if active && active_grant_for_other(&transaction, principal, device_uuid).await? {
+                return Ok(false);
+            }
+            upsert_grant(&transaction, principal, device_uuid, active).await?;
+            // Activation consumes any previous release. Revocation of the
+            // selected grant clears its own marker without releasing the device.
+            if active {
+                clear_release_markers(&transaction, device_uuid).await?;
+            }
             write_audit(
                 &transaction,
                 actor,
@@ -492,10 +482,88 @@ impl RegistryStore for SeaRegistry {
                 .commit()
                 .await
                 .map_err(|_| UseCaseError::Unavailable)?;
-            Ok(())
+            Ok(true)
         })
     }
 }
+async fn released<C: ConnectionTrait>(
+    connection: &C,
+    device_uuid: DeviceUuid,
+) -> Result<bool, UseCaseError> {
+    let grants = || {
+        grant::Entity::find().filter(grant::Column::DeviceUuid.eq(device_uuid.value().to_string()))
+    };
+    if grants()
+        .filter(grant::Column::Active.eq(true))
+        .one(connection)
+        .await
+        .map_err(|_| UseCaseError::Unavailable)?
+        .is_some()
+    {
+        return Ok(false);
+    }
+    Ok(grants()
+        .filter(grant::Column::RelinkAllowed.eq(true))
+        .one(connection)
+        .await
+        .map_err(|_| UseCaseError::Unavailable)?
+        .is_some())
+}
+
+async fn active_grant_for_other<C: ConnectionTrait>(
+    connection: &C,
+    principal: &PrincipalRef,
+    device_uuid: DeviceUuid,
+) -> Result<bool, UseCaseError> {
+    let current = grant::Entity::find()
+        .filter(grant::Column::DeviceUuid.eq(device_uuid.value().to_string()))
+        .filter(grant::Column::Active.eq(true))
+        .one(connection)
+        .await
+        .map_err(|_| UseCaseError::Unavailable)?;
+    Ok(current.is_some_and(|grant| {
+        grant.issuer != principal.issuer() || grant.subject != principal.subject()
+    }))
+}
+
+async fn clear_release_markers<C: ConnectionTrait>(
+    connection: &C,
+    device_uuid: DeviceUuid,
+) -> Result<(), UseCaseError> {
+    grant::Entity::update_many()
+        .col_expr(grant::Column::RelinkAllowed, Expr::value(false))
+        .filter(grant::Column::DeviceUuid.eq(device_uuid.value().to_string()))
+        .filter(grant::Column::RelinkAllowed.eq(true))
+        .exec(connection)
+        .await
+        .map_err(|_| UseCaseError::Unavailable)?;
+    Ok(())
+}
+
+async fn upsert_grant<C: ConnectionTrait>(
+    connection: &C,
+    principal: &PrincipalRef,
+    device_uuid: DeviceUuid,
+    active: bool,
+) -> Result<(), UseCaseError> {
+    grant::Entity::insert(grant_model(principal, device_uuid, active))
+        .on_conflict(
+            OnConflict::columns([
+                grant::Column::Issuer,
+                grant::Column::Subject,
+                grant::Column::DeviceUuid,
+            ])
+            .update_column(grant::Column::Active)
+            .update_column(grant::Column::RelinkAllowed)
+            .update_column(grant::Column::Incarnation)
+            .to_owned(),
+        )
+        .exec_without_returning(connection)
+        .await
+        .map_err(|_| UseCaseError::Unavailable)?;
+    Ok(())
+}
+
 fn grant_model(
     principal: &PrincipalRef,
     device_uuid: DeviceUuid,

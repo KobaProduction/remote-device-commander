@@ -157,6 +157,53 @@ fn fixture_session(sessions: &BrowserSessions, subject: &str) -> TestResult<Crea
 }
 
 #[tokio::test]
+async fn manual_lookup_is_browser_only_bounded_and_masks_unknown_codes() -> TestResult<()> {
+    let directory = tempfile::tempdir()?;
+    let f = fixture(directory.path()).await?;
+    let path = "/api/v1/pairings/lookup";
+    let body = json!({"verification_code":"0123456789"});
+    assert_eq!(
+        f.request("POST", path, None, false, Some(body.clone()))
+            .await?
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        f.request("POST", path, Some(&f.owner), false, Some(body.clone()))
+            .await?
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        f.request(
+            "POST",
+            path,
+            Some(&f.owner),
+            true,
+            Some(json!({"verification_code":"bad"}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    for _ in 1..128 {
+        assert_eq!(
+            f.request("POST", path, Some(&f.owner), true, Some(body.clone()))
+                .await?
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        f.request("POST", path, Some(&f.stranger), true, Some(body))
+            .await?
+            .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn bulk_unlink_requires_authenticated_browser_mutation() -> TestResult<()> {
     let directory = tempfile::tempdir()?;
     fixture(directory.path())
@@ -432,14 +479,22 @@ async fn offer(directory: &Path, child: &mut OwnedChild) -> TestResult<(String, 
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let log = fs::read_to_string(directory.join("client.log"))?;
-            let id = log
+            if let Some((id, code)) = log
                 .lines()
-                .find_map(|line| line.split_once("?pairing=").map(|(_, id)| id.to_owned()));
-            let code = log
-                .lines()
-                .find_map(|line| line.strip_prefix("Verification code: ").map(str::to_owned));
-            if let (Some(id), Some(code)) = (id, code) {
-                return Ok((id, code));
+                .find_map(|line| line.split_once("?pairing="))
+                .and_then(|(_, suffix)| suffix.split_once("#confirm="))
+            {
+                let uuid = uuid::Uuid::parse_str(id)?;
+                assert!(!uuid.is_nil());
+                assert_eq!(code.len(), 10);
+                assert!(code.bytes().all(|byte| byte.is_ascii_hexdigit()));
+                if let Some(manual) = log
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Verification code: "))
+                {
+                    assert!(manual == code, "manual code differs from link");
+                }
+                return Ok((id.to_owned(), code.to_owned()));
             }
             if child.0.try_wait()?.is_some() {
                 return Err("client stopped before offering pairing".into());
@@ -490,11 +545,73 @@ async fn pending_device_path(f: &Fixture, pairing: &str) -> TestResult<String> {
 }
 
 async fn approve(f: &Fixture, pairing: &str, code: &str) -> TestResult<String> {
+    approve_as(f, pairing, code, &f.owner).await
+}
+
+async fn approve_as(
+    f: &Fixture,
+    pairing: &str,
+    code: &str,
+    account: &CreatedSession,
+) -> TestResult<String> {
     let device_path = pending_device_path(f, pairing).await?;
-    let confirm = format!("/api/v1/pairings/{pairing}/confirm");
+    assert_lookup(f, pairing, code, account).await?;
+    // Looking up the code does not consume the request or create a grant.
+    assert_eq!(
+        f.request("GET", &device_path, Some(account), false, None)
+            .await?
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    confirm_as(f, pairing, code, account).await?;
+    Ok(device_path)
+}
+
+async fn assert_lookup(
+    f: &Fixture,
+    pairing: &str,
+    code: &str,
+    account: &CreatedSession,
+) -> TestResult<()> {
+    let lookup = "/api/v1/pairings/lookup";
     let body = json!({"verification_code":code});
     assert_eq!(
-        f.request("POST", &confirm, Some(&f.owner), false, Some(body.clone()))
+        f.request("POST", lookup, None, false, Some(body.clone()))
+            .await?
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        f.request("POST", lookup, Some(account), false, Some(body.clone()))
+            .await?
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, located) = f
+        .request(
+            "POST",
+            lookup,
+            Some(account),
+            true,
+            Some(json!({"verification_code":code.to_ascii_lowercase()})),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(located, json!({"pairing_uuid":pairing}));
+    Ok(())
+}
+
+async fn confirm_as(
+    f: &Fixture,
+    pairing: &str,
+    code: &str,
+    account: &CreatedSession,
+) -> TestResult<()> {
+    let lookup = "/api/v1/pairings/lookup";
+    let body = json!({"verification_code":code});
+    let confirm = format!("/api/v1/pairings/{pairing}/confirm");
+    assert_eq!(
+        f.request("POST", &confirm, Some(account), false, Some(body.clone()))
             .await?
             .0,
         StatusCode::FORBIDDEN
@@ -512,18 +629,24 @@ async fn approve(f: &Fixture, pairing: &str, code: &str) -> TestResult<String> {
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        f.request("POST", &confirm, Some(&f.owner), true, Some(body.clone()))
+        f.request("POST", &confirm, Some(account), true, Some(body.clone()))
             .await?
             .0,
         StatusCode::NO_CONTENT
     );
     assert_eq!(
-        f.request("POST", &confirm, Some(&f.owner), true, Some(body))
+        f.request("POST", &confirm, Some(account), true, Some(body.clone()))
             .await?
             .0,
         StatusCode::NOT_FOUND
     );
-    Ok(device_path)
+    assert_eq!(
+        f.request("POST", lookup, Some(account), true, Some(body))
+            .await?
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -662,41 +785,10 @@ async fn wait_online(f: &Fixture, path: &str, session: &CreatedSession) -> TestR
     .await?
 }
 
-async fn assert_live_unlink(
-    f: &Fixture,
-    path: &str,
-    child: &mut OwnedChild,
-    bulk: bool,
-) -> TestResult<()> {
-    let delete_path = if bulk { "/api/v1/devices" } else { path };
-    assert_eq!(
-        f.request("DELETE", delete_path, Some(&f.owner), true, None)
-            .await?
-            .0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        f.request("GET", path, Some(&f.owner), false, None).await?.0,
-        StatusCode::NOT_FOUND
-    );
-    let (status, inventory) = f
-        .request("GET", "/api/v1/devices", Some(&f.owner), false, None)
-        .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(inventory["items"], json!([]));
-    let (status, view) = f
-        .request("GET", path, Some(&f.stranger), false, None)
-        .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(view["connectivity"], "online");
-    assert!(child.0.try_wait()?.is_none());
-    Ok(())
-}
-
 #[tokio::test]
 #[ignore = "requires a freshly built native client specified by RDC_E2E_CLIENT_BINARY"]
-async fn online_pairing_and_unlink_preserve_other_account_and_device_identity() -> TestResult<()> {
-    use rdc_server_application::registry::Administrator;
+async fn online_pairing_transfers_device_without_parallel_account_access() -> TestResult<()> {
+    use rdc_server_application::registry::{Administrator, RegistryError};
     use rdc_server_domain::DeviceUuid;
     let source = PathBuf::from(std::env::var("RDC_E2E_CLIENT_BINARY")?);
     let directory = tempfile::tempdir()?;
@@ -718,38 +810,73 @@ async fn online_pairing_and_unlink_preserve_other_account_and_device_identity() 
     let device_uuid = DeviceUuid::new(path.rsplit('/').next().ok_or("missing device")?.parse()?)?;
     let administrator =
         Administrator::verified(PrincipalRef::new("fixture".into(), "admin".into())?);
-    f.commands
-        .grant(&administrator, &other, device_uuid, true)
-        .await
-        .map_err(|error| format!("{error:?}"))?;
-    wait_online(&f, &path, &f.stranger).await?;
-    assert_live_unlink(&f, &path, &mut client, false).await?;
-    assert_eq!(fs::read(&profile)?, identity);
-    // Let control-channel authorization revalidation run after unlink.
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    wait_online(&f, &path, &f.stranger).await?;
-    assert!(client.0.try_wait()?.is_none());
+    assert_eq!(
+        f.commands
+            .grant(&administrator, &other, device_uuid, true)
+            .await,
+        Err(RegistryError::Conflict)
+    );
+    assert_eq!(
+        f.request("GET", &path, Some(&f.stranger), false, None)
+            .await?
+            .0,
+        StatusCode::NOT_FOUND
+    );
     drop(client);
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let (status, view) = f
-                .request("GET", &path, Some(&f.stranger), false, None)
-                .await?;
-            if status == StatusCode::OK && view["connectivity"] == "offline" {
-                return Ok::<(), Box<dyn std::error::Error>>(());
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await??;
-
+    let mut occupied =
+        start_client_with_mode(directory.path(), &binary, &f.origin, &["--pair"], false)?;
+    assert!(wait_success(&mut occupied).await.is_err());
+    assert!(
+        occupied
+            .0
+            .try_wait()?
+            .is_some_and(|status| !status.success())
+    );
+    assert!(!fs::read_to_string(directory.path().join("client.log"))?.contains("#confirm="));
+    assert_eq!(
+        f.request("DELETE", &path, Some(&f.owner), true, None)
+            .await?
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        f.request("GET", &path, Some(&f.owner), false, None)
+            .await?
+            .0,
+        StatusCode::NOT_FOUND
+    );
     let mut relinked =
         start_client_with_mode(directory.path(), &binary, &f.origin, &["--pair"], false)?;
     let (pairing, code) = offer(directory.path(), &mut relinked).await?;
-    assert_eq!(approve(&f, &pairing, &code).await?, path);
-    wait_online(&f, &path, &f.owner).await?;
+    assert_eq!(approve_as(&f, &pairing, &code, &f.stranger).await?, path);
     wait_online(&f, &path, &f.stranger).await?;
-    assert_live_unlink(&f, &path, &mut relinked, true).await?;
+    assert_eq!(
+        f.request("GET", &path, Some(&f.owner), false, None)
+            .await?
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        f.request("DELETE", "/api/v1/devices", Some(&f.owner), true, None)
+            .await?
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    wait_online(&f, &path, &f.stranger).await?;
+    assert_eq!(fs::read(&profile)?, identity);
+    assert!(relinked.0.try_wait()?.is_none());
+    assert_eq!(
+        f.request("DELETE", "/api/v1/devices", Some(&f.stranger), true, None)
+            .await?
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        f.request("GET", &path, Some(&f.stranger), false, None)
+            .await?
+            .0,
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(fs::read(&profile)?, identity);
     Ok(())
 }

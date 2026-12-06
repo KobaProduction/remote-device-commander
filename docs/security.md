@@ -224,16 +224,20 @@ Integration trust must be configured explicitly, not inferred from a private net
 ## Enrollment and revocation
 
 On first enrollment the client generates a device UUID and key pair, stores private material with restrictive OS permissions, and requests enrollment with its public identity and minimal descriptive metadata. Self-service pairing uses a separate `/device/v1/pair` WSS socket, fresh purpose-separated P-256 proof, and a verified CSR with the same key. No command route exists before approval. A random transaction UUID identifies the browser preview; an independent 40-bit code is delivered only on the proved device socket, kept as a digest server-side, and never included in an HTTP query or preview.
-The private confirmation link carries this code only in `#confirm=`. Possession
-of the full link replaces manual code entry, so treat it as a bearer credential
-until consumed or expired. The browser strips the fragment and may hold the
+The private confirmation link carries this code only in `#confirm=`; the
+local console also displays it for manual entry. Treat either credential as
+a bearer secret until consumed or expired. Manual lookup is a browser-session
+and Origin/CSRF-protected POST, with a global 128-attempt/60-second budget and
+collision-free live codes in the existing bounded pairing store. It returns
+only a transaction locator, does not reserve the device or grant access,
+and uses the same explicit confirmation endpoint and attempt limit. The browser strips the fragment and may hold the
 credential in tab-local session storage with a ten-minute validity limit across the
 existing sign-in redirect. It removes the stored credential on the authenticated
 preview, cancellation, account exit or invalid handoff; no localStorage or Pinia
 persistence. Confirmation still requires an explicit user action and the existing
 authenticated POST with CSRF. Do not send the link to logs or telemetry. Pending requests expire after ten minutes, have at most five incorrect code attempts, and are limited to 32 simultaneous pairing sockets and one pending transaction per device. The browser confirms through its authenticated same-origin session and CSRF boundary. The registry approval and initial grant are atomic. Pairing is disabled without a configured browser identity provider; pre-approved devices retain their existing key-based route.
 
-Self-unlink deactivates only the caller's grant and records an explicit recovery marker. The `--pair` flow uses fresh proof and browser confirmation to restore only the same issuer/subject's self-unlinked grant on the same approved key. Migration M0002 defaults existing recovery markers to false, and administrator grant/revoke operations clear that marker. Device revocation is never undone by pairing. The one-time code is intended for the local operator console only; private keys, provider tokens and pairing codes must not be sent to telemetry.
+At most one active grant per device is allowed, enforced by the M0006 partial unique index on active access_grant rows and serialized binding transactions. An existing ambiguous database fails migration without selecting an account; resolve such grants explicitly before deployment. Self-unlink releases the device by deactivating the caller's grant and recording the existing release marker. Fresh explicit `--pair` with the same proved key can bind a released permanent device to any authenticated account, consuming release markers and issuing a new grant incarnation atomically. Occupied devices reject explicit pairing; concurrent confirmations/administrative grants cannot create two active bindings. There is no permanent owner or automatic reassignment during reconnect. Administrative access withdrawal is not self-unlink; global revocation and suspension still deny pairing. Historic grants do not confer recovery priority. Multiple agents sharing the currently granted verified principal remain supported. Private keys, provider tokens and pairing credentials must not be sent to telemetry.
 
 After approval, WSS authenticates the registered P-256 public key with an independent per-socket ECDSA-SHA256 signature over a cryptographically random nonce and device UUID. Control/data purposes cannot reuse proofs; no X.509 client certificate or separate RDC server certificate is required for WSS. An established route has a bounded 24-hour proof lifetime, with ongoing registry/revocation checks. The device authenticates Coolify's HTTPS origin through verified TLS; no insecure fallback is permitted. The bounded proof scheme requires independent security review and key-rotation recovery design; see Issue #10 for actual ingress/device evidence and Issue #9 for independent acceptance.
 

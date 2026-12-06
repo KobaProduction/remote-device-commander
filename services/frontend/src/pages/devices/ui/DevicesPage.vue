@@ -9,9 +9,18 @@ import { Button } from "@/shared/ui/button/index.ts";
 import { Pagination } from "@/shared/ui/pagination/index.ts";
 
 const props = defineProps<{ loginError?: unknown; pairing?: unknown }>();
-const pairingId = computed(() => pairingLocator(props.pairing));
+const routePairingId = computed(() => pairingLocator(props.pairing));
+const manualPairingId = ref<string | null>(null);
+const pairingId = computed(() => routePairingId.value ?? manualPairingId.value);
 const linkCode = ref<string | null>(null);
-watch(pairingId, id => { linkCode.value = capturePairingLink(id); }, { immediate: true });
+watch(routePairingId, id => {
+  manualPairingId.value = null;
+  linkCode.value = capturePairingLink(id);
+}, { immediate: true });
+function selectPairing(id: string, code: string): void {
+  linkCode.value = code;
+  manualPairingId.value = id;
+}
 const account = useBrowserAccount();
 const csrfToken = computed(() => account.csrfToken);
 const inventory = useDeviceInventory();
@@ -28,6 +37,7 @@ watch(() => account.state.kind, (kind, previous) => {
     inventory.clear();
     clearPairingLink();
     linkCode.value = null;
+    manualPairingId.value = null;
     view.value = "devices";
     selected.value = null;
   }
@@ -53,7 +63,7 @@ onBeforeUnmount(() => inventory.clear());
       <Button type="button" :variant="view === 'activity' ? 'secondary' : 'ghost'" :aria-pressed="view === 'activity'" @click="showActivity(null)">Activity</Button>
     </nav>
     <template v-if="view === 'devices'">
-      <AddDevicePanel v-if="csrfToken && !pairingId" />
+      <AddDevicePanel v-if="csrfToken && !pairingId" :csrf-token="csrfToken" @located="selectPairing" />
       <p v-if="inventory.status === 'loading'" role="status" class="panel" aria-live="polite">Loading authorized devices…</p>
       <div v-else-if="inventory.status !== 'ready' && inventory.status !== 'idle' && inventory.status !== 'unauthorized'" class="panel empty-state" role="alert">
         <h2>Inventory unavailable</h2><p>{{ inventory.message }}</p>

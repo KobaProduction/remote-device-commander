@@ -871,10 +871,11 @@ async fn prepare_pairing(settings: &Settings, credentials: &TlsCredentials) -> R
             // The one-time link is a local console credential, not telemetry.
             console::status(
                 "pairing",
-                "Open this private link and confirm the device:",
+                "Open this private link or enter the code in Add device:",
                 "36",
             );
             eprintln!("{}", offer.url);
+            eprintln!("Verification code: {}", offer.code);
             eprintln!(
                 "[pairing] Confirm this device within {} seconds. Waiting for approval...",
                 offer.expires_seconds

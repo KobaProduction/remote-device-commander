@@ -67,14 +67,16 @@ pub trait RegistryStore: DeviceRegistry {
         csr_sha256: [u8; 32],
         principal: &'a PrincipalRef,
     ) -> PortFuture<'a, bool>;
-    /// Restore only a self-unlinked grant for the same approved key.
-    /// Administrative revocation must never become a recoverable unlink.
+    /// Bind an explicitly released device to any confirmed account using the same approved key.
+    /// The transaction must enforce zero active grants and consume the release marker.
     fn restore_unlinked<'a>(
         &'a self,
         device_uuid: DeviceUuid,
         key: KeyFingerprint,
         principal: &'a PrincipalRef,
     ) -> PortFuture<'a, bool>;
+    /// Check whether an approved permanent device is released for explicit pairing.
+    fn relink_available(&self, device_uuid: DeviceUuid) -> PortFuture<'_, bool>;
     /// Loads the digest approved by the operator.
     fn csr_digest(&self, device_uuid: DeviceUuid) -> PortFuture<'_, Option<[u8; 32]>>;
     /// Persists a lifecycle transition only at the expected revision.
@@ -94,14 +96,14 @@ pub trait RegistryStore: DeviceRegistry {
     /// Atomically unlinks the caller's active grants (up to 1000), with audit.
     /// Rejects larger sets without changes; empty sets succeed.
     fn unlink_all_grants<'a>(&'a self, principal: &'a PrincipalRef) -> PortFuture<'a, ()>;
-    /// Atomically writes current device access and its audit event.
+    /// Atomically writes current device access and its audit event; false on conflicting active grant.
     fn set_grant<'a>(
         &'a self,
         actor: &'a PrincipalRef,
         principal: &'a PrincipalRef,
         device_uuid: DeviceUuid,
         active: bool,
-    ) -> PortFuture<'a, ()>;
+    ) -> PortFuture<'a, bool>;
 }
 fn pending_record(input: Enrollment) -> Result<(RegisteredDevice, [u8; 32]), RegistryError> {
     if input.architecture.is_empty()
@@ -180,10 +182,18 @@ impl RegistryCommands {
         Ok(())
     }
 
-    /// Completes an explicit browser-confirmed relink of a self-unlinked account.
+    /// Check if the existing device has been released for a fresh pairing.
     ///
     /// # Errors
-    /// Rejects different keys, revoked devices, strangers and administrative revocations.
+    /// Reports unavailable persistence.
+    pub async fn relink_available(&self, device_uuid: DeviceUuid) -> Result<bool, RegistryError> {
+        Ok(self.store.relink_available(device_uuid).await?)
+    }
+
+    /// Completes an explicit browser-confirmed pairing of a released device.
+    ///
+    /// # Errors
+    /// Rejects different keys, occupied devices and administrative revocations.
     pub async fn complete_relink(
         &self,
         confirmed: crate::pairing::ConfirmedPairing,
@@ -229,7 +239,7 @@ impl RegistryCommands {
             .map_err(|_| RegistryError::Conflict)?;
         self.save(&record, revision, actor).await
     }
-    /// Removes the authenticated caller's access without revoking other accounts.
+    /// Removes the authenticated caller's access and releases the device for fresh pairing.
     ///
     /// # Errors
     /// Masks absent and inaccessible grants and reports persistence failures.
@@ -348,9 +358,13 @@ impl RegistryCommands {
             .get(device_uuid)
             .await?
             .ok_or(RegistryError::NotFound)?;
-        self.store
+        if !self
+            .store
             .set_grant(actor.principal(), principal, device_uuid, active)
-            .await?;
+            .await?
+        {
+            return Err(RegistryError::Conflict);
+        }
         Ok(())
     }
     async fn save(

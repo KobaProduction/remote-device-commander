@@ -24,6 +24,8 @@ use utoipa::ToSchema;
 pub(crate) const LIFETIME: Duration = Duration::from_mins(10);
 const CAPACITY: usize = 32;
 const MAX_ATTEMPTS: u8 = 5;
+const LOOKUP_WINDOW: Duration = Duration::from_mins(1);
+const LOOKUP_LIMIT: u16 = 128;
 
 /// Descriptive facts from the proved device, not authorization claims.
 #[derive(Clone, Serialize, ToSchema)]
@@ -56,6 +58,7 @@ pub struct PairingHub {
     commands: Arc<RegistryCommands>,
     browser_enabled: bool,
     entries: Mutex<BTreeMap<uuid::Uuid, Entry>>,
+    lookup_budget: Mutex<(Instant, u16)>,
 }
 
 pub(crate) enum Admission {
@@ -135,6 +138,7 @@ impl PairingHub {
             commands,
             browser_enabled,
             entries: Mutex::new(BTreeMap::new()),
+            lookup_budget: Mutex::new((Instant::now(), 0)),
         })
     }
 
@@ -159,7 +163,11 @@ impl PairingHub {
                 if !request.relink {
                     return Admission::Complete(S::Approved);
                 }
-                true
+                match self.commands.relink_available(peer.device_uuid).await {
+                    Ok(true) => true,
+                    Ok(false) => return Admission::Complete(S::Rejected),
+                    Err(_) => return Admission::Complete(S::Unavailable),
+                }
             }
             Err(_) => return Admission::Complete(S::Unavailable),
             Ok(None) => false,
@@ -213,6 +221,14 @@ impl PairingHub {
         {
             return Err(S::Busy);
         }
+        // Manual code lookup must be unambiguous across live offers.
+        let digest = code_hash(&code);
+        if entries
+            .values()
+            .any(|entry| bool::from(entry.code_hash.ct_eq(&digest)))
+        {
+            return Err(S::Busy);
+        }
         let (sender, receiver) = oneshot::channel();
         let temporary = preview.temporary;
         entries.insert(
@@ -220,7 +236,7 @@ impl PairingHub {
             Entry {
                 pending: PendingPairing::new(enrollment, deadline),
                 preview,
-                code_hash: code_hash(&code),
+                code_hash: digest,
                 deadline,
                 attempts: 0,
                 relink,
@@ -241,6 +257,41 @@ impl PairingHub {
         let entry = entries.get(&uuid)?;
         (entry.deadline > Instant::now() && !entry.result.is_closed())
             .then(|| entry.preview.clone())
+    }
+
+    // The browser-only lookup does not claim or consume the request.
+    // Unknown codes have no transaction-local counter, so bound the global
+    // search rate and keep the existing confirmation-attempt bound as well.
+    pub(crate) fn lookup(&self, code: &str) -> Result<uuid::Uuid, ConfirmError> {
+        let now = Instant::now();
+        {
+            let mut budget = self
+                .lookup_budget
+                .lock()
+                .map_err(|_| ConfirmError::Unavailable)?;
+            if now.duration_since(budget.0) >= LOOKUP_WINDOW {
+                *budget = (now, 0);
+            }
+            if budget.1 >= LOOKUP_LIMIT {
+                return Err(ConfirmError::RateLimited);
+            }
+            budget.1 += 1;
+        }
+        let code = code.trim();
+        if code.len() != 10 || !code.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(ConfirmError::InvalidCode);
+        }
+        let digest = code_hash(&code.to_ascii_uppercase());
+        let entries = self.entries.lock().map_err(|_| ConfirmError::Unavailable)?;
+        entries
+            .iter()
+            .find(|(_, entry)| {
+                entry.deadline > now
+                    && !entry.result.is_closed()
+                    && bool::from(entry.code_hash.ct_eq(&digest))
+            })
+            .map(|(id, _)| *id)
+            .ok_or(ConfirmError::Missing)
     }
 
     fn consume(&self, uuid: uuid::Uuid, code: &str) -> Result<Entry, ConfirmError> {
@@ -318,6 +369,7 @@ impl PairingHub {
 pub(crate) enum ConfirmError {
     Missing,
     InvalidCode,
+    RateLimited,
     Conflict,
     Unavailable,
 }
