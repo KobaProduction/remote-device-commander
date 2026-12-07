@@ -187,8 +187,8 @@ system installation independently:
 | `--install` | Stable | Native package installation |
 | `--nightly --install` | Nightly | Native package installation |
 
-Use `sh -s -- --nightly` instead of `sh` for development builds until the
-first Stable release is published. Missing Stable never falls back to Nightly.
+Use `sh -s -- --nightly` instead of `sh` to explicitly select development
+builds. Missing Stable never falls back to Nightly.
 The launcher selects x86-64, ARM64 or ARMv7 hard-float, downloads the chosen
 release over HTTPS and verifies the selected asset against SHA-256.
 Portable runs native self-check before starting a one-session connection in

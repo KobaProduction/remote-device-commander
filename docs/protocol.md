@@ -1,6 +1,6 @@
 # Device protocol and MCP contract
 
-The v1 Protobuf source and generated wire foundation exist, with partial live client/server transport, terminal and MCP execution already implemented. The **on-demand auxiliary data WSS** and real file/HTTP multiplexing have executable local Linux integration evidence. Structural wire validation is not proof of authenticated production Coolify ingress or physical-device acceptance. Field evolution and security decisions require reviewed versioned contracts.
+The v1 Protobuf wire contract supports the implemented control WSS, terminal and native MCP operations, and **on-demand auxiliary data WSS** for file/HTTP multiplexing. Authenticated hosted ingress and scoped remote-device scenarios have been exercised; the exact revision, evidence and remaining limits belong to [independent acceptance #9](https://github.com/KobaProduction/remote-device-commander/issues/9) and [workspace #10](https://github.com/KobaProduction/remote-device-commander/issues/10). Structural wire validation alone does not establish physical-device acceptance. Field evolution and security decisions require reviewed versioned contracts.
 
 See the [conceptual model](system-model.md) for device/client/server entities, application use cases and common error semantics. This document remains the owner of concrete transport and wire decisions. The [MCP 2026-07-28 specification](https://modelcontextprotocol.io/specification/2026-07-28) introduced stateless requests without protocol-level MCP sessions; **terminal sessions remain explicit RDC resources**. The native RDC surface uses the pinned official SDK and its verified consumers; exhaustive third-party schema parity and a legacy reference adapter are not product requirements. See [console-first scope](mcp-compatibility.md). Do not mistake the private gRPC/WSS connection lifecycle for MCP protocol sessions.
 
@@ -24,7 +24,7 @@ The JSON MCP schema and binary device schema serve different boundaries. They sh
 
 Both WSS connections use Coolify-terminated public HTTPS and independent P-256 signed challenges **before** Protobuf application envelopes. Each connection proves possession of the same approved, registered key; control and data challenges are purpose-separated and non-replayable. The auxiliary additionally binds to the currently authenticated control fence using a short-lived one-use demand nonce. Control commands never depend on the auxiliary socket's throughput. A failed auxiliary channel must not cause file bytes or proxy traffic to fall back onto control. See **[auxiliary channel contract](data-channel.md)** for exact admission, lifecycle, idle timers, race handling, loss/reconnect behavior and acceptance cases.
 
-The existing `Envelope` carries control-plane version, message and operation identity and typed payloads. The **same** .proto source now also declares draft control-channel demand/status messages and a separately framed `DataEnvelope` with typed binary transfer and HTTP/MCP messages. The auxiliary WSS listener and client have been integrated in local tests, including HTTP/SSE/MCP flows and negative admission checks. Public Coolify ingress and remote-device acceptance remain unverified. Avoid additional JSON command bags or handwritten alternative schemas.
+The existing `Envelope` carries control-plane version, message and operation identity and typed payloads. The **same** .proto source defines control-channel demand/status messages and a separately framed `DataEnvelope` with typed binary transfer and HTTP/MCP messages. Local integration tests exercise the auxiliary listener and client, including HTTP/SSE/MCP flows and negative admission checks. Scoped hosted acceptance also exercises terminal and binary file operations and opt-in loopback HTTP. See the acceptance Issues for exact coverage and remaining target-specific limits. Avoid additional JSON command bags or handwritten alternative schemas.
 
 Negotiate protocol version, supported operations, transfer/message limits, and optional capabilities before accepting commands. Reject incompatible major versions clearly. Preserve Protobuf field numbers, reserve removed fields, and test older peer compatibility as schemas evolve.
 
@@ -108,8 +108,8 @@ The public binary tools are `upload_file` and `download_file`. Their JSON/Base64
 ## HTTP reverse proxy to device-local services
 
 The **device client controls proxy enablement at process startup**.
-Without its explicit `--enable-http-proxy` switch (proposed CLI, not yet
-implemented), the client advertises `http_proxy: false` or omits it.
+Without its explicit `--enable-http-proxy` switch, the client advertises
+`http_proxy: false` or omits it.
 The server reads current negotiated capabilities, returns
 `CAPABILITY_DISABLED` for proxy methods when off, and cannot enable it
 remotely. The client checks the local flag again before performing HTTP
@@ -123,20 +123,18 @@ closes it. These are typed method contracts, not a generic `Action`
 registry. There is no separate `HttpEndpoint` registration entity, no
 published-route permission table, and no additional proxy-specific grant.
 
-The selected new transport sends proxy session admission and control outcomes on **control WSS**, and binary HTTP/MCP headers, body chunks, SSE and cancellation on **auxiliary WSS**. The additive schema now provides an independent `DataEnvelope`, but the runtime still uses only the existing control connection; gRPC stays compatibility-only rather than being extended automatically.
+The selected new transport sends proxy session admission and control outcomes on **control WSS**, and binary HTTP/MCP headers, body chunks, SSE and cancellation on **auxiliary WSS**. The independent `DataEnvelope` is implemented on the auxiliary connection; gRPC stays compatibility-only rather than being extended automatically.
 The only MVP device-side targets are explicitly selected **loopback ports**
 on `127.0.0.1` or `::1`, never arbitrary external destinations.
-An authenticated gateway URL derived from device UUID + port + path may
-expose a local MCP Streamable HTTP endpoint without separate endpoint
-publication state. The exact public route shape is pending
-interoperability verification.
+The authenticated gateway URL exposes a device-local MCP Streamable HTTP
+endpoint without separate endpoint publication state. [HTTP proxy](http-proxy.md#public-mcp-and-http-gateway-routes) owns the exact public route shapes and remaining interoperability limits.
 
 See [device opt-in HTTP reverse proxy](http-proxy.md) for the single
 startup switch, target restrictions, stream behavior and tests; [auxiliary data channel](data-channel.md) owns transport wake/sleep and mixed file/proxy demand.
 
 ## Contract verification
 
-Run the behavioral contract against **control-only WSS** and **two-channel WSS**: handshake/version rejection, nonce/route binding, authorization, deduplication, process exit, output ordering, per-transfer stall and integrity, fairness/backpressure, concurrent file+proxy, loss/reconnect/revocation, default-off proxy, MCP POST/SSE and cancellation. Keep separate gRPC compatibility checks for any behavior still advertised by that adapter; do not claim parity for deferred features. See [auxiliary acceptance matrix](data-channel.md#loss-recovery-and-safety-matrix). These tests are acceptance requirements, not tests already present in this bootstrap.
+Run the behavioral contract against **control-only WSS** and **two-channel WSS**: handshake/version rejection, nonce/route binding, authorization, deduplication, process exit, output ordering, per-transfer stall and integrity, fairness/backpressure, concurrent file+proxy, loss/reconnect/revocation, default-off proxy, MCP POST/SSE and cancellation. Keep separate gRPC compatibility checks for any behavior still advertised by that adapter; do not claim parity for deferred features. See [auxiliary acceptance matrix](data-channel.md#loss-recovery-and-safety-matrix). These are acceptance requirements; executable test coverage and target-specific evidence are recorded in the owning test suites and acceptance Issues.
 
 
 ## Implemented C0 wire foundation

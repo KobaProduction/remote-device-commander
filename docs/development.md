@@ -166,7 +166,7 @@ The tracked pre-push hook is the local publication boundary; CI independently ru
 
 Dependency and FSD checks enforce observable edges/imports; they do not prove responsibilities or business semantics by themselves. Review boundaries in addition to running the checks. Prove cognitive-complexity and dependency enforcement with isolated failing fixtures during the corresponding bootstrap, not by repeatedly breaking and retesting the whole product.
 
-A contract-derived development fixture must be labelled and cannot establish live API/device behavior. Reference acceptance must account for [all observed MCP tools](mcp-compatibility.md), their separate evidence profiles and explicit missing schema/result capture; the inventory is not a passing compatibility suite. Include independent consumers, stateless consumer identity, legacy wait-versus-exit and new invocation-versus-retransmission cases when affected. Shared build/contract changes have one assigned owner; independent reviewers accept the exact integrated artifact using the original goal/chat, not only an author's report.
+A contract-derived development fixture must be labelled and cannot establish live API/device behavior. Acceptance must cover the owner-approved [native MCP surface](mcp-compatibility.md): eleven operational tools plus read-only account-scoped diagnostics. Historical reference inventories are not compatibility requirements. Include independent consumers, stateless consumer identity, explicit wait-versus-exit and new invocation-versus-retransmission cases when affected. Shared build/contract changes have one assigned owner; independent reviewers accept the exact integrated artifact using the original goal/chat, not only an author's report.
 
 ## Code contracts
 
@@ -186,12 +186,12 @@ Include rejected/unapproved/revoked devices, denied users, ordinary per-device c
 
 Verify mandatory OpenTelemetry with a real OTLP receiver: correlated server/device traces, metrics, log records, redaction, bounded collector-failure behavior, and shutdown flushing. Verify OIDC without provider-admin credentials; test enabled provisioning adapters independently with their advertised capabilities and scoped service credentials. These criteria require actual scoped evidence; track remaining acceptance in [Issue #10](https://github.com/KobaProduction/remote-device-commander/issues/10) and independent review in [Issue #9](https://github.com/KobaProduction/remote-device-commander/issues/9).
 
-The initial work is terminal/files, startup-optional HTTP proxy, enrollment, and interoperability. Desktop automation and a rich operator panel follow later. Architecture documents describe requirements, not promises that these features are already implemented.
+The initial work is terminal/files, startup-optional HTTP proxy, enrollment, and interoperability. Desktop automation and expansion of the operator panel are optional future work requiring an explicit owner scope decision. Architecture documents describe requirements, not promises that these features are already implemented.
 
 ## Reference material
 
 - [Reference projects and implementation decision](references.md): source links, reuse candidates, limitations, and the decision to implement our own Rust product.
-- [Reference MCP tool implementation](https://github.com/wonderwhy-er/DesktopCommanderMCP): tool schemas and observable behavior; do not inherit its cloud architecture. Preserve compatibility through explicit mappings and behavioral fixtures.
+- [Reference MCP tool implementation](https://github.com/wonderwhy-er/DesktopCommanderMCP): historical tool schemas and observable behavior; do not inherit its cloud architecture or require vendor parity. The native RDC contract is authoritative.
 - [gRPC concepts](https://grpc.io/docs/what-is-grpc/core-concepts/).
 - [Rust target support](https://doc.rust-lang.org/rustc/platform-support.html).
 - [OpenIPC toolchains](https://github.com/OpenIPC/toolchains).

@@ -6,9 +6,9 @@ This document records the agreed design. Unless explicitly described in the READ
 
 Build an independent Rust console-first remote-access connector. Remote Desktop Commander is a historical UX reference, not a tool/schema/behavior parity target. The owner-approved [native MCP scope](mcp-compatibility.md) keeps shell-accessible operations in the shell and adds only bounded account-scoped diagnostics alongside terminal, binary transfer and opt-in proxy operations. The client, server, protocol implementation, CLI, and OS/integration adapters should use Rust wherever practical. Reuse maintained libraries through application-owned ports instead of implementing every low-level mechanism ourselves. External identity providers remain external; this decision does not introduce a custom authorization server. The [reference register](references.md) records candidate libraries and alternative systems; none has been adopted as the product's upstream or runtime dependency.
 
-Select infrastructure from the current Rust ecosystem, independently of the libraries used by reference applications. The [stack decision](stack.md) selects Tokio/Axum, the official MCP SDK, Tonic/Prost, typed boundary tooling, and SeaORM with SQLite by default and optional PostgreSQL. Selection is documented; these libraries are not yet installed in the bootstrap packages.
+Select infrastructure from the current Rust ecosystem, independently of the libraries used by reference applications. The [stack decision](stack.md) selects Tokio/Axum, the official MCP SDK, Tonic/Prost, typed boundary tooling, and SeaORM with SQLite by default and optional PostgreSQL. The implemented dependencies are owned by the service manifests and lockfiles; deferred PostgreSQL support requires its own approved scope and acceptance.
 
-The [conceptual entity and interaction model](system-model.md) is a **proposal for owner review**. It describes identities, lifecycles and use-case relationships across client, server and external identity without asserting that corresponding code exists. Until approved, existing documented requirements remain the starting constraints.
+The [conceptual entity and interaction model](system-model.md) describes the product's identity, lifecycle and use-case contracts across client, server and external identity. Actual implementation and acceptance evidence remain owned by source, tests and the acceptance Issues.
 
 ## System boundary
 
@@ -26,15 +26,15 @@ HTTP / MCP host ------ HTTPS proxy route ----> Rust server
 
 The device client is a connector, not an MCP client or an AI agent. It initiates an authenticated **persistent control WSS** and, only on file/HTTP demand, an authenticated **auxiliary WSS** using an operator-supplied server address. The same device route and permission policy govern both. [Two-channel lifecycle](data-channel.md) owns the lazy attach, inactivity timers and mixed-stream recovery. Existing gRPC transport is optional compatibility; its new file/proxy parity is deferred. Devices do not require inbound publicly reachable ports. The server routes authorized operations to enrolled devices, including HTTP reverse-proxy streams **only if the client was started with its opt-in proxy switch**. The device does not expose inbound public ports. [Proxy behavior and safety](http-proxy.md) are a separate contract.
 
-The server is one independently deployable service initially. Enrollment, device registry, command routing, and MCP presentation are modules within it; they do not justify separate discovery, identity, or routing microservices. The selected operator UI is a Vue/TypeScript frontend in the same monorepo, using FSD and a typed server HTTP API over the same application ports. Frontend packaging does not introduce another device-control backend. UI implementation is outside the current version-only bootstrap.
+The server is one independently deployable service initially. Enrollment, device registry, command routing, and MCP presentation are modules within it; they do not justify separate discovery, identity, or routing microservices. The selected operator UI is a Vue/TypeScript frontend in the same monorepo, using FSD and a typed server HTTP API over the same application ports. Frontend packaging does not introduce another device-control backend. The implemented cabinet follows the [frontend contract](frontend.md).
 
 Briareus consumes this product through MCP and authorized management interfaces. It must not maintain a fork of its business logic. The server must remain usable without Briareus.
 
 ## Monorepo and dependency direction
 
-Client and server share a Cargo workspace, not an undifferentiated dependency graph. Each must remain independently buildable, packageable, and releasable. Heavy server dependencies must never enter the minimal client through a shared crate.
+Client and server own independent Cargo workspaces and lockfiles, with no root Cargo workspace. Each must remain independently buildable, packageable, and releasable. Heavy server dependencies must never enter the minimal client through a shared crate.
 
-When implementation begins, each service owns:
+Each service owns:
 
 | Layer | Responsibility | Allowed dependencies |
 | --- | --- | --- |
@@ -45,9 +45,9 @@ When implementation begins, each service owns:
 
 Use separate crates to enforce meaningful boundaries. Domain and application crates must not import gRPC, WebSocket, MCP, HTTP, ORM, OIDC SDK, or generated Protobuf models. Transport DTOs map to application commands at the boundary. The runtime wires ports to implementations; use cases never instantiate concrete connectors.
 
-These directories are a target ownership map, not a request to create empty crates. Move the bootstrap binary into a runtime crate when adding the first application/domain implementation. Establish the boundary before adding business logic.
+The following ownership map describes the existing package split. Establish boundaries before adding business logic; do not create empty crates without a concrete responsibility.
 
-### Proposed first meaningful package split
+### Current package split
 
 The following paths reflect the current service-owned Cargo workspaces and the shared/documentation boundaries. Each service retains separate domain, application and adapter crates under its `src/`; split adapters further only when OS or dependency footprint justifies it.
 
