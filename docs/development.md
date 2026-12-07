@@ -62,7 +62,7 @@ For **each new checkout**, not just this shared Server workspace:
    The executable [`.githooks/pre-push`](../.githooks/pre-push) invokes
    `scripts/verify.sh` and preserves any authorized transport guard. It
    **must fail closed**: a failing lint/type/test/build step blocks a
-   normal `git push`. CI independently executes the gate for applicable source/configuration changes, not Markdown-only edits; native target candidate workflows are separate.
+   normal `git push`. CI independently executes the gate on every Nightly push to `main` and on applicable pull requests; native target candidate workflows are separate.
    Local hooks are not automatically installed by `git clone` and
    cannot prevent bypass via API mutation; do not disable them.
 6. The quality gate enforces `cargo fmt --check`, `cargo check`,
@@ -86,7 +86,7 @@ claim that every laptop already has working Serena and Rust toolchains.
 (cd services/frontend && bun run typecheck && bun run test && bun run build)
 ```
 
-Each service's pinned toolchain and Cargo.lock make its build reproducible at the Rust dependency level. The current GitHub Actions workflow checks Linux; the same quality gate also runs on the authorized server workspace before publication. Windows native acceptance requires separate authorized target evidence; Markdown-only changes do not trigger CI. GitHub Actions is a build verification service, not part of the RDC runtime or remote command execution. A passing build or smoke test is not terminal/network acceptance; use the relevant behavioral and live fixtures.
+Each service's pinned toolchain and Cargo.lock make its build reproducible at the Rust dependency level. The current GitHub Actions workflow checks Linux; the same quality gate also runs on the authorized server workspace before publication. Windows native acceptance requires separate authorized target evidence; Markdown-only pull requests skip the direct Release checks workflow, while every push to `main` triggers Nightly. GitHub Actions is a build verification service, not part of the RDC runtime or remote command execution. A passing build or smoke test is not terminal/network acceptance; use the relevant behavioral and live fixtures.
 
 During development, run checks for the affected package/behavior and batch related changes. Run the final workspace suite once before publication. Avoid repeated full-system runs without new evidence or changes.
 
@@ -162,7 +162,7 @@ Focused red/green checks cover the changed package, test or UI slice; batch rela
 | Vue/TypeScript | Strict type/SFC checks, Biome, FSD, tests and production build in the integrated gate | Maintain and extend relevant UI acceptance under [frontend](frontend.md) |
 | HTTP/OpenAPI | Server-owned deterministic OpenAPI export, generated TypeScript types and drift checks | Maintain changed and new public routes with contract tests under [HTTP API](http-api.md) |
 
-The tracked pre-push hook is the local publication boundary; CI independently runs the common gate for applicable source/configuration changes. Pure Markdown changes currently skip CI. A normal push must fail on any required format/lint/type/architecture/test/build/contract error; do not add `continue-on-error`, `|| true`, blanket lint suppressions or a successful early exit that skips an expected package/tool. Maintain pinned tools and fail-closed enforcement for both Rust and frontend.
+The tracked pre-push hook is the local publication boundary. CI independently runs the common gate on every Nightly push to `main` and on applicable pull requests. Markdown-only pull requests skip the direct Release checks workflow, but Markdown-only pushes to `main` still run Nightly. A normal push must fail on any required format/lint/type/architecture/test/build/contract error; do not add `continue-on-error`, `|| true`, blanket lint suppressions or a successful early exit that skips an expected package/tool. Maintain pinned tools and fail-closed enforcement for both Rust and frontend.
 
 Dependency and FSD checks enforce observable edges/imports; they do not prove responsibilities or business semantics by themselves. Review boundaries in addition to running the checks. Prove cognitive-complexity and dependency enforcement with isolated failing fixtures during the corresponding bootstrap, not by repeatedly breaking and retesting the whole product.
 
