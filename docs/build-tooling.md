@@ -10,7 +10,7 @@ The integrated gate requires the actual frontend application, strict TypeScript/
 
 ## Host release and acceptance tooling
 
-Repository-owned release orchestration and acceptance scripts use the existing pinned Node.js runtime and standard library, not Python. `scripts/client-release.mjs` owns version selection, candidate staging, and release preparation. The integrated Linux gate executes the release, launcher, and publication fixtures via `node --test`. Native profile tests run against each built artifact in the target matrix; the isolated WSS and OTLP scenarios remain opt-in as described in [development.md](development.md). None of these host-only scripts is a client or server runtime dependency.
+Repository-owned release orchestration and acceptance scripts use the existing pinned Node.js runtime and standard library, not Python. `scripts/client-release.mjs` owns version selection, candidate staging, and release preparation. The integrated Linux gate executes the release, launcher, publication and native Cargo artifact-path fixtures via `node --test`. Native profile tests run against each built artifact in the target matrix; the isolated WSS and OTLP scenarios remain opt-in as described in [development.md](development.md). None of these host-only scripts is a client or server runtime dependency.
 
 ## Disk-conscious Rust compilation
 
@@ -30,9 +30,7 @@ settings are repository-owned, so the local quality gate, pre-push hook and
 applicable CI checks use the same defaults without Docker or PostgreSQL.
 
 The end of `scripts/verify.sh` smoke-tests the **already built** client/server
-executables; the script uses one shared `CARGO_TARGET_DIR` cache for both otherwise
-independent Cargo workspaces and resolves the actual binary path through `cargo metadata`
-and respecting `CARGO_BUILD_TARGET` and Windows `.exe`. Do not use separate
+executables; the script respects each independent Cargo workspace's native target/build configuration and resolves its binary directory through `cargo metadata`, respecting explicit caller overrides, `CARGO_BUILD_TARGET`, and Windows `.exe`. Host-managed intermediate caches remain the host's responsibility. Do not use separate
 `cargo run -p rdc-client` / `cargo run -p rdc-server` after an integrated two-workspace
 build as a quality-gate shortcut: a different feature-unified dependency
 graph may trigger **another** large build. The smoke gate fails closed if

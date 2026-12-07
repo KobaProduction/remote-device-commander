@@ -1,11 +1,11 @@
 // Actual isolated server and OTLP/HTTP JSON receiver. No production credentials.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { resolve, dirname, join } from 'node:path';
-import { ProcessFixture, isolatedEnv, command, run, waitFor, listen, close, freePort, request, read } from './live-fixture.mjs';
+import { resolve, join } from 'node:path';
+import { ProcessFixture, isolatedEnv, command, run, waitFor, listen, close, freePort, request, read, cargoDebugDirectories, mcpSmokeBinary } from './live-fixture.mjs';
 
 const ROOT=resolve(import.meta.dirname,'..');
-const SERVER=resolve(process.env.RDC_E2E_SERVER_BINARY??join(ROOT,'target/debug/rdc-server'));
+const SERVER=resolve(process.env.RDC_E2E_SERVER_BINARY??join(cargoDebugDirectories(join(ROOT,'services/server')).target,'rdc-server'));
 const MARKER='rdc-fixture-private-command-not-for-telemetry';
 const DEVICE='00000000-0000-4000-8000-000000000001';
 const received=[];
@@ -127,11 +127,12 @@ function verifyWss(){
 }
 async function runWss(env){
   assert.equal(process.platform,'linux');
-  const target=dirname(dirname(SERVER));
-  assert.equal(SERVER,join(target,'debug/rdc-server'));
+  const client=resolve(process.env.RDC_E2E_CLIENT_BINARY??join(cargoDebugDirectories(join(ROOT,'services/client')).target,'rdc-client'));
   received.length=0;
   const result=await run(process.execPath,[join(ROOT,'scripts/test-live-wss-e2e.mjs')],{
-    env:{...env,CARGO_TARGET_DIR:target,RDC_E2E_CLIENT_BINARY:join(target,'debug/rdc-client')},cwd:ROOT,timeout:180000});
+    env:{...env,RDC_E2E_SERVER_BINARY:SERVER,RDC_E2E_CLIENT_BINARY:client,
+      RDC_E2E_MCP_SMOKE_BINARY:resolve(process.env.RDC_E2E_MCP_SMOKE_BINARY??mcpSmokeBinary(join(ROOT,'services/server')))},
+    cwd:ROOT,timeout:180000});
   assert.equal(result.status,0,result.stderr.slice(-5000));
   console.log(result.stdout.trim());verifyWss();
 }

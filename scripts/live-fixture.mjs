@@ -1,13 +1,31 @@
 // Shared isolated host fixture utilities; no network access beyond explicitly created loopback listeners.
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
-import { closeSync, openSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { closeSync, openSync, readFileSync, mkdtempSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 export const read = path => readFileSync(path, 'utf8');
+export function cargoDebugDirectories(workspace, env = process.env) {
+  const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--no-deps', '--format-version', '1'], {
+    cwd: workspace, env, encoding: 'utf8', timeout: 30000,
+  }));
+  assert.ok(metadata.target_directory, 'Cargo metadata missing target directory');
+  const debug = directory => join(directory, env.CARGO_BUILD_TARGET ?? '', 'debug');
+  return {
+    target: debug(metadata.target_directory),
+    build: debug(metadata.build_directory ?? metadata.target_directory),
+  };
+}
+export function mcpSmokeBinary(workspace, env = process.env) {
+  const deps = join(cargoDebugDirectories(workspace, env).build, 'deps');
+  const executable = readdirSync(deps).filter(name => /^mcp_smoke-[a-f0-9]+$/.test(name))
+    .map(name => join(deps, name)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+  assert.ok(executable, 'Official rmcp SDK fixture missing');
+  return executable;
+}
 export function isolatedEnv(source = process.env) {
   const keys = ['PATH','HOME','USER','LOGNAME','LANG','LC_ALL','SYSTEMROOT','WINDIR','TMP','TEMP','TMPDIR'];
   return Object.fromEntries(keys.filter(key => source[key] !== undefined).map(key => [key, source[key]]));

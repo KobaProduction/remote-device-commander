@@ -4,9 +4,8 @@ set -euo pipefail
 repository_root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 cd -- "$repository_root"
 
-# All independent Rust workspaces share one disposable development build cache.
-# Never run cargo clean automatically; a separate reset requires operator approval.
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repository_root/target}"
+# Respect native Cargo configuration and host-managed caches; never override
+# target/build directories or run cargo clean automatically.
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
 
 if [[ -n "${RDC_MINGW_BIN:-}" ]]; then
@@ -43,7 +42,7 @@ node scripts/render-coolify-compose.mjs --check
 # POSIX downloader and GitHub publication fixtures run on the Linux build host.
 # Windows target/package tests remain in the native artifact matrix.
 if [[ "$(uname -s)" == Linux ]]; then
-  node --test scripts/test-client-release.mjs scripts/test-client-launcher.mjs scripts/test-client-publication.mjs
+  node --test scripts/test-client-release.mjs scripts/test-client-launcher.mjs scripts/test-client-publication.mjs scripts/test-cargo-artifacts.mjs
 fi
 
 for required in \
@@ -87,20 +86,25 @@ for manifest in \
   )
 done
 
-# Verify the exact binaries already produced by the two service workspaces.
-target_root="$(cd services/server && cargo metadata --locked --no-deps --format-version 1 | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).target_directory')"
-if command -v cygpath >/dev/null 2>&1; then
-  target_root="$(cygpath -u -- "$target_root")"
-fi
-if [[ -n "${CARGO_BUILD_TARGET:-}" ]]; then
-  target_root="$target_root/$CARGO_BUILD_TARGET"
-fi
+# Resolve each workspace's native target directory, including caller overrides.
+debug_directory() {
+  local target_root
+  target_root="$(cd "$1" && cargo metadata --locked --no-deps --format-version 1 | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).target_directory')" || return 1
+  if command -v cygpath >/dev/null 2>&1; then
+    target_root="$(cygpath -u -- "$target_root")" || return 1
+  fi
+  if [[ -n "${CARGO_BUILD_TARGET:-}" ]]; then
+    target_root="$target_root/$CARGO_BUILD_TARGET"
+  fi
+  printf '%s/debug\n' "$target_root"
+}
+server_debug="$(debug_directory services/server)"
+client_debug="$(debug_directory services/client)"
 case "${OSTYPE:-}" in
   msys*|cygwin*|win32*) binary_extension=.exe ;;
   *) binary_extension= ;;
 esac
-for binary in rdc-client rdc-server; do
-  executable="$target_root/debug/$binary$binary_extension"
+for executable in "$client_debug/rdc-client$binary_extension" "$server_debug/rdc-server$binary_extension"; do
   if [[ ! -f "$executable" ]]; then
     echo "Missing built executable: $executable" >&2
     exit 1
@@ -114,7 +118,7 @@ done
 if [[ "$(uname -s)" == Linux ]]; then
   (
     cd services/server
-    RDC_E2E_CLIENT_BINARY="$target_root/debug/rdc-client$binary_extension" \
+    RDC_E2E_CLIENT_BINARY="$client_debug/rdc-client$binary_extension" \
       cargo test --locked -p rdc-server-adapters --test portable_pairing -- --ignored --test-threads=1
   )
 fi

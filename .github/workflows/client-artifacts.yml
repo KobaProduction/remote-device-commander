@@ -47,7 +47,6 @@ jobs:
       TEST_PLATFORM: ${{ matrix.platform }}
       EXECUTION: ${{ matrix.execution }}
       PACKAGE_FORMAT: ${{ matrix.formats }}
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       RDC_PROTO_ROOT: ${{ github.workspace }}/shared/protocol/proto
       CARGO_BUILD_JOBS: "2"
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
@@ -88,6 +87,9 @@ jobs:
           fi
           cd services/client
           rustup target add "$TARGET"
+          directory=$(cargo metadata --locked --no-deps --format-version 1 | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).target_directory')
+          test -n "$directory"
+          echo "RDC_CLIENT_TARGET_DIRECTORY=$directory" >> "$GITHUB_ENV"
       - name: Build once and validate the native executable
         if: matrix.execution == 'native'
         shell: bash
@@ -95,9 +97,9 @@ jobs:
         run: |
           cargo build --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
           cargo test --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
-          test "$("$CARGO_TARGET_DIR/$TARGET/release/rdc-client" --version)" = "rdc-client $RDC_BUILD_VERSION"
-          "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" --self-check
-          node "$GITHUB_WORKSPACE/scripts/test-client-native.mjs" "$CARGO_TARGET_DIR/$TARGET/release/rdc-client"
+          test "$("$RDC_CLIENT_TARGET_DIRECTORY/$TARGET/release/rdc-client" --version)" = "rdc-client $RDC_BUILD_VERSION"
+          "$RDC_CLIENT_TARGET_DIRECTORY/$TARGET/release/rdc-client" --self-check
+          node "$GITHUB_WORKSPACE/scripts/test-client-native.mjs" "$RDC_CLIENT_TARGET_DIRECTORY/$TARGET/release/rdc-client"
       - name: Cross-build ARMv7 and exercise the emulated executable
         if: matrix.execution == 'emulated'
         shell: bash
@@ -105,21 +107,21 @@ jobs:
         run: |
           cross build --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
           cross test --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
-          test "$(qemu-arm-static "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" --version)" = "rdc-client $RDC_BUILD_VERSION"
-          qemu-arm-static "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" --self-check
-          node "$GITHUB_WORKSPACE/scripts/test-client-native.mjs" "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" "$(command -v qemu-arm-static)"
+          test "$(qemu-arm-static "$RDC_CLIENT_TARGET_DIRECTORY/$TARGET/release/rdc-client" --version)" = "rdc-client $RDC_BUILD_VERSION"
+          qemu-arm-static "$RDC_CLIENT_TARGET_DIRECTORY/$TARGET/release/rdc-client" --self-check
+          node "$GITHUB_WORKSPACE/scripts/test-client-native.mjs" "$RDC_CLIENT_TARGET_DIRECTORY/$TARGET/release/rdc-client" "$(command -v qemu-arm-static)"
       - name: Package portable and systemd installers from identical bytes
         shell: bash
         run: |
           version="$RDC_BUILD_VERSION"
           out="$GITHUB_WORKSPACE/dist/$TARGET"
-          bash scripts/package-client-linux.sh "$TARGET" "$version" "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" "$out" "$PACKAGE_FORMAT"
+          bash scripts/package-client-linux.sh "$TARGET" "$version" "$RDC_CLIENT_TARGET_DIRECTORY/$TARGET/release/rdc-client" "$out" "$PACKAGE_FORMAT"
           (cd "$out" && sha256sum -c "rdc-client-$TARGET.sha256")
       - name: Build lower-version package fixtures
         shell: bash
         run: |
           fixture="$RUNNER_TEMP/rdc-package-predecessor/$TARGET"
-          bash scripts/package-client-linux.sh "$TARGET" 0.0.0 "$CARGO_TARGET_DIR/$TARGET/release/rdc-client" "$fixture" "$PACKAGE_FORMAT"
+          bash scripts/package-client-linux.sh "$TARGET" 0.0.0 "$RDC_CLIENT_TARGET_DIRECTORY/$TARGET/release/rdc-client" "$fixture" "$PACKAGE_FORMAT"
       - name: Verify native DEB lifecycle
         if: matrix.execution == 'native'
         shell: bash
@@ -249,7 +251,6 @@ jobs:
     timeout-minutes: 40
     env:
       TARGET: ${{ matrix.target }}
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_BUILD_JOBS: "2"
       RUSTFLAGS: "-C target-feature=+crt-static"
       # WiX 5.0.2 is a build-only MS-RL tool. Run its .NET tool on a
@@ -277,18 +278,23 @@ jobs:
         run: |
           rustup target add $env:TARGET
           if ($LASTEXITCODE -ne 0) { throw "Rust target unavailable" }
+          $metadata = cargo metadata --locked --no-deps --format-version 1
+          if ($LASTEXITCODE -ne 0) { throw "Cargo metadata failed" }
+          $env:RDC_CLIENT_TARGET_DIRECTORY = ($metadata | ConvertFrom-Json).target_directory
+          if (-not $env:RDC_CLIENT_TARGET_DIRECTORY) { throw "Missing Cargo target directory" }
+          "RDC_CLIENT_TARGET_DIRECTORY=$env:RDC_CLIENT_TARGET_DIRECTORY" >> $env:GITHUB_ENV
           cargo build --locked --release --target $env:TARGET -p rdc-client --no-default-features --features wss,http-proxy
           if ($LASTEXITCODE -ne 0) { throw "Client build failed" }
           cargo test --locked --release --target $env:TARGET --workspace --all-targets --no-default-features --features wss,http-proxy
           if ($LASTEXITCODE -ne 0) { throw "Client tests failed" }
-          $reported = & "$env:CARGO_TARGET_DIR/$env:TARGET/release/rdc-client.exe" --version
+          $reported = & "$env:RDC_CLIENT_TARGET_DIRECTORY/$env:TARGET/release/rdc-client.exe" --version
           if ($LASTEXITCODE -ne 0 -or $reported -ne "rdc-client $env:RDC_BUILD_VERSION") { throw "Wrong release binary version" }
-          & "$env:CARGO_TARGET_DIR/$env:TARGET/release/rdc-client.exe" --self-check
+          & "$env:RDC_CLIENT_TARGET_DIRECTORY/$env:TARGET/release/rdc-client.exe" --self-check
           if ($LASTEXITCODE -ne 0) { throw "Native self-check failed" }
       - name: Verify native Windows profile and DPAPI
         shell: pwsh
         run: |
-          node "$env:GITHUB_WORKSPACE/scripts/test-client-native.mjs" "$env:CARGO_TARGET_DIR/$env:TARGET/release/rdc-client.exe"
+          node "$env:GITHUB_WORKSPACE/scripts/test-client-native.mjs" "$env:RDC_CLIENT_TARGET_DIRECTORY/$env:TARGET/release/rdc-client.exe"
           if ($LASTEXITCODE -ne 0) { throw "Native Windows profile acceptance failed" }
       - name: Build external MSI and verify its payload
         shell: pwsh
@@ -297,8 +303,8 @@ jobs:
           dotnet tool install --tool-path $toolDir wix --version 5.0.2
           if ($LASTEXITCODE -ne 0) { throw "WiX build tool unavailable" }
           $version = $env:RDC_BUILD_VERSION
-          ./scripts/package-client-windows.ps1 -Target $env:TARGET -Version $version -Binary "$env:CARGO_TARGET_DIR/$env:TARGET/release/rdc-client.exe" -OutputDirectory "dist/$env:TARGET" -WixExe (Join-Path $toolDir "wix.exe")
-          ./scripts/package-client-windows.ps1 -Target $env:TARGET -Version "0.0.0" -Binary "$env:CARGO_TARGET_DIR/$env:TARGET/release/rdc-client.exe" -OutputDirectory "$env:RUNNER_TEMP/rdc-msi-predecessor" -WixExe (Join-Path $toolDir "wix.exe")
+          ./scripts/package-client-windows.ps1 -Target $env:TARGET -Version $version -Binary "$env:RDC_CLIENT_TARGET_DIRECTORY/$env:TARGET/release/rdc-client.exe" -OutputDirectory "dist/$env:TARGET" -WixExe (Join-Path $toolDir "wix.exe")
+          ./scripts/package-client-windows.ps1 -Target $env:TARGET -Version "0.0.0" -Binary "$env:RDC_CLIENT_TARGET_DIRECTORY/$env:TARGET/release/rdc-client.exe" -OutputDirectory "$env:RUNNER_TEMP/rdc-msi-predecessor" -WixExe (Join-Path $toolDir "wix.exe")
       - name: Verify native MSI install, version upgrade, PATH and uninstall
         shell: pwsh
         run: |

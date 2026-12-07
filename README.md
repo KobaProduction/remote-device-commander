@@ -125,8 +125,7 @@ git config --local core.hooksPath .githooks
 ```
 
 The hook and CI use the same script; Git hooks are not automatically enabled
-by simply cloning the repository. GitHub Actions runs for source/tooling changes,
-**not for Markdown-only documentation changes**. It checks formatting, Clippy,
+by simply cloning the repository. GitHub Actions runs the Nightly workflow on every push to main; the direct Release checks workflow ignores Markdown-only pull requests. It checks formatting, Clippy,
 tests, build and bootstrap version commands; it neither launches RDC on a device
 nor performs remote operations.
 
@@ -138,8 +137,7 @@ dependencies, and no accumulating incremental compilation cache. Full debug
 symbols and incremental compilation are available as an explicit opt-in; see
 [build tooling](docs/build-tooling.md#disk-conscious-rust-compilation).
 `CARGO_BUILD_JOBS=1 ./scripts/verify.sh` is appropriate for a memory-limited
-host. The integrated `scripts/verify.sh` shares the root `target/` across workspaces; direct
-service builds normally create service-local `target/` unless `CARGO_TARGET_DIR` is set. The gate smoke-tests existing binaries rather than recompiling them with separate `cargo run -p` commands; verification does **not** automatically run `cargo clean` or delete other agents' artifacts.
+host. The integrated `scripts/verify.sh` and direct service builds respect native Cargo target and build directory resolution, including explicit caller overrides and host-managed caches. The gate smoke-tests existing binaries rather than recompiling them with separate `cargo run -p` commands; verification does **not** automatically run `cargo clean` or delete other agents' artifacts.
 
 ## Build the foundation
 

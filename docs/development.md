@@ -102,7 +102,6 @@ while another HTTP request completes on the same data socket. Finally the
 client restarts without its proxy flag and the Gateway must deny HTTP.
 
 ```sh
-export CARGO_TARGET_DIR="$PWD/target"
 CARGO_BUILD_JOBS=1 cargo build --locked --manifest-path services/server/Cargo.toml
 CARGO_BUILD_JOBS=1 cargo build --locked --manifest-path services/client/Cargo.toml
 CARGO_BUILD_JOBS=1 cargo test --locked --manifest-path services/server/Cargo.toml -p rdc-server-adapters --test mcp_smoke --no-run
@@ -119,8 +118,8 @@ platform-specific process orchestration to Windows CI.
 
 ## Opt-in actual operational telemetry acceptance
 
-After building the current native debug server and client in the shared
-`target/` cache, run:
+After building the current native debug server and client in their native
+Cargo target directories, run:
 
 ```sh
 node scripts/test-live-telemetry.mjs
@@ -135,8 +134,9 @@ returns HTTP 503. The second additionally runs the existing signed-key
 TLS/WSS E2E with telemetry enabled and verifies control/data admission,
 connect/disconnect events, channel lifetime, final active-channel counts and
 an explicit revoked-key reconnect denial. It requires the Linux E2E
-prerequisites and built native binaries. Use `RDC_E2E_SERVER_BINARY` only for
-an explicitly selected debug server. Neither fixture reads production
+prerequisites and built native binaries. The fixtures resolve native target and intermediate build directories through
+Cargo metadata. Use `RDC_E2E_SERVER_BINARY`, `RDC_E2E_CLIENT_BINARY` and
+`RDC_E2E_MCP_SMOKE_BINARY` only for explicitly selected debug executables. Neither fixture reads production
 credentials or calls a production collector. These tests are server-side
 operational evidence, not proof of device-originated OTLP or deployed SigNoz
 acceptance.

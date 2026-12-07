@@ -4,14 +4,13 @@ import { createServer as httpServer } from 'node:http';
 import { createServer as tlsServer } from 'node:tls';
 import { connect } from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, chmodSync, readFileSync, writeFileSync, copyFileSync, renameSync, readdirSync, statSync, existsSync, rmSync, realpathSync } from 'node:fs';
+import { mkdirSync, chmodSync, readFileSync, writeFileSync, copyFileSync, renameSync, statSync, existsSync, rmSync, realpathSync } from 'node:fs';
 import { join, resolve, delimiter } from 'node:path';
-import { ProcessFixture, isolatedEnv, command, run, waitFor, listen, close, freePort, request, read } from './live-fixture.mjs';
+import { ProcessFixture, isolatedEnv, command, run, waitFor, listen, close, freePort, request, read, cargoDebugDirectories, mcpSmokeBinary } from './live-fixture.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
-const TARGET = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : null;
-const SERVER = join(TARGET ?? join(ROOT, 'services/server/target'), 'debug/rdc-server');
-const CLIENT = resolve(process.env.RDC_E2E_CLIENT_BINARY ?? join(TARGET ?? join(ROOT, 'services/client/target'), 'debug/rdc-client'));
+const SERVER = resolve(process.env.RDC_E2E_SERVER_BINARY ?? join(cargoDebugDirectories(join(ROOT, 'services/server')).target, 'rdc-server'));
+const CLIENT = resolve(process.env.RDC_E2E_CLIENT_BINARY ?? join(cargoDebugDirectories(join(ROOT, 'services/client')).target, 'rdc-client'));
 const LEGACY = process.env.RDC_E2E_LEGACY_CLIENT_BINARY ? realpathSync(process.env.RDC_E2E_LEGACY_CLIENT_BINARY) : null;
 const SERVICE = resolve(process.env.RDC_E2E_SERVICE_FILE ?? join(ROOT, 'services/client/packaging/linux/rdc-client.service'));
 const bytes = path => readFileSync(path);
@@ -223,7 +222,9 @@ class Scenario {
     assert.equal(interactive.page.exit_code,7); assert.ok(interactive.output.includes('RESULT:fixture-message'));
     assert.ok(!existsSync('/proc/'+interactive.page.os_pid));
     for (let i=0;i<140;i++) {
-      const expected='RDC_SLOT_'+i, result=await this.finish(await this.tool('start_process',{command:'printf '+expected,timeout_ms:500}));
+      // As in the native PTY regression, suppress line-discipline echo from
+      // portable-pty's writer-close newline/EOF, not the command's output.
+      const expected='RDC_SLOT_'+i, result=await this.finish(await this.tool('start_process',{command:'stty -echo -echonl && printf '+expected,timeout_ms:500}));
       assert.equal(result.page.exit_code,0); assert.equal(result.output,expected); assert.ok(!existsSync('/proc/'+result.page.os_pid));
     }
     const result=await this.finish(await this.tool('start_process',{command:"printf 'Привет\\nвторая строка\\n'",timeout_ms:500}));
@@ -280,10 +281,7 @@ class Scenario {
   }
   async proxyChecks() {
     await this.health();
-    const deps=join(TARGET??join(ROOT,'target'),'debug/deps');
-    const sdk=readdirSync(deps).filter(name=>/^mcp_smoke-[a-f0-9]+$/.test(name))
-      .map(name=>join(deps,name)).sort((a,b)=>statSync(b).mtimeMs-statSync(a).mtimeMs)[0];
-    assert.ok(sdk,'Official rmcp SDK fixture missing');
+    const sdk=resolve(process.env.RDC_E2E_MCP_SMOKE_BINARY??mcpSmokeBinary(join(ROOT,'services/server')));
     const murl=this.origin+this.gateway+'/'+this.mcp+'/mcp';
     await command('official rmcp SDK through both WSS channels',sdk,
       ['--ignored','--exact','sdk_gateway::official_sdk_reaches_real_client_through_both_wss_channels','--nocapture'],
