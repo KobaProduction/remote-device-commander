@@ -6,6 +6,39 @@ use remote_device_commander_application::{
 };
 use remote_device_commander_domain::{ConnectionUuid, OperationUuid, ServerEpochUuid};
 
+#[cfg(all(target_os = "linux", feature = "wss"))]
+#[test]
+fn register_selects_only_the_installed_profile() -> Result<(), Error> {
+    let defaults = registration_arguments(&[])?;
+    let args = LaunchArguments::parse(&defaults)?;
+    assert_eq!(
+        args.get("--data-dir"),
+        Some("/var/lib/remote-device-commander")
+    );
+    assert_eq!(
+        args.get("--file-root"),
+        Some("/var/lib/remote-device-commander/files")
+    );
+    assert_eq!(
+        args.get("--server"),
+        Some("https://remote-device-commander.koba.nexus")
+    );
+    assert!(args.get("--config").is_none());
+    let custom = registration_arguments(&["--server".into(), "https://rdc.example".into()])?;
+    assert_eq!(
+        LaunchArguments::parse(&custom)?.get("--server"),
+        Some("https://rdc.example")
+    );
+    for flags in [
+        vec!["--server".into()],
+        vec!["--data-dir".into(), "/tmp".into()],
+        vec!["--temporary".into()],
+    ] {
+        assert!(registration_arguments(&flags).is_err());
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn msi_uninstall_archives_only_after_acknowledgement() -> Result<(), Error> {

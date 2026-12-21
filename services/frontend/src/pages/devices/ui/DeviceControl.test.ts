@@ -27,7 +27,7 @@ it.each([true, false])("changes control from %s with CSRF", async (enabled) => {
   expect(request?.url).toContain(`/devices/${props.deviceId}/control`);
   expect(request?.headers.get("x-rdc-csrf")).toBe(props.csrfToken);
   expect(await request?.json()).toEqual({ enabled: !enabled });
-  expect(control.emitted("changed")).toHaveLength(1);
+  expect(control.emitted("changed")).toEqual([[!enabled]]);
 });
 
 it("reports a denied update without claiming success", async () => {

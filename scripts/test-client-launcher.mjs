@@ -99,7 +99,11 @@ test('explicit install uses matching channel', t => {
   assert.match(installed.stdout, /remote-device-commander status/);
   assert.match(installed.stdout, /remote-device-commander stop/);
   assert.match(installed.stdout, /systemctl enable --now remote-device-commander\.service/);
-  assert.match(installed.stdout, /\/usr\/bin\/remote-device-commander --data-dir \/var\/lib\/remote-device-commander /);
+  assert.match(installed.stdout, /^  remote-device-commander register$/m);
+  assert.doesNotMatch(installed.stdout, /--data-dir|--once|Ctrl\+C/);
+  const custom = f.launch(['--install', '--server', 'https://rdc.example'], 'x86_64', true);
+  pass(custom);
+  assert.match(custom.stdout, /^  remote-device-commander register --server https:\/\/rdc\.example$/m);
   assert.doesNotMatch(read(f.log), /--portable/); empty(f.tmp);
   rmSync(f.log); f.asset(X64, 'nightly', '.deb');
   pass(f.launch(['--nightly', '--install'], 'x86_64', true)); assert.ok(read(f.log).includes(PREFIX));

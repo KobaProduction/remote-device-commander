@@ -146,6 +146,13 @@ export const useDeviceInventory = defineStore("rdc.device-inventory", () => {
     }
   }
 
+  function setControl(id: string, enabled: boolean): void {
+    const device = devices.value.find((item) => item.id === id);
+    if (device) {
+      device.controlEnabled = enabled;
+    }
+  }
+
   function clear(): void {
     ++requestVersion;
     activeRequest?.abort();
@@ -173,7 +180,7 @@ export const useDeviceInventory = defineStore("rdc.device-inventory", () => {
     previous,
     resize,
     load,
-    reload: () => load(pageCursors.value[page.value - 1] ?? null),
+    setControl,
     followPairing,
     clear,
   };

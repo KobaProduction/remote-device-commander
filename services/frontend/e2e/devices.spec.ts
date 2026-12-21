@@ -89,6 +89,60 @@ it.beforeEach(async ({ page }) => {
 });
 
 it.use({ timezoneId: "America/New_York", locale: "en-US" });
+const CONTROL_LABEL = /agent control for/iu;
+for (const width of [320, 360, 1280]) {
+  it(`keeps device controls stable at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    let requests = 0;
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/api/v1/devices") {
+        requests++;
+      }
+    });
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let count = 0;
+    await page.route(`**/devices/${DEVICE}/control`, async (route) => {
+      await gate;
+      await route.fulfill({ status: ++count === 3 ? 403 : 204 });
+    });
+    await page.goto("/");
+    const card = page.locator(".device-card").first();
+    const toggle = card.getByRole("button", { name: CONTROL_LABEL });
+    await card.locator("summary").click();
+    await toggle.scrollIntoViewIfNeeded();
+    function geometry() {
+      return card.evaluate((element) => [
+        element.clientHeight,
+        element.clientWidth,
+        element.querySelector(".device-actions")?.getBoundingClientRect().top,
+        element.scrollWidth - element.clientWidth,
+      ]);
+    }
+    const initial = await geometry();
+    expect(initial[3]).toBe(0);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-busy", "true");
+    await expect(toggle).toBeDisabled();
+    expect(await geometry()).toEqual(initial);
+    release?.();
+    await expect(toggle).toHaveAccessibleName(
+      "Enable agent control for Fixture workstation",
+    );
+    await expect(card.getByRole("status")).toContainText("Disabled");
+    expect(await geometry()).toEqual(initial);
+    await toggle.click();
+    await expect(card.getByRole("status")).toContainText("Enabled");
+    await toggle.click();
+    await expect(card.getByRole("alert")).toContainText("Refresh");
+    expect(await geometry()).toEqual(initial);
+    await expect(card.locator("details")).toHaveAttribute("open", "");
+    expect(requests).toBe(1);
+  });
+}
+
 it("navigates device pages, device activity, local time and account controls", async ({
   page,
 }, testInfo) => {

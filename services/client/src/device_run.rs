@@ -120,6 +120,7 @@ enum LaunchMode {
     Run,
     Once,
     Init,
+    Register,
     Unregister,
     Local(profile::LocalAction),
 }
@@ -886,7 +887,11 @@ async fn prepare_pairing(settings: &Settings, credentials: &TlsCredentials) -> R
         Ok(()) => {
             console::status(
                 "pairing",
-                "Device registration approved. Connecting control WSS...",
+                if settings.mode == LaunchMode::Register {
+                    "Device registered. Run remote-device-commander start to connect."
+                } else {
+                    "Device registration approved. Connecting control WSS..."
+                },
                 "32",
             );
             Ok(())
@@ -1006,6 +1011,28 @@ async fn uninstall_msi(
     std::fs::rename(path, archive).map_err(|_| Error::Io)
 }
 
+#[cfg(all(target_os = "linux", feature = "wss"))]
+fn registration_arguments(options: &[String]) -> Result<Vec<String>, Error> {
+    let server = match options {
+        [] => "https://remote-device-commander.koba.nexus",
+        [flag, origin] if flag == "--server" && origin.starts_with("https://") => origin,
+        _ => {
+            eprintln!("Usage: remote-device-commander register [--server HTTPS_ORIGIN]");
+            return Err(Error::InvalidArgument);
+        }
+    };
+    Ok([
+        "--data-dir",
+        "/var/lib/remote-device-commander",
+        "--file-root",
+        "/var/lib/remote-device-commander/files",
+        "--server",
+        server,
+    ]
+    .map(String::from)
+    .into())
+}
+
 pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
     eprintln!(
         "Remote Device Commander Client v{}",
@@ -1016,6 +1043,19 @@ pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
         && flag == "--msi-uninstall"
     {
         return uninstall_msi(directory, unregister).await;
+    }
+    #[cfg(all(target_os = "linux", feature = "wss"))]
+    if let [command, options @ ..] = arguments
+        && command == "register"
+    {
+        let flags = registration_arguments(options)?;
+        let mut args = LaunchArguments::parse(&flags)?;
+        args.mode = LaunchMode::Register;
+        let settings = Settings::from_arguments(&args).inspect_err(|_| {
+            eprintln!("Run register as root with the service stopped. Check the installed profile and server.");
+        })?;
+        startup_summary(&settings);
+        return run_profile(settings).await;
     }
     let args = LaunchArguments::parse(arguments)?;
     if let LaunchMode::Local(action) = args.mode {
@@ -1041,6 +1081,9 @@ async fn run_profile(settings: Settings) -> Result<(), Error> {
     if settings.mode == LaunchMode::Init {
         eprintln!("[setup] Local profile ready. No server connection was requested.");
         return Ok(());
+    }
+    if settings.mode == LaunchMode::Register {
+        return prepare_pairing(&settings, &credentials).await;
     }
     let resources = runtime_resources(&settings)?;
     prepare_pairing(&settings, &credentials).await?;
@@ -1123,7 +1166,7 @@ fn paused_result(settings: &Settings) -> Option<Result<(), Error>> {
         return None;
     }
     eprintln!("[connection] Local connection disabled. Run --resume before connecting.");
-    if settings.relink || settings.mode == LaunchMode::Once {
+    if settings.relink || matches!(settings.mode, LaunchMode::Once | LaunchMode::Register) {
         Some(Err(Error::Unauthenticated))
     } else {
         Some(Ok(()))

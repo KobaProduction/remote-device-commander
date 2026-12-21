@@ -11,6 +11,7 @@ the Linux `--server` argument. Use the origin without `/mcp`.
 | Windows, run from a folder | [Portable EXE](#windows-exe) | [Retire the portable profile](#remove-on-windows) |
 | Linux, one session | [Temporary launcher](#one-session) | Stop with Ctrl+C |
 | Linux, background service | [DEB, RPM or APK](#persistent-service) | [Remove the package](#remove-on-linux) |
+| Ubuntu on WSL | [WSL setup](#ubuntu-on-wsl) | [Remove the package](#remove-on-linux) |
 | Linux, keep a profile without root | [Portable binary](#linux-portable-binary) | [Retire the portable profile](#remove-on-linux) |
 
 **Replacing an earlier client with a different name?** Stop and uninstall it
@@ -19,10 +20,11 @@ Install the new build and pair it as a new device. The client does not import
 older paths, keys or settings. Use a clean folder for a portable installation
 and keep old private profiles outside the new transfer root.
 
-**Only need to block the agent?** Open **Devices → Disable agent control**
-on the device card. The client stays connected. This blocks new operations
-but leaves running commands alone. Choose **Enable agent control** to restore
-access. For an account transfer, see [Change accounts](#change-accounts).
+**Only need to block the agent?** On the device card, find **Agent control**
+and select **Disable**. Wait for **Disabled**. The client stays connected
+and existing commands continue. Select **Enable** to restore access. If the
+panel asks you to refresh, reload the list to verify the change.
+For an account transfer, see [Change accounts](#change-accounts).
 
 ## Windows
 
@@ -50,6 +52,7 @@ If PATH has not refreshed, use the installed executable directly.
 & "$env:LOCALAPPDATA\Remote Device Commander\remote-device-commander.exe" --server https://remote-device-commander.koba.nexus
 ```
 
+Windows pairs on first launch. The `register` command is for the Linux service.
 Stop with Ctrl+C. Start again with `remote-device-commander.exe`. To inspect the local
 profile, run `remote-device-commander.exe --status`. Its default location is
 `%LOCALAPPDATA%\remote-device-commander\device.json`.
@@ -136,42 +139,85 @@ launch creates a new identity and requires confirmation again.
 when the agent should have those privileges. For user-level access, choose
 the [portable binary](#linux-portable-binary).
 
-1. Install the package from a trusted server. The launcher uses APT, RPM
-   or APK. Alpine requires the trusted release signing key in advance.
-   On systems without sudo, run the privileged commands as root.
+**1. Install the package.** The installer creates the service and its private
+directories. First installation leaves the service stopped and autostart off.
+On Debian and Ubuntu the launcher downloads a verified DEB and passes it to
+APT. It does not add an APT repository. RPM and APK are also supported.
+Alpine requires the trusted release signing key in advance. Omit `sudo` in a root shell.
 
-   ```sh
-   curl -fL --progress-bar --connect-timeout 15 --max-time 60 https://remote-device-commander.koba.nexus/scripts/connect.sh | sudo sh -s -- --install --server https://remote-device-commander.koba.nexus
-   ```
+Stable
 
-2. For a **new** installation, run the following in a root shell. Installation
-   alone neither pairs the device nor starts the service. An upgrade keeps
-   the existing profile, so skip first-time pairing for a paired device.
+```sh
+curl -fsSL https://remote-device-commander.koba.nexus/scripts/connect.sh | sudo sh -s -- --install
+```
 
-   ```sh
-   cd /var/lib/remote-device-commander/files
-   /usr/bin/remote-device-commander --data-dir /var/lib/remote-device-commander --file-root /var/lib/remote-device-commander/files --server https://remote-device-commander.koba.nexus --once
-   ```
+Nightly development build
 
-3. [Pair the device](#pair-the-device), wait until it connects, then press
-   Ctrl+C to release the profile lock. Exit the root shell.
-4. Start the service and check its status.
+```sh
+curl -fsSL https://remote-device-commander.koba.nexus/scripts/connect.sh | sudo sh -s -- --nightly --install
+```
 
-   ```sh
-   sudo remote-device-commander start
-   sudo remote-device-commander status
-   ```
+**2. Register once.** Check `remote-device-commander --help` for `register`.
+If absent, follow [Older Linux builds](#older-linux-builds). For the hosted server run
 
-To stop the service while keeping the registration, run
-`sudo remote-device-commander stop`. Use the same `start` command to reconnect.
+```sh
+sudo remote-device-commander register
+```
 
-| Optional automatic startup | Enable | Disable |
-| --- | --- | --- |
-| systemd | `sudo systemctl enable remote-device-commander.service` | `sudo systemctl disable remote-device-commander.service` |
-| OpenRC | `sudo rc-update add remote-device-commander default` | `sudo rc-update del remote-device-commander default` |
+For a self-hosted server, specify its HTTPS origin during registration,
+even if you supplied it to the installer.
 
-The package, command and service share the name `remote-device-commander`.
-The service stores its profile in `/var/lib/remote-device-commander/device.json`.
+```sh
+sudo remote-device-commander register --server https://your-rdc-server
+```
+
+[Confirm the device in your browser](#pair-the-device). The command exits
+after approval. An interrupted attempt can be retried with the same command.
+Keep the service stopped during registration. The service profile lives at
+`/var/lib/remote-device-commander/device.json`.
+
+**3. Start the service.** Choose one startup policy.
+
+| Startup policy | Command |
+| --- | --- |
+| Start now, leave boot settings unchanged | `sudo remote-device-commander start` |
+| Start now and on every systemd boot | `sudo systemctl enable --now remote-device-commander.service` |
+| Start now and on every OpenRC boot as root | `rc-update add remote-device-commander default && remote-device-commander start` |
+
+Check `sudo remote-device-commander status` and confirm **Online** in **Devices**.
+To pause and reconnect without losing registration, use `sudo remote-device-commander stop`
+and `sudo remote-device-commander start`. Stopping leaves boot settings unchanged.
+To disable autostart, use `sudo systemctl disable remote-device-commander.service`
+or, on OpenRC as root, `rc-update del remote-device-commander default`.
+
+**Upgrade an existing installation.** Stop the service, rerun the installer
+for the desired channel and start the service again. An upgrade keeps the
+paired profile. Removing the package first requests permanent revocation.
+
+### Ubuntu on WSL
+
+Open the Ubuntu terminal and run `ps -p 1 -o comm=`. If it prints `systemd`,
+follow [Persistent service](#persistent-service) inside Ubuntu and choose
+the systemd boot option. Open the pairing link in your Windows browser.
+
+If systemd is off, [enable it in WSL](https://learn.microsoft.com/windows/wsl/systemd)
+before starting the service. Autostart applies when Ubuntu starts. It does
+not launch Ubuntu at Windows sign-in. While the distribution is stopped,
+the device is offline.
+
+### Older Linux builds
+
+If the installed client lacks `register`, use this one-time foreground
+command for a new service profile. Substitute your own HTTPS origin if needed.
+
+```sh
+sudo -i
+cd /var/lib/remote-device-commander/files
+remote-device-commander --data-dir /var/lib/remote-device-commander --file-root /var/lib/remote-device-commander/files --server https://remote-device-commander.koba.nexus --once
+```
+
+After approval and connection, press Ctrl+C and run `exit` to leave the root
+shell. Continue with step 3 of [Persistent service](#persistent-service).
 
 ### Linux portable binary
 
@@ -225,17 +271,23 @@ no package removal.
    code under **Devices → Add device**. Sign in to the intended account.
 2. Check the device details and choose **Confirm device** within ten minutes.
    Never send the link, code or `device.json` to an agent.
-3. Check **Devices** for an online connection. In your
+3. If you used `register`, [start the service](#persistent-service) now.
+   Check **Devices** for an online connection. In your
    [MCP client](../README.md#connect-an-mcp-client), call `list_devices`.
    Confirm the device ID, `online: true` and `control_enabled: true`.
 
 ### Change accounts
 
 Stop the persistent client first. Choose **Remove device** in the old
-account. Restart the same profile with `--pair` and approve it in the new
-account. For example, run `remote-device-commander.exe --pair` for the default Windows
-MSI profile or add `--pair` to the Linux foreground pairing command before
-restarting the service. This keeps the identity and local files. A permanently
+account. On Windows, run `remote-device-commander.exe --pair` for the
+default MSI profile. For the Linux service, use the existing profile explicitly.
+
+```sh
+sudo remote-device-commander --data-dir /var/lib/remote-device-commander --file-root /var/lib/remote-device-commander/files --pair --once
+```
+
+Approve in the new account. On Linux, wait for the connection, press Ctrl+C
+and restart the service. This keeps the identity and local files. A permanently
 revoked identity cannot be paired again.
 
 ### Revocation failed
@@ -261,10 +313,11 @@ options keep the registration. Use the same profile selector as on launch.
 | Symptom | What to check |
 | --- | --- |
 | No Stable download | A Stable release must be published first. Choose Nightly explicitly only if a development build is appropriate. |
-| Pairing expired | Restart the unpaired foreground client and use the new link or code. |
+| APT cannot locate the package | Use the [installer](#persistent-service) to download the DEB. |
+| Pairing expired | Repeat `register` for the Linux service or restart the foreground client. Use the new link or code. |
 | Profile locked | Stop the foreground process or service using this profile before pairing or unregistering. |
 | Device offline | Check the selected server, client process and service status. `--status` only checks local state. |
-| Device online, agent denied | Choose **Enable agent control** on the device card and refresh `list_devices`. |
+| Device online, agent denied | Select **Enable** under **Agent control** on the device card and refresh `list_devices`. |
 | Different profile selected | Repeat the original `--portable` or `--data-dir` option. With a custom directory, pass both `--data-dir PATH` and `--config PATH/device.json` when unregistering. |
 
 See [client startup and packaging](platforms.md#native-client-startup-and-packaging)

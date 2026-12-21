@@ -154,11 +154,14 @@ rdc_connect() (
                     fail 'APK signature not trusted. Provision the approved RDC Alpine public key first.'
                 apk add "$dir/$name" || fail 'APK installation failed (see package manager output).' ;;
         esac
-        printf '%s\n' 'Package installed. Existing profile retained; service not started.' \
-            'For a new device, run as root and approve its browser pairing:' \
-            '  cd /var/lib/remote-device-commander/files'
-        printf '  /usr/bin/remote-device-commander --data-dir /var/lib/remote-device-commander --file-root /var/lib/remote-device-commander/files --server %s --once\n' "$server"
-        printf '%s\n' 'After approval, stop the foreground client before starting the service.' \
+        printf '%s\n' 'Package and service installed. Existing profile retained.' \
+            'For a new device, run as root and approve its browser pairing:'
+        if [ "$server" = https://remote-device-commander.koba.nexus ]; then
+            printf '%s\n' '  remote-device-commander register'
+        else
+            printf '  remote-device-commander register --server %s\n' "$server"
+        fi
+        printf '%s\n' 'After approval, start the service.' \
             'Package: remote-device-commander. Run as root:' \
             '  remote-device-commander start' '  remote-device-commander status' '  remote-device-commander stop' \
             'Stopping preserves registration. Removing the package requests permanent revocation.' \

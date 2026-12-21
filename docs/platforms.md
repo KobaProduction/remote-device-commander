@@ -83,17 +83,17 @@ directory. Linux services load `/var/lib/remote-device-commander/device.json`
 explicitly. They never initialize, migrate or pair a profile on startup.
 Legacy file sets must be retired separately. See [installation](installation.md).
 
-Installed Linux services run as root, with the full operating-system privileges of the launching root process. The service uses `/var/lib/remote-device-commander/files` as its working directory and explicitly selects `/` as its transfer root. Private profile files are excluded from ordinary file transfers; this is not a shell sandbox. Portable/user launches retain the invoking user's privileges and their selected transfer root. Packages prepare root-owned private directories without generating identity or enabling a service. Explicit foreground setup (run as root on Linux, substituting the intended HTTPS origin) is:
+Installed Linux services run as root, with the full operating-system privileges of the launching root process. The service uses `/var/lib/remote-device-commander/files` as its working directory and explicitly selects `/` as its transfer root. Private profile files are excluded from ordinary file transfers; this is not a shell sandbox. Portable/user launches retain the invoking user's privileges and their selected transfer root. Packages prepare root-owned private directories without generating identity or enabling a service. Register the installed profile as root with the service stopped.
 
 ```sh
-cd /var/lib/remote-device-commander/files
-/usr/bin/remote-device-commander --data-dir /var/lib/remote-device-commander --file-root /var/lib/remote-device-commander/files --server https://your-rdc-server --once
+remote-device-commander register
 ```
 
-Open the private confirmation link and click Confirm device before starting the
-service. Foreground preparation selects the empty package-created work directory;
-the root service explicitly overrides the transfer root to `/` at launch. For offline preparation add `--init` instead of `--once` and
-complete pairing in a later foreground launch. The package-created empty
+For a self-hosted server append `--server https://your-rdc-server`.
+Open the private confirmation link and click Confirm device. Registration
+exits after approval without opening a control session. It selects the
+package-created work directory and releases the profile lock on exit.
+The package-created empty
 work directory is accepted only when explicitly selected; nonempty
 unrecognized state still fails closed. Service-mode startup never creates
 a new identity or displays pairing codes in the journal. Explicitly

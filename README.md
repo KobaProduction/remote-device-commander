@@ -13,13 +13,33 @@ You decide which devices the agent can use.
 | --- | --- | --- |
 | Windows x64 or ARM64 | [Per-user MSI or portable EXE](docs/installation.md#windows) | [Windows removal](docs/installation.md#remove-on-windows) |
 | Linux | [One session](docs/installation.md#one-session) or [persistent service](docs/installation.md#persistent-service) | [Linux removal](docs/installation.md#remove-on-linux) |
+| Ubuntu on WSL | [WSL setup and startup](docs/installation.md#ubuntu-on-wsl) | [Ubuntu removal](docs/installation.md#remove-on-linux) |
 
-1. Sign in to your RDC panel and open **Devices → Add device**.
-2. Run the client on the device you want to manage. Use the same server as the panel.
-3. Open the private link printed by the client, check the device and select
-   **Confirm device**. Check that the device appears online in **Devices**.
+Sign in to the panel on the same server as the client. Open the private link
+printed in the terminal, verify the device and select **Confirm device**.
+Keep the link and code private.
 
-Keep pairing links and verification codes private. See [pairing and troubleshooting](docs/installation.md#pair-the-device).
+### Linux service quick start
+
+The [native package](docs/installation.md#persistent-service) installs a
+**root service** even before pairing. For a new installation on systemd
+with the hosted server, run these commands in order. If `register` is missing
+from `remote-device-commander --help`, use the [older build instructions](docs/installation.md#older-linux-builds).
+
+```sh
+curl -fsSL https://remote-device-commander.koba.nexus/scripts/connect.sh | sudo sh -s -- --install
+sudo remote-device-commander register
+```
+
+After browser approval, start the service and enable it on boot.
+
+```sh
+sudo systemctl enable --now remote-device-commander.service
+sudo remote-device-commander status
+```
+
+Check that the device is online in **Devices**. For Nightly, OpenRC or a
+self-hosted server, see the [installation guide](docs/installation.md#persistent-service).
 
 ## Connect an MCP client
 
@@ -44,10 +64,11 @@ control permission before running a command. The HTTP proxy requires
 
 ## Manage access
 
-- **Disable agent control** blocks new terminal, file and proxy operations.
-  The device can stay online. Running processes continue. Select **Enable agent
-  control** to restore access.
-- **Stop** disconnects a persistent client and keeps its registration.
+- In **Devices → Agent control**, choose **Disable** to block new terminal,
+  file and proxy operations. The device can stay online and running processes
+  continue. Wait for **Disabled**. Choose **Enable** to restore access.
+- `sudo remote-device-commander stop` disconnects the Linux service and keeps
+  its registration. Use `sudo remote-device-commander start` to reconnect.
 - **Remove device** unlinks the account. Pairing again requires confirmation.
 - **Permanent revocation** retires the device identity. Follow the
   [removal steps for your platform](docs/installation.md) before deleting the client.

@@ -80,9 +80,11 @@ onBeforeUnmount(() => inventory.clear());
       <Pagination v-if="inventory.status === 'ready'" :page="inventory.page" :size="inventory.pageSize" :total="inventory.total" :has-next="inventory.nextCursor !== null" :busy="false" @previous="inventory.previous()" @next="inventory.next()" @resize="inventory.resize($event)" />
       <div v-if="inventory.devices.length > 0" class="device-grid">
         <DeviceCard v-for="device in inventory.devices" :key="device.id" :device="device">
+          <template v-if="csrfToken" #control>
+            <DeviceControl :device-id="device.id" :label="device.label" :enabled="device.controlEnabled" :csrf-token="csrfToken" @changed="inventory.setControl(device.id, $event)" />
+          </template>
           <div v-if="csrfToken" class="device-actions">
             <Button type="button" size="sm" variant="outline" @click="showActivity(device)">Activity</Button>
-            <DeviceControl :device-id="device.id" :label="device.label" :enabled="device.controlEnabled" :csrf-token="csrfToken" @changed="inventory.reload()" />
             <UnlinkDevice :device-id="device.id" :label="device.label" :csrf-token="csrfToken" @removed="inventory.first()" />
           </div>
         </DeviceCard>

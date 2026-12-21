@@ -25,6 +25,12 @@ cargo build --workspace --locked
 cargo check --locked -p remote-device-commander --no-default-features --features wss
 ```
 
-Full integrated checks live in `../../scripts/verify.sh`; it respects native Cargo configuration and host-managed caches, as do direct service builds. Native WSS installation requires an approved P-256 private key (`--client-key`) and a valid Coolify HTTPS origin. No device certificate is required; `--ca-cert` is an optional isolated/private edge TLS trust override. The device HTTP/MCP proxy remains disabled unless started with `--enable-http-proxy`.
+Full integrated checks live in `../../scripts/verify.sh`; it respects native Cargo configuration and host-managed caches, as do direct service builds. See [installation and removal](../../docs/installation.md) for user setup.
+The Linux package installs the service before registration. Run
+`sudo remote-device-commander register`, approve the private link and then
+run `sudo remote-device-commander start`. The client generates its own P-256
+key. Only operator-provisioned identities require `--client-key`.
+No device certificate is required. `--ca-cert` selects a trusted test CA.
+The device HTTP/MCP proxy stays disabled unless started with `--enable-http-proxy`.
 
 The Rust client makes outbound connections to RDC Server; it does not need an inbound listener. Check `../../docs/platforms.md` and `../../docs/data-channel.md` before shipping a platform build.
