@@ -888,7 +888,7 @@ async fn prepare_pairing(settings: &Settings, credentials: &TlsCredentials) -> R
             console::status(
                 "pairing",
                 if settings.mode == LaunchMode::Register {
-                    "Device registered. Run remote-device-commander start to connect."
+                    "Device registered. Starting the service..."
                 } else {
                     "Device registration approved. Connecting control WSS..."
                 },
@@ -1055,7 +1055,16 @@ pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
             eprintln!("Run register as root with the service stopped. Check the installed profile and server.");
         })?;
         startup_summary(&settings);
-        return run_profile(settings).await;
+        // Keep an interrupted first pairing out of the boot path until approved.
+        let pending = std::path::Path::new("/var/lib/remote-device-commander/registration.pending");
+        if matches!(settings.identity, IdentityMode::Generated) {
+            std::fs::File::create_new(pending).map_err(|_| Error::Io)?;
+        }
+        run_profile(settings).await?;
+        if pending.try_exists().map_err(|_| Error::Io)? {
+            std::fs::remove_file(pending).map_err(|_| Error::Io)?;
+        }
+        return Ok(());
     }
     let args = LaunchArguments::parse(arguments)?;
     if let LaunchMode::Local(action) = args.mode {

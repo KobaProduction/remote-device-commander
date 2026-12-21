@@ -31,12 +31,9 @@ curl -fsSL https://remote-device-commander.koba.nexus/scripts/connect.sh | sudo 
 sudo remote-device-commander register
 ```
 
-After browser approval, start the service and enable it on boot.
-
-```sh
-sudo systemctl enable --now remote-device-commander.service
-sudo remote-device-commander status
-```
+Fresh installs enable autostart. Browser approval starts the service.
+Use `sudo remote-device-commander status` to check it. For versions through
+0.1.34, see [manual startup](docs/installation.md#older-linux-builds).
 
 Check that the device is online in **Devices**. For Nightly, OpenRC or a
 self-hosted server, see the [installation guide](docs/installation.md#persistent-service).

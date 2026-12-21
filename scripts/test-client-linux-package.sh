@@ -85,21 +85,12 @@ remove_package() {
     esac
 }
 
-check_service_disabled() {
+check_service_waiting() {
     if [[ "$format" == apk ]]; then
-        local entry
-        for entry in /etc/runlevels/*/remote-device-commander; do
-            if [[ -e "$entry" || -L "$entry" ]]; then
-                echo "installation enabled remote execution" >&2
-                exit 1
-            fi
-        done
+        [[ -L /etc/runlevels/default/remote-device-commander ]]
         [[ ! -e /run/openrc/started/remote-device-commander ]]
     else
-        if systemctl is-enabled --quiet remote-device-commander.service; then
-            echo "installation enabled remote execution" >&2
-            exit 1
-        fi
+        systemctl is-enabled --quiet remote-device-commander.service
         if [[ -d /run/systemd/system ]] && systemctl is-active --quiet remote-device-commander.service; then
             echo "installation started remote execution" >&2
             exit 1
@@ -123,7 +114,7 @@ check_installed() {
     [[ "$(stat -c '%U:%G:%a' /var/lib/remote-device-commander)" == root:root:700 ]]
     [[ "$(stat -c '%U:%G:%a' /var/lib/remote-device-commander/files)" == root:root:700 ]]
     [[ -f "$service" ]]
-    check_service_disabled
+    check_service_waiting
 }
 
 check_fixture() {
@@ -169,7 +160,6 @@ check_booted_systemd() {
     check_installed
     check_service_profile
     systemd-analyze verify "$service"
-    systemctl enable remote-device-commander.service
     systemctl start remote-device-commander.service
     sleep 2
     first=$(check_running_systemd)
@@ -216,7 +206,7 @@ check_installed
 original_uid=0
 if "$booted_systemd"; then
     systemctl start remote-device-commander.service
-    check_service_disabled
+    check_service_waiting
     [[ ! -e /var/lib/remote-device-commander/device.json && ! -e /var/lib/remote-device-commander/device.key ]]
     echo "PASS unprepared systemd start does not generate an identity"
 fi

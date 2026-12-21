@@ -98,7 +98,8 @@ test('explicit install uses matching channel', t => {
   assert.match(installed.stdout, /remote-device-commander start/);
   assert.match(installed.stdout, /remote-device-commander status/);
   assert.match(installed.stdout, /remote-device-commander stop/);
-  assert.match(installed.stdout, /systemctl enable --now remote-device-commander\.service/);
+  assert.doesNotMatch(installed.stdout, /systemctl enable|rc-update add/);
+  assert.match(installed.stdout, /starts automatically after approval/);
   assert.match(installed.stdout, /^  remote-device-commander register$/m);
   assert.doesNotMatch(installed.stdout, /--data-dir|--once|Ctrl\+C/);
   const custom = f.launch(['--install', '--server', 'https://rdc.example'], 'x86_64', true);

@@ -187,7 +187,7 @@ install -Dm755 %{SOURCE0} %{buildroot}/usr/bin/remote-device-commander
 install -Dm644 %{SOURCE1} %{buildroot}/usr/lib/systemd/system/remote-device-commander.service
 
 %post -p /bin/sh
-set -- configure
+if [ "\$1" -eq 1 ]; then set -- configure; else set -- configure upgrade; fi
 $(rpm_script postinst)
 
 %preun -p /bin/sh

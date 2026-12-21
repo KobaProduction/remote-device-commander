@@ -83,7 +83,7 @@ directory. Linux services load `/var/lib/remote-device-commander/device.json`
 explicitly. They never initialize, migrate or pair a profile on startup.
 Legacy file sets must be retired separately. See [installation](installation.md).
 
-Installed Linux services run as root, with the full operating-system privileges of the launching root process. The service uses `/var/lib/remote-device-commander/files` as its working directory and explicitly selects `/` as its transfer root. Private profile files are excluded from ordinary file transfers; this is not a shell sandbox. Portable/user launches retain the invoking user's privileges and their selected transfer root. Packages prepare root-owned private directories without generating identity or enabling a service. Register the installed profile as root with the service stopped.
+Installed Linux services run as root, with the full operating-system privileges of the launching root process. The service uses `/var/lib/remote-device-commander/files` as its working directory and explicitly selects `/` as its transfer root. Private profile files are excluded from ordinary file transfers; this is not a shell sandbox. Portable/user launches retain the invoking user's privileges and their selected transfer root. Packages prepare root-owned private directories and enable autostart on fresh installs without generating an identity. Register the installed profile as root with the service stopped.
 
 ```sh
 remote-device-commander register
@@ -91,13 +91,14 @@ remote-device-commander register
 
 For a self-hosted server append `--server https://your-rdc-server`.
 Open the private confirmation link and click Confirm device. Registration
-exits after approval without opening a control session. It selects the
+hands off to the service manager after approval. It selects the
 package-created work directory and releases the profile lock on exit.
 The package-created empty
 work directory is accepted only when explicitly selected; nonempty
 unrecognized state still fails closed. Service-mode startup never creates
-a new identity or displays pairing codes in the journal. Explicitly
-start/enable the systemd or OpenRC service only after approval.
+a new identity or displays pairing codes in the journal. The
+`registration.pending` marker blocks startup during incomplete first
+registration. Approval releases the lock before the service starts.
 The current full explicit CLI identity flags remain supported for existing
 operator automation and legacy gRPC; mixing those flags with profile
 selection is rejected. Explicit CA trust input remains supported for test
@@ -133,8 +134,7 @@ An optional `connection_paused: true` field is absent on older documents
 and omitted again on resume. This is a local pause, not account unlink or
 device-key revocation; it is not an OS-level security boundary against a
 separately provisioned client. Stop an installed service before changing
-its profile, then start it explicitly after resume. The CLI does not stop,
-start or install OS services. A normal paused invocation exits successfully
+its profile, then start it explicitly after resume. Pause and resume leave service management unchanged. A normal paused invocation exits successfully
 without connecting; explicit `--once` and `--pair` fail until resumed.
 `--init` remains offline and does not clear a pause. Do not downgrade a
 paused profile to a client that does not understand the field.
@@ -154,7 +154,7 @@ executable in portable mode after moving an isolated test profile.
 validates ELF architecture, endian/class, loader/library requirements and
 absence of builder RPATH/RUNPATH. Static musl candidates must have no
 interpreter or dynamic dependencies. The DEB/RPM recipes share external
-preparation/removal scriptlets and use an optional, non-enabled systemd
+preparation/removal scriptlets and enable a systemd
 unit. Installation does not start or approve a device; an active service
 requires a deliberate restart after quiescing its sessions. Ordinary
 removal of the Linux `remote-device-commander` package requests signed
@@ -186,7 +186,7 @@ same-version upgrade acceptance.
 builds a native APK v2 package using Alpine abuild on the matching ISA
 and reuses the ELF admission checks. It installs the same static musl
 executable as the portable/DEB/RPM variants, prepares the same protected
-state, and ships an optional, non-enabled OpenRC service. APK version
+state, and enables the OpenRC service in the default runlevel on first install. APK version
 fields are numeric like MSI; the build commit is separate metadata.
 The caller supplies the signing key and only its public key accompanies
 the package. CI uses an ephemeral candidate key, not a public release
@@ -311,7 +311,7 @@ signals remove launcher-owned files. Portable inherits caller privileges and
 does not install a service. Explicit `--install` requires root and selects an
 existing package manager (Alpine apk, Debian-family apt-get, or RPM); ARMv7
 RPM is unsupported. It installs the verified native package without automatic
-enrollment or service start, then prints the foreground pairing and service
+enrollment or service start, then prints registration and service
 instructions. Existing profile state is retained. APK requires an already
 trusted release key and successful apk verification; no unsigned fallback or
 automatic trust-root installation occurs. Package manager dependency and

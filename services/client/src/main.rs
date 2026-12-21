@@ -69,6 +69,8 @@ async fn main() -> ExitCode {
         device_run::run(&args).await
     };
     match result {
+        #[cfg(all(target_os = "linux", feature = "wss"))]
+        Ok(()) if args.first().is_some_and(|command| command == "register") => service("start"),
         Ok(()) => {
             if args.as_slice() == ["--self-check"] {
                 println!("terminal=ok binary=ok http_proxy=off");

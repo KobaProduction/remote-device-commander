@@ -32,7 +32,7 @@ rdc_connect() (
             -h|--help)
                 printf '%s\n' 'Usage: connect.sh [--stable | --nightly] [--portable | --install] [--server HTTPS_ORIGIN]' \
                     'Defaults: Stable, temporary Portable (no installation).' \
-                    'Install: root required; native package only. Pair and start the service explicitly.' \
+                    'Install: root required; native package only. Register once to start the service.' \
                     'Portable only: --enable-http-proxy, --file-root PATH, --verbose.'
                 exit 0 ;;
             *) fail "Unknown launcher argument: $1 (see --help)." ;;
@@ -161,16 +161,10 @@ rdc_connect() (
         else
             printf '  remote-device-commander register --server %s\n' "$server"
         fi
-        printf '%s\n' 'After approval, start the service.' \
+        printf '%s\n' 'The service starts automatically after approval. Fresh installs enable boot startup.' \
             'Package: remote-device-commander. Run as root:' \
             '  remote-device-commander start' '  remote-device-commander status' '  remote-device-commander stop' \
-            'Stopping preserves registration. Removing the package requests permanent revocation.' \
-            'To start automatically on boot:'
-        if [ "$suffix" = .apk ]; then
-            printf '%s\n' '  rc-update add remote-device-commander default' '  rc-service remote-device-commander start'
-        else
-            printf '%s\n' '  systemctl enable --now remote-device-commander.service'
-        fi
+            'Stopping preserves registration. Removing the package requests permanent revocation.'
         exit 0
     fi
     chmod 700 "$dir/$name" || fail 'Cannot make client executable.'

@@ -1,5 +1,5 @@
 #!/sbin/openrc-run
-# Optional service; package installation never enables or starts it.
+# Enabled at install. Only a registered profile can start.
 description="Remote Device Commander client"
 command="/usr/bin/remote-device-commander"
 command_args="--data-dir /var/lib/remote-device-commander --config /var/lib/remote-device-commander/device.json --file-root /"
@@ -12,7 +12,8 @@ retry="SIGINT/20/SIGKILL/5"
 umask=0077
 start_pre() {
     # Never generate credentials or display pairing codes from a daemon.
-    if [ -f /var/lib/remote-device-commander/device.json ]; then
+    if [ -f /var/lib/remote-device-commander/device.json ] &&
+        [ ! -e /var/lib/remote-device-commander/registration.pending ]; then
         return 0
     fi
     eerror "RDC profile is not prepared; pair the client interactively first."

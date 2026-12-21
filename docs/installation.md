@@ -140,7 +140,8 @@ when the agent should have those privileges. For user-level access, choose
 the [portable binary](#linux-portable-binary).
 
 **1. Install the package.** The installer creates the service and its private
-directories. First installation leaves the service stopped and autostart off.
+directories. A fresh install enables autostart on systemd or OpenRC.
+The installer leaves the service stopped until registration.
 On Debian and Ubuntu the launcher downloads a verified DEB and passes it to
 APT. It does not add an APT repository. RPM and APK are also supported.
 Alpine requires the trusted release signing key in advance. Omit `sudo` in a root shell.
@@ -171,20 +172,14 @@ even if you supplied it to the installer.
 sudo remote-device-commander register --server https://your-rdc-server
 ```
 
-[Confirm the device in your browser](#pair-the-device). The command exits
-after approval. An interrupted attempt can be retried with the same command.
-Keep the service stopped during registration. The service profile lives at
+[Confirm the device in your browser](#pair-the-device). After approval,
+`register` starts the service and exits. Check `sudo remote-device-commander status`
+and look for **Online** in **Devices**. If interrupted before approval, repeat
+the same command with the service stopped. If only startup failed, retry
+`sudo remote-device-commander start`. The service profile lives at
 `/var/lib/remote-device-commander/device.json`.
 
-**3. Start the service.** Choose one startup policy.
-
-| Startup policy | Command |
-| --- | --- |
-| Start now, leave boot settings unchanged | `sudo remote-device-commander start` |
-| Start now and on every systemd boot | `sudo systemctl enable --now remote-device-commander.service` |
-| Start now and on every OpenRC boot as root | `rc-update add remote-device-commander default && remote-device-commander start` |
-
-Check `sudo remote-device-commander status` and confirm **Online** in **Devices**.
+**Service controls.**
 To pause and reconnect without losing registration, use `sudo remote-device-commander stop`
 and `sudo remote-device-commander start`. Stopping leaves boot settings unchanged.
 To disable autostart, use `sudo systemctl disable remote-device-commander.service`
@@ -192,13 +187,12 @@ or, on OpenRC as root, `rc-update del remote-device-commander default`.
 
 **Upgrade an existing installation.** Stop the service, rerun the installer
 for the desired channel and start the service again. An upgrade keeps the
-paired profile. Removing the package first requests permanent revocation.
+paired profile and existing boot policy. Removing the package first requests permanent revocation.
 
 ### Ubuntu on WSL
 
 Open the Ubuntu terminal and run `ps -p 1 -o comm=`. If it prints `systemd`,
-follow [Persistent service](#persistent-service) inside Ubuntu and choose
-the systemd boot option. Open the pairing link in your Windows browser.
+follow [Persistent service](#persistent-service) inside Ubuntu. Open the pairing link in your Windows browser.
 
 If systemd is off, [enable it in WSL](https://learn.microsoft.com/windows/wsl/systemd)
 before starting the service. Autostart applies when Ubuntu starts. It does
@@ -217,7 +211,13 @@ remote-device-commander --data-dir /var/lib/remote-device-commander --file-root 
 ```
 
 After approval and connection, press Ctrl+C and run `exit` to leave the root
-shell. Continue with step 3 of [Persistent service](#persistent-service).
+shell.
+
+If you already registered with version 0.1.34, skip the foreground command.
+For these older builds, start the service and enable it once on systemd with
+`sudo systemctl enable --now remote-device-commander.service`. On OpenRC, run
+`rc-update add remote-device-commander default` and `remote-device-commander start`
+as root.
 
 ### Linux portable binary
 
@@ -271,7 +271,9 @@ no package removal.
    code under **Devices → Add device**. Sign in to the intended account.
 2. Check the device details and choose **Confirm device** within ten minutes.
    Never send the link, code or `device.json` to an agent.
-3. If you used `register`, [start the service](#persistent-service) now.
+3. After approval the panel clears the pairing URL. An expired link also
+   returns to the device list. If the device is already listed, check its
+   status before starting another registration.
    Check **Devices** for an online connection. In your
    [MCP client](../README.md#connect-an-mcp-client), call `list_devices`.
    Confirm the device ID, `online: true` and `control_enabled: true`.

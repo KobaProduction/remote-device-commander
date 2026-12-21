@@ -1,8 +1,12 @@
 #!/bin/sh
 set -eu
 
-if [ "${1:-}" = remove ] && [ -d /run/systemd/system ]; then
-    systemctl disable --now remote-device-commander.service
+if [ "${1:-}" = remove ]; then
+    if [ -d /run/systemd/system ]; then
+        systemctl disable --now remote-device-commander.service
+    else
+        systemctl --no-reload disable remote-device-commander.service
+    fi
 fi
 [ "${1:-}" = remove ] || exit 0
 # The packager appends linux/unregister here after the removal guard.

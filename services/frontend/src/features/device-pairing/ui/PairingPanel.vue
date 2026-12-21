@@ -5,21 +5,20 @@ import { type Confirmation, confirmPairing, fetchPairing, type PairingPreview } 
 import { clearPairingLink } from "../lib/link.ts";
 
 const props = defineProps<{ pairingId: string; csrfToken: string; linkCode?: string | null }>();
-const emit = defineEmits<{ approved: [deviceId: string]; consumed: [] }>();
+const emit = defineEmits<{ approved: [deviceId: string]; consumed: []; closed: [notice: string] }>();
 const preview = ref<PairingPreview | null>(null);
 const loading = ref(true);
 const busy = ref(false);
 const linked = Boolean(props.linkCode);
 const code = ref(props.linkCode ?? "");
 const message = ref("");
-const approved = ref(false);
 const codePattern = /^[A-Fa-f0-9]{10}$/u;
 const validCode = computed(() => codePattern.test(code.value.trim()));
 
 function errorText(result: Confirmation): string {
   switch (result) {
     case "invalid-code": return "Incorrect or invalid pairing credential. Check the client console.";
-    case "missing": return "The request expired or the client disconnected. Restart the client.";
+    case "missing": return "This pairing link is no longer active. Check your devices or request a new link.";
     case "conflict": return "This device is already linked or is not released for pairing. Unlink it in the current account and start a new pairing.";
     case "unauthorized": return "Your session is no longer authorized. Sign in again.";
     default: return "Registration could not be completed. Check the server and client.";
@@ -36,7 +35,7 @@ onMounted(async () => {
   } else {
     clearPairingLink();
     code.value = "";
-    message.value = errorText(result.kind);
+    emit("closed", errorText(result.kind));
   }
 });
 
@@ -51,10 +50,11 @@ async function confirm(): Promise<void> {
   code.value = "";
   busy.value = false;
   if (result === "approved") {
-    approved.value = true;
     emit("approved", preview.value.device_uuid);
+  } else if (linked || result !== "invalid-code") {
+    emit("closed", errorText(result));
   } else {
-    message.value = linked ? `${errorText(result)} Use the pairing link or enter the code again to retry.` : errorText(result);
+    message.value = errorText(result);
   }
 }
 </script>
@@ -63,10 +63,6 @@ async function confirm(): Promise<void> {
   <section class="panel mb-6" aria-labelledby="pairing-heading">
     <h2 id="pairing-heading">Register this device</h2>
     <p v-if="loading" role="status" class="muted mt-2">Checking pairing request…</p>
-    <div v-else-if="approved" role="status" class="mt-3">
-      <p>Device registered to your account. The client will connect automatically.</p>
-      <a href="/devices" class="mt-2 inline-block underline">Back to devices</a>
-    </div>
     <template v-else>
       <div v-if="preview" class="mt-3 space-y-3">
         <p class="font-semibold">{{ preview.hostname }}</p>
@@ -87,8 +83,11 @@ async function confirm(): Promise<void> {
           </template>
           <p v-else class="text-sm font-medium">Ready to confirm this device.</p>
           <div class="flex flex-wrap gap-2">
-            <Button type="submit" :disabled="busy || !validCode">{{ busy ? "Registering…" : "Confirm device" }}</Button>
-            <a href="/devices" class="self-center text-sm underline" @click="clearPairingLink">Cancel</a>
+            <Button type="submit" class="relative" :disabled="busy || !validCode" :aria-busy="busy">
+              <span :class="{ 'opacity-0': busy }">Confirm device</span>
+              <span v-if="busy" aria-hidden="true" class="absolute size-4 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin" />
+            </Button>
+            <Button type="button" variant="ghost" :disabled="busy" @click="emit('closed', '')">Cancel</Button>
           </div>
         </form>
       </div>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useRouter } from "vue-router";
 import { DeviceCard, useDeviceInventory } from "@/entities/device/index.ts";
 import { ActivityHistory } from "@/features/activity-history/index.ts";
 import { AgentGuidance } from "@/features/agent-guidance/index.ts";
@@ -12,21 +13,39 @@ import { Pagination } from "@/shared/ui/pagination/index.ts";
 import DeviceControl from "./DeviceControl.vue";
 
 const props = defineProps<{ loginError?: unknown; pairing?: unknown }>();
+const router = useRouter();
+const pairingNotice = ref("");
 const routePairingId = computed(() => pairingLocator(props.pairing));
 const manualPairingId = ref<string | null>(null);
 const pairingId = computed(() => routePairingId.value ?? manualPairingId.value);
 const linkCode = ref<string | null>(null);
 watch(routePairingId, id => {
   manualPairingId.value = null;
+  if (id) { pairingNotice.value = ""; }
   linkCode.value = capturePairingLink(id);
 }, { immediate: true });
 function selectPairing(id: string, code: string): void {
+  pairingNotice.value = "";
   linkCode.value = code;
   manualPairingId.value = id;
 }
 const account = useBrowserAccount();
 const csrfToken = computed(() => account.csrfToken);
 const inventory = useDeviceInventory();
+function closePairing(notice: string) {
+  clearPairingLink();
+  manualPairingId.value = null;
+  linkCode.value = null;
+  pairingNotice.value = notice;
+  if (routePairingId.value) {
+    const { path, query } = router.currentRoute.value;
+    void router.replace({ path, query: { ...query, pairing: undefined }, hash: "" });
+  }
+}
+function approved(deviceId: string) {
+  closePairing("Device registered.");
+  void inventory.followPairing(deviceId);
+}
 const view = ref<"devices" | "activity" | "guidance">("devices");
 const selected = ref<{ id: string; label: string } | null>(null);
 const names = computed(() => Object.fromEntries(inventory.devices.map(device => [device.id, device.label])));
@@ -38,6 +57,7 @@ onMounted(() => inventory.first());
 watch(() => account.state.kind, (kind, previous) => {
   if (previous === "authenticated" && kind !== "authenticated") {
     inventory.clear();
+    pairingNotice.value = "";
     clearPairingLink();
     linkCode.value = null;
     manualPairingId.value = null;
@@ -60,7 +80,11 @@ onBeforeUnmount(() => inventory.clear());
       <Button v-if="inventory.status !== 'unauthorized' && view === 'devices'" type="button" variant="outline" :disabled="inventory.status === 'loading'" @click="inventory.first()">Refresh</Button>
     </div>
     <AuthControl v-if="inventory.status === 'unauthorized' || pairingId || (inventory.status === 'ready' && !csrfToken) || account.state.kind === 'unauthenticated'" :login-error="loginError" :pairing-id="pairingId" />
-    <PairingPanel v-if="pairingId && csrfToken" :key="pairingId" :pairing-id="pairingId" :link-code="linkCode" :csrf-token="csrfToken" @consumed="linkCode = null" @approved="inventory.followPairing($event)" />
+    <PairingPanel v-if="pairingId && csrfToken" :key="pairingId" :pairing-id="pairingId" :link-code="linkCode" :csrf-token="csrfToken" @consumed="linkCode = null" @approved="approved" @closed="closePairing" />
+    <div v-if="pairingNotice && csrfToken && !pairingId" class="panel mb-3 flex items-center justify-between gap-3">
+      <p role="status" class="text-sm">{{ pairingNotice }}</p>
+      <Button type="button" size="sm" variant="ghost" @click="pairingNotice = ''">Dismiss</Button>
+    </div>
     <nav v-if="csrfToken" class="section-nav" aria-label="Device views">
       <Button type="button" :variant="view === 'devices' ? 'secondary' : 'ghost'" :aria-pressed="view === 'devices'" @click="view = 'devices'">My devices</Button>
       <Button type="button" :variant="view === 'activity' ? 'secondary' : 'ghost'" :aria-pressed="view === 'activity'" @click="showActivity(null)">Activity</Button>

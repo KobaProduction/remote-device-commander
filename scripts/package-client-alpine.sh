@@ -44,6 +44,7 @@ sed -e "s/@VERSION@/$pkgver/g" -e "s/@ARCH@/$arch/g" \
 for hook in post-install post-upgrade; do
     {
         printf '#!/bin/sh\nset -- configure\n'
+        if [ "$hook" = post-upgrade ]; then printf 'set -- configure upgrade\n'; fi
         cat "$repo/services/client/packaging/linux/postinst"
     } > "$recipe/remote-device-commander.$hook"
 done

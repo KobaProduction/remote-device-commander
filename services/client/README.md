@@ -27,8 +27,8 @@ cargo check --locked -p remote-device-commander --no-default-features --features
 
 Full integrated checks live in `../../scripts/verify.sh`; it respects native Cargo configuration and host-managed caches, as do direct service builds. See [installation and removal](../../docs/installation.md) for user setup.
 The Linux package installs the service before registration. Run
-`sudo remote-device-commander register`, approve the private link and then
-run `sudo remote-device-commander start`. The client generates its own P-256
+`sudo remote-device-commander register`, then approve the private link.
+The service starts automatically. The client generates its own P-256
 key. Only operator-provisioned identities require `--client-key`.
 No device certificate is required. `--ca-cert` selects a trusted test CA.
 The device HTTP/MCP proxy stays disabled unless started with `--enable-http-proxy`.

@@ -4,6 +4,7 @@ Wants=network-online.target
 After=network-online.target
 # The client validates the matching key and never initializes in service mode.
 ConditionPathExists=/var/lib/remote-device-commander/device.json
+ConditionPathExists=!/var/lib/remote-device-commander/registration.pending
 
 [Service]
 Type=simple

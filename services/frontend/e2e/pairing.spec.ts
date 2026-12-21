@@ -22,6 +22,9 @@ it("carries a private link across sign-in and confirms only on click", async ({
 }) => {
   let authenticated = false;
   let confirmations = 0;
+  await page.route(`**/api/v1/devices/${DEVICE}`, (route) =>
+    route.fulfill({ status: 404 }),
+  );
   await page.route("**/auth/me", (route) =>
     authenticated
       ? route.fulfill({
@@ -78,4 +81,77 @@ it("carries a private link across sign-in and confirms only on click", async ({
   await confirm.click();
   await expect.poll(() => confirmations).toBe(1);
   await expect(page.locator("body")).not.toContainText(CODE);
+  await expect(page).toHaveURL("/devices");
+  await expect(page.getByText("Register this device")).toHaveCount(0);
+  await page.reload();
+  await expect(
+    page.getByText("Add device", { exact: true }).first(),
+  ).toBeVisible();
+  expect(confirmations).toBe(1);
+});
+
+it("clears an expired pairing link and keeps it cleared on reload", async ({
+  page,
+}) => {
+  let previews = 0;
+  await page.route("**/auth/me", (route) =>
+    route.fulfill({
+      json: {
+        issuer: "https://fixture.invalid",
+        subject: "fixture",
+        display_name: "Test account",
+        csrf_token: CSRF,
+      },
+    }),
+  );
+  await page.route("**/api/v1/devices?**", (route) =>
+    route.fulfill({ json: { items: [], total: "0", next_cursor: null } }),
+  );
+  await page.route(`**/api/v1/pairings/${ID}`, (route) => {
+    previews++;
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto(`/devices?pairing=${ID}#confirm=${CODE}`);
+  await expect(page).toHaveURL("/devices");
+  await expect(page.getByText("Register this device")).toHaveCount(0);
+  const dismiss = page.getByRole("button", { name: "Dismiss" });
+  await dismiss.click();
+  await expect(dismiss).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText("No devices available")).toBeVisible();
+  expect(previews).toBe(1);
+});
+
+it("cleans up cancellation and expiry during confirmation", async ({
+  page,
+}) => {
+  await page.route("**/auth/me", (route) =>
+    route.fulfill({
+      json: {
+        issuer: "https://fixture.invalid",
+        subject: "fixture",
+        display_name: "Test account",
+        csrf_token: CSRF,
+      },
+    }),
+  );
+  await page.route("**/api/v1/devices?**", (route) =>
+    route.fulfill({ json: { items: [], total: "0", next_cursor: null } }),
+  );
+  await page.route(`**/api/v1/pairings/${ID}`, (route) =>
+    route.fulfill({ json: preview }),
+  );
+  await page.route(`**/api/v1/pairings/${ID}/confirm`, (route) =>
+    route.fulfill({ status: 404 }),
+  );
+  const url = `/devices?pairing=${ID}#confirm=${CODE}`;
+  await page.goto(url);
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page).toHaveURL("/devices");
+  await expect(page.getByRole("button", { name: "Dismiss" })).toHaveCount(0);
+  await page.goto(url);
+  await page.getByRole("button", { name: "Confirm device" }).click();
+  await expect(page).toHaveURL("/devices");
+  await expect(page.getByText("Register this device")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Dismiss" })).toBeVisible();
 });

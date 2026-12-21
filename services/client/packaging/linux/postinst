@@ -43,8 +43,15 @@ if [ "${1:-}" = configure ]; then
     for name in device.json runtime.lock; do
         protect_profile_file "/var/lib/remote-device-commander/$name"
     done
+    # Only fresh installs set boot policy. Never start or pair in a package hook.
+    if [ -z "${2:-}" ]; then
+        if [ -f /etc/init.d/remote-device-commander ]; then
+            rc-update add remote-device-commander default
+        else
+            systemctl --no-reload enable remote-device-commander.service
+        fi
+    fi
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload
     fi
 fi
-# Explicitly start/enable only after the device has been approved.
