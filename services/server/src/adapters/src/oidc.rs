@@ -22,6 +22,7 @@ use subtle::ConstantTimeEq;
 
 /// Public OIDC configuration supplied by the server deployment.
 /// The external provider is never hard-coded and the browser needs no OIDC settings.
+#[derive(Clone)]
 pub struct OidcConfig {
     issuer: String,
     client_id: String,

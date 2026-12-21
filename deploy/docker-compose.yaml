@@ -69,7 +69,13 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=32m
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      # A static page alone stays healthy if web loses the server network namespace.
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsS -o /dev/null http://127.0.0.1:8080/ &&
+          code=$$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/v1/devices) &&
+          [ "$$code" = 401 ]
       interval: 20s
       timeout: 5s
       retries: 5

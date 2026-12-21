@@ -143,6 +143,25 @@ async fn spawn_device_listeners(
     Ok(())
 }
 
+// Keep the server network namespace alive while the identity provider starts.
+// Only discovery is safe to repeat here, never a login or token exchange.
+async fn discover_oidc<T, F: Future<Output = Result<T, oidc::OidcError>>>(
+    mut connect: impl FnMut() -> F,
+    mut wait: impl AsyncFnMut(Duration),
+) -> Result<T, oidc::OidcError> {
+    let mut delay = Duration::from_secs(1);
+    loop {
+        match connect().await {
+            Err(oidc::OidcError::ProviderUnavailable) => {
+                eprintln!("rdc-server: OIDC discovery unavailable, retrying in {delay:?}");
+                wait(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(30));
+            }
+            result => return result,
+        }
+    }
+}
+
 async fn configured_browser(
     clock: Arc<SystemClock>,
     config: Option<oidc::OidcConfig>,
@@ -151,9 +170,12 @@ async fn configured_browser(
         return Ok(None);
     };
     let flow = Arc::new(
-        oidc::OidcFlow::connect(config)
-            .await
-            .map_err(|error| format!("OIDC provider discovery failed: {error:?}"))?,
+        discover_oidc(
+            || oidc::OidcFlow::connect(config.clone()),
+            tokio::time::sleep,
+        )
+        .await
+        .map_err(|error| format!("OIDC provider discovery failed: {error:?}"))?,
     );
     Ok(Some(Arc::new(browser_http::BrowserAuth::new(
         Arc::new(browser_sessions::BrowserSessions::new(clock, 512)),
@@ -280,7 +302,10 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
     // The local technical principal is available only in standalone mode.
     // A configured public origin never enables it as an OAuth fallback.
     let standalone_mcp = local_mcp_allowed(oidc_config.as_ref());
-    let browser = configured_browser(clock, oidc_config).await?;
+    let browser = tokio::select! {
+        result = configured_browser(clock, oidc_config) => result?,
+        signal = shutdown_signal() => return Ok(signal?),
+    };
     let pairing = configured_pairing(commands, registry, routes.clone(), browser.is_some());
     let transport = TransportState::with_data_and_pairing(
         lifecycle,
@@ -385,4 +410,39 @@ fn credential() -> Result<Option<ServiceCredential>, Error> {
     // encryption root or an OIDC credential; never expose the root in HTTP.
     let principal = PrincipalRef::new("rdc-local".into(), "api".into())?;
     Ok(Some(ServiceCredential::new(token, principal)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn oidc_discovery_waits_for_recovery_with_capped_backoff() {
+        let mut delays = Vec::new();
+        let mut attempts = 0;
+        let result = discover_oidc(
+            || {
+                attempts += 1;
+                std::future::ready(if attempts < 8 {
+                    Err(oidc::OidcError::ProviderUnavailable)
+                } else {
+                    Ok(attempts)
+                })
+            },
+            async |delay| delays.push(delay.as_secs()),
+        )
+        .await;
+        assert!(matches!(result, Ok(8)));
+        assert_eq!(delays, [1, 2, 4, 8, 16, 30, 30]);
+    }
+
+    #[tokio::test]
+    async fn oidc_discovery_does_not_retry_other_errors() {
+        let result = discover_oidc(
+            || std::future::ready(Err::<(), _>(oidc::OidcError::Unauthenticated)),
+            async |_| unreachable!("unexpected retry"),
+        )
+        .await;
+        assert!(matches!(result, Err(oidc::OidcError::Unauthenticated)));
+    }
 }
