@@ -56,6 +56,39 @@ async fn upgrade(
         .on_upgrade(move |socket| handle(socket, state))
 }
 
+async fn upgrade_unregister(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if headers.contains_key(axum::http::header::ORIGIN) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(hub) = state.transport.pairing.clone() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Ok(permit) = state.pairing_budget.clone().try_acquire_owned() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    ws.max_message_size(512)
+        .max_frame_size(512)
+        .on_upgrade(move |mut socket| async move {
+            let _permit = permit;
+            let _ = tokio::time::timeout(Duration::from_secs(10), async {
+                let Ok(peer) =
+                    super::auth::prove(&mut socket, &state.auth_budget, AuthPurpose::Unregister)
+                        .await
+                else {
+                    return;
+                };
+                if hub.unregister(peer).await.is_ok() {
+                    let _ = socket.send(Message::Text("unregistered".into())).await;
+                }
+            })
+            .await;
+        })
+}
+
 async fn upgrade_pairing(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -745,6 +778,7 @@ pub async fn serve_wss(
         .route("/device/v1/connect", get(upgrade))
         .route("/device/v1/data", get(upgrade_data))
         .route("/device/v1/pair", get(upgrade_pairing))
+        .route("/device/v1/unregister", get(upgrade_unregister))
         .with_state(AppState {
             transport: state,
             shutdown: shutdown.clone(),

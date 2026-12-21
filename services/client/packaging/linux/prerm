@@ -4,4 +4,5 @@ set -eu
 if [ "${1:-}" = remove ] && [ -d /run/systemd/system ]; then
     systemctl disable --now rdc-client.service
 fi
-# Device identity and local files are retained for deliberate recovery/reinstall.
+[ "${1:-}" = remove ] && [ "${2:-}" != in-favour ] || exit 0
+# The packager appends linux/unregister here after the removal guard.

@@ -130,11 +130,16 @@ build_deb() {
     install -Dm755 "$stage/$name" "$package/usr/bin/rdc-client"
     install -Dm644 "$packaging/rdc-client.service" \
         "$package/usr/lib/systemd/system/rdc-client.service"
+    install -Dm755 "$packaging/remote-device-commander" "$package/usr/bin/remote-device-commander"
     for script in postinst prerm postrm; do
         install -Dm755 "$packaging/$script" "$package/DEBIAN/$script"
     done
+    cat "$packaging/unregister" >> "$package/DEBIAN/prerm"
     cat > "$package/DEBIAN/control" <<EOF
-Package: rdc-client
+Package: remote-device-commander
+Conflicts: rdc-client
+Replaces: rdc-client
+Provides: rdc-client
 Version: $version
 Section: admin
 Priority: optional
@@ -164,17 +169,21 @@ build_rpm() {
     mkdir -p "$top"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
     install -m755 "$stage/$name" "$top/SOURCES/rdc-client"
     install -m644 "$packaging/rdc-client.service" "$top/SOURCES/rdc-client.service"
+    install -m755 "$packaging/remote-device-commander" "$top/SOURCES/remote-device-commander"
     cat > "$top/SPECS/rdc-client.spec" <<EOF
 # Prebuilt payload must remain byte-identical to the portable executable.
 %global debug_package %{nil}
 %global __os_install_post %{nil}
-Name: rdc-client
+Name: remote-device-commander
+Obsoletes: rdc-client < 1:0
+Provides: rdc-client = %{version}-%{release}
 Version: $rpm_version
 Release: $rpm_release
 Summary: Remote Device Commander native WSS client
 License: MIT
 Source0: rdc-client
 Source1: rdc-client.service
+Source2: remote-device-commander
 Requires: $rpm_depends
 
 %description
@@ -182,6 +191,7 @@ Account-authorized terminal and file access over outbound WSS.
 Installation does not start the client or approve a device.
 
 %install
+install -Dm755 %{SOURCE2} %{buildroot}/usr/bin/remote-device-commander
 install -Dm755 %{SOURCE0} %{buildroot}/usr/bin/rdc-client
 install -Dm644 %{SOURCE1} %{buildroot}/usr/lib/systemd/system/rdc-client.service
 
@@ -193,12 +203,14 @@ $(rpm_script postinst)
 if [ "\$1" -eq 0 ]; then
     set -- remove
 $(rpm_script prerm)
+$(rpm_script unregister)
 fi
 
 %postun -p /bin/sh
 $(rpm_script postrm)
 
 %files
+/usr/bin/remote-device-commander
 /usr/bin/rdc-client
 /usr/lib/systemd/system/rdc-client.service
 EOF

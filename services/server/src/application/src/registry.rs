@@ -272,6 +272,43 @@ impl RegistryCommands {
             })
     }
 
+    /// Retire only the persistent identity that proved possession for removal.
+    /// A repeated acknowledgement is safe after a lost response.
+    ///
+    /// # Errors
+    /// Rejects key mismatches, temporary identities and concurrent changes.
+    pub async fn unregister(
+        &self,
+        peer: crate::routing::VerifiedDevice,
+    ) -> Result<(), RegistryError> {
+        let id = peer.device_uuid;
+        let Some(mut record) = self.store.get(id).await? else {
+            // A profile may have been prepared without ever completing pairing.
+            return Ok(());
+        };
+        if record.registration.key() != peer.key || record.registration.is_temporary() {
+            return Err(RegistryError::Invalid);
+        }
+        if record.registration.status() != rdc_server_domain::EnrollmentStatus::Revoked {
+            let revision = record.registration.revision();
+            record
+                .registration
+                .revoke()
+                .map_err(|_| RegistryError::Conflict)?;
+            let actor = PrincipalRef::new("rdc-device".into(), id.value().to_string())
+                .map_err(|_| RegistryError::Invalid)?;
+            if !self
+                .store
+                .compare_and_swap(&record, revision, &actor)
+                .await?
+            {
+                return Err(RegistryError::Conflict);
+            }
+        }
+        self.routes.revoke(id).await?;
+        Ok(())
+    }
+
     /// Revokes registry authority before invalidating its active route.
     ///
     /// # Errors

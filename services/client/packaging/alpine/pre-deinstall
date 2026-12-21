@@ -10,4 +10,4 @@ for entry in /etc/runlevels/*/rdc-client; do
     level=${entry%/rdc-client}
     rc-update del rdc-client "${level##*/}"
 done
-# Preserve the account, device configuration, private key and local files.
+# The packager appends linux/unregister here for final removal only.

@@ -122,6 +122,30 @@ async fn initialize_requires_auth_and_enables_mcp_tools() -> Result<(), Box<dyn 
     let (status, result) = invoke(app()?, message, true).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(result["result"]["capabilities"]["tools"], json!({}));
+    assert!(
+        result["result"]["instructions"]
+            .as_str()
+            .is_some_and(|s| s.contains("read_skill_first"))
+    );
+    for (name, args, expected) in [
+        ("read_skill_first", json!({}), "docs/installation.md"),
+        ("get_help", json!({"tool":"start_process"}), "command"),
+        ("get_help", json!({"tool":"fake_tool"}), "INVALID_ARGUMENT"),
+    ] {
+        let (_, reply) = invoke(
+            app()?,
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call",
+            "params":{"name":name,"arguments":args}}),
+            true,
+        )
+        .await?;
+        assert!(
+            reply["result"]["content"][0]["text"]
+                .as_str()
+                .is_some_and(|s| s.contains(expected)),
+            "{reply}"
+        );
+    }
     Ok(())
 }
 #[tokio::test]
@@ -141,7 +165,7 @@ async fn tool_discovery_and_denial_are_real_mcp_messages() -> Result<(), Box<dyn
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!(names.len(), 12, "keep the console-first surface small");
+    assert_eq!(names.len(), 14, "keep the console-first surface small");
     for required in [
         "list_devices",
         "start_process",
@@ -155,6 +179,8 @@ async fn tool_discovery_and_denial_are_real_mcp_messages() -> Result<(), Box<dyn
         "proxy_request",
         "proxy_close",
         "get_usage_stats",
+        "read_skill_first",
+        "get_help",
     ] {
         assert!(names.contains(&required), "{required} is missing");
     }

@@ -52,6 +52,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/devices/{device_uuid}/control": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put: operations["setDeviceControl"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/devices/{device_uuid}/terminals": {
     parameters: {
       query?: never;
@@ -61,6 +77,22 @@ export interface paths {
     };
     get: operations["listTerminals"];
     put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/guidance": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations["readGuidance"];
+    put: operations["saveGuidance"];
     post?: never;
     delete?: never;
     options?: never;
@@ -148,6 +180,9 @@ export interface components {
      * @enum {string}
      */
     ConnectivityDto: "online" | "offline";
+    DeviceControl: {
+      enabled: boolean;
+    };
     /** @description Bounded authorized inventory page. */
     DeviceList: {
       /** @description Accessible records. */
@@ -163,8 +198,10 @@ export interface components {
       capabilities: components["schemas"]["CapabilitiesDto"];
       /** @description Lossless decimal u64, present even when null. */
       connection_generation: string | null;
-      /** @description Current execution availability. */
+      /** @description Current connection state. */
       connectivity: components["schemas"]["ConnectivityDto"];
+      /** @description Account permission independent of connectivity. */
+      control_enabled: boolean;
       /**
        * Format: uuid
        * @description Stable enrolled identity.
@@ -227,6 +264,12 @@ export interface components {
       /** @description Retry disposition. */
       retry: components["schemas"]["RetryDto"];
     };
+    GuidanceProfile: {
+      guide: string;
+      instructions: string;
+      tools: string[];
+      user: components["schemas"]["Preferences"];
+    };
     /**
      * @description OS descriptor.
      * @enum {string}
@@ -260,6 +303,17 @@ export interface components {
       architecture: string;
       /** @description Operating system family. */
       os: components["schemas"]["OsDto"];
+    };
+    Preference: {
+      enabled: boolean;
+      text: string;
+      /** @description Empty selects the entire account. */
+      tool: string;
+    };
+    Preferences: {
+      entries: components["schemas"]["Preference"][];
+      /** Format: int32 */
+      revision: number;
     };
     /**
      * @description Safe retry guidance.
@@ -568,6 +622,71 @@ export interface operations {
       };
     };
   };
+  setDeviceControl: {
+    parameters: {
+      query?: never;
+      header: {
+        "x-rdc-csrf": string;
+      };
+      path: {
+        device_uuid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DeviceControl"];
+      };
+    };
+    responses: {
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+    };
+  };
   listTerminals: {
     parameters: {
       query?: never;
@@ -605,6 +724,106 @@ export interface operations {
         };
       };
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+    };
+  };
+  readGuidance: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["GuidanceProfile"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+    };
+  };
+  saveGuidance: {
+    parameters: {
+      query?: never;
+      header: {
+        "x-rdc-csrf": string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["Preferences"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["GuidanceProfile"];
+        };
+      };
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      403: {
         headers: {
           [name: string]: unknown;
         };

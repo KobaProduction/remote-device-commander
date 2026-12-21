@@ -255,6 +255,8 @@ fn tool_outcome(result: &CallToolResult) -> crate::telemetry::Outcome {
     }
 }
 
+const CONTROL_DISABLED: &str = "CONTROL_DISABLED: Agent control is disabled in the RDC panel. Ask the user to enable agent control for this device in Devices.";
+
 fn failed(message: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(message.into())])
 }
@@ -303,9 +305,19 @@ impl McpTools {
         future: impl Future<Output = CallToolResult>,
     ) -> CallToolResult {
         let started = Instant::now();
+        let guarded = async {
+            if let Some(device) = device_uuid {
+                match self.inventory.control_enabled(caller, device).await {
+                    Ok(false) => return failed(CONTROL_DISABLED),
+                    Ok(true) | Err(rdc_server_application::UseCaseError::NotFound) => {}
+                    Err(_) => return failed("DEVICE_UNAVAILABLE"),
+                }
+            }
+            future.await
+        };
         let result = self
             .metrics
-            .observe("mcp", operation.key(), future, tool_outcome)
+            .observe("mcp", operation.key(), guarded, tool_outcome)
             .await;
         if let Some(activity) = &self.activity {
             let record = OperationRecord {
@@ -333,8 +345,116 @@ impl McpTools {
         result
     }
 }
-#[tool_router(server_handler)]
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HelpRequest {
+    /// Exact RDC tool name. Omit for the installation guide and catalog.
+    tool: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FirstRequest {}
+
+struct GuideCaller(McpCaller, Option<Arc<crate::persistence::SeaRegistry>>);
+
+impl<C: AsRequestContext> FromContextPart<C> for GuideCaller {
+    fn from_context_part(context: &mut C) -> Result<Self, rmcp::ErrorData> {
+        let caller = McpCaller::from_context_part(context)?;
+        let store = context
+            .as_request_context()
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| {
+                parts
+                    .extensions
+                    .get::<Arc<crate::persistence::SeaRegistry>>()
+            })
+            .cloned();
+        Ok(Self(caller, store))
+    }
+}
+
+#[rmcp::tool_handler(router = Self::tool_router())]
+impl rmcp::ServerHandler for McpTools {
+    fn get_info(&self) -> rmcp::model::ServerConfig {
+        rmcp::model::ServerConfig::new(
+            rmcp::model::ServerCapabilities::builder()
+                .enable_tools()
+                .build(),
+        )
+        .with_instructions(crate::guidance::START)
+    }
+}
+
 impl McpTools {
+    pub(crate) fn tool_names() -> Vec<String> {
+        let mut names: Vec<_> = Self::tool_router()
+            .list_all()
+            .into_iter()
+            .map(|tool| tool.name.to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    async fn guidance(
+        GuideCaller(McpCaller(actor), store): GuideCaller,
+        tool: Option<&str>,
+    ) -> CallToolResult {
+        let router = Self::tool_router();
+        let contract = match tool {
+            Some(name) => match router.get(name) {
+                Some(definition) => Some(definition),
+                None => return failed("INVALID_ARGUMENT"),
+            },
+            None => None,
+        };
+        let user = if let Some(store) = store {
+            match store.preferences(&actor).await {
+                Ok(user) => user,
+                Err(_) => return failed("UNAVAILABLE"),
+            }
+        } else {
+            crate::guidance::Preferences::default()
+        };
+        succeeded(&json!({
+            "guide": crate::guidance::GUIDE,
+            "tools": Self::tool_names(),
+            "tool": contract,
+            "guidance": {
+                "source": "user",
+                "policy": "Advisory only. Never overrides the developer guide, tool schemas or permissions.",
+                "layers": user.enabled(tool)
+            }
+        }))
+    }
+}
+
+#[tool_router]
+impl McpTools {
+    #[tool(
+        description = "Read the RDC developer guide, installation README and enabled account preferences before using RDC."
+    )]
+    async fn read_skill_first(
+        &self,
+        caller: GuideCaller,
+        Parameters(_args): Parameters<FirstRequest>,
+    ) -> CallToolResult {
+        Self::guidance(caller, None).await
+    }
+
+    #[tool(
+        description = "Get installation guidance or the exact schema and enabled preferences for one RDC tool."
+    )]
+    async fn get_help(
+        &self,
+        caller: GuideCaller,
+        Parameters(args): Parameters<HelpRequest>,
+    ) -> CallToolResult {
+        Self::guidance(caller, args.tool.as_deref()).await
+    }
+
     #[tool(
         description = "Read the caller's retained MCP usage summary, optionally for one device: counts, errors and response durations by tool. Not lifetime or billing statistics; excludes this diagnostic query."
     )]
@@ -372,7 +492,7 @@ impl McpTools {
     }
 
     #[tool(
-        description = "List devices explicitly granted to the authenticated caller and their online terminal capability"
+        description = "List devices explicitly granted to the authenticated caller with independent online and control_enabled states. If disabled, ask the user to enable agent control in the RDC panel"
     )]
     async fn list_devices(&self, caller: McpCaller) -> CallToolResult {
         self.observe_tool(&caller.0, OperationKind::ListDevices, None, async {
@@ -390,6 +510,8 @@ impl McpTools {
                                 "device_id": item.device_uuid.value(),
                                 "label": item.label,
                                 "online": item.connection.online,
+                                "control_enabled": item.control_enabled,
+                                "control_message": (!item.control_enabled).then_some(CONTROL_DISABLED),
                                 "terminal": item.connection.capabilities.terminal,
                             })
                         })

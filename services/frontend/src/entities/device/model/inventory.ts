@@ -173,6 +173,7 @@ export const useDeviceInventory = defineStore("rdc.device-inventory", () => {
     previous,
     resize,
     load,
+    reload: () => load(pageCursors.value[page.value - 1] ?? null),
     followPairing,
     clear,
   };

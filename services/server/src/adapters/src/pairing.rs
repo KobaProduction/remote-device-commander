@@ -126,6 +126,10 @@ fn generate_code() -> Option<String> {
 }
 
 impl PairingHub {
+    pub(crate) async fn unregister(&self, peer: VerifiedDevice) -> Result<(), RegistryError> {
+        self.commands.unregister(peer).await
+    }
+
     /// Compose one bounded live pairing store with the persistent registry.
     #[must_use]
     pub fn new(

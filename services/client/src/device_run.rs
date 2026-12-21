@@ -120,6 +120,7 @@ enum LaunchMode {
     Run,
     Once,
     Init,
+    Unregister,
     Local(profile::LocalAction),
 }
 
@@ -127,6 +128,7 @@ fn launch_mode(flag: &str) -> Option<LaunchMode> {
     match flag {
         "--once" => Some(LaunchMode::Once),
         "--init" => Some(LaunchMode::Init),
+        "--unregister" => Some(LaunchMode::Unregister),
         "--status" => Some(LaunchMode::Local(profile::LocalAction::Status)),
         "--logout" => Some(LaunchMode::Local(profile::LocalAction::Logout)),
         "--resume" => Some(LaunchMode::Local(profile::LocalAction::Resume)),
@@ -302,6 +304,11 @@ fn manage_local(action: profile::LocalAction, args: &LaunchArguments<'_>) -> Res
 
 impl Settings {
     fn from_arguments(args: &LaunchArguments<'_>) -> Result<Self, Error> {
+        if args.mode == LaunchMode::Unregister
+            && (args.get("--config").is_none() || args.relink || args.uses_explicit_identity())
+        {
+            return Err(Error::InvalidArgument);
+        }
         if matches!(args.mode, LaunchMode::Local(_)) {
             return Err(Error::InvalidArgument);
         }
@@ -974,11 +981,67 @@ fn runtime_resources(settings: &Settings) -> Result<ClientResources, Error> {
     })
 }
 
+#[cfg(feature = "wss")]
+async fn unregister(settings: &Settings) -> Result<(), Error> {
+    let credentials = credentials(settings).await?;
+    let device = wire::Uuid {
+        value: settings.device.bytes().to_vec(),
+    };
+    transport::unregister(&settings.server, &credentials, &device).await?;
+    eprintln!("Device registration retired.");
+    Ok(())
+}
+
+#[cfg(not(feature = "wss"))]
+async fn unregister(_settings: &Settings) -> Result<(), Error> {
+    Err(Error::CapabilityDisabled)
+}
+
+/// MSI supplies the per-user folder explicitly. The installer service's
+/// environment may differ from that of the impersonated desktop user.
+#[cfg(windows)]
+async fn uninstall_msi(
+    directory: &str,
+    retire: impl AsyncFnOnce(&Settings) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let path = PathBuf::from(directory).join("device.json");
+    if !path.is_absolute() {
+        return Err(Error::InvalidArgument);
+    }
+    if !path.try_exists().map_err(|_| Error::Io)? {
+        return Ok(());
+    }
+    let arguments = [
+        "--unregister".into(),
+        "--data-dir".into(),
+        directory.into(),
+        "--config".into(),
+        path.to_str().ok_or(Error::InvalidArgument)?.into(),
+        // Retirement does not need access to the original transfer directory.
+        "--file-root".into(),
+        directory.into(),
+    ];
+    let settings = Settings::from_arguments(&LaunchArguments::parse(&arguments)?)?;
+    retire(&settings).await?;
+    // Keep the lock until the acknowledged identity is out of the startup path.
+    let archive = path.with_file_name(format!("device.revoked.{}", settings.device_uuid));
+    if archive.try_exists().map_err(|_| Error::Io)? {
+        return Err(Error::Io);
+    }
+    std::fs::rename(path, archive).map_err(|_| Error::Io)
+}
+
 pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
     eprintln!(
         "Remote Device Commander Client v{}",
         option_env!("RDC_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
     );
+    #[cfg(windows)]
+    if let [flag, directory] = arguments
+        && flag == "--msi-uninstall"
+    {
+        return uninstall_msi(directory, unregister).await;
+    }
     let args = LaunchArguments::parse(arguments)?;
     if let LaunchMode::Local(action) = args.mode {
         return manage_local(action, &args);
@@ -987,6 +1050,13 @@ pub(super) async fn run(arguments: &[String]) -> Result<(), Error> {
         eprintln!("Invalid, missing or busy device profile. Use --server https://your-rdc-server on first run; existing profiles must not be overwritten. See --help.");
     })?;
     startup_summary(&settings);
+    if settings.mode == LaunchMode::Unregister {
+        return unregister(&settings).await;
+    }
+    run_profile(settings).await
+}
+
+async fn run_profile(settings: Settings) -> Result<(), Error> {
     if let Some(result) = paused_result(&settings) {
         return result;
     }

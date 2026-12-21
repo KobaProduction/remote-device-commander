@@ -5,6 +5,7 @@ pub mod device_gateway;
 pub mod device_transport;
 pub mod enrollment;
 pub mod file_gateway;
+mod guidance;
 pub mod http;
 pub mod live_routes;
 pub mod mcp;

@@ -52,11 +52,11 @@ package_version() {
 
 installed_version() {
     case "$format" in
-        deb) dpkg-query -W -f='${Version}' rdc-client ;;
-        rpm) rpm -q --queryformat '%{VERSION}-%{RELEASE}' rdc-client ;;
+        deb) dpkg-query -W -f='${Version}' remote-device-commander ;;
+        rpm) rpm -q --queryformat '%{VERSION}-%{RELEASE}' remote-device-commander ;;
         apk)
-            apk info -e rdc-client >/dev/null || return 1
-            apk info -v | sed -n 's/^rdc-client-\([0-9][^[:space:]]*\)$/\1/p'
+            apk info -e remote-device-commander >/dev/null || return 1
+            apk info -v | sed -n 's/^remote-device-commander-\([0-9][^[:space:]]*\)$/\1/p'
             ;;
     esac
 }
@@ -79,9 +79,9 @@ install_candidate() {
 
 remove_package() {
     case "$format" in
-        deb) dpkg -r rdc-client ;;
-        rpm) rpm -e rdc-client ;;
-        apk) apk del rdc-client ;;
+        deb) dpkg -r remote-device-commander ;;
+        rpm) rpm -e remote-device-commander ;;
+        apk) apk del remote-device-commander ;;
     esac
 }
 
@@ -109,6 +109,7 @@ check_service_disabled() {
 
 check_installed() {
     [[ "$(command -v rdc-client)" == /usr/bin/rdc-client ]]
+    [[ -x /usr/bin/remote-device-commander ]]
     cmp -s /usr/bin/rdc-client "$portable"
     rdc-client --self-check
     if [[ "$format" == apk ]]; then
@@ -185,11 +186,11 @@ check_booted_systemd() {
     second=$(check_running_systemd)
     [[ "$first" != "$second" && ! -d "/proc/$first" ]]
     check_fixture
-    systemctl stop rdc-client.service
+    remote-device-commander stop
     if systemctl is-active --quiet rdc-client.service; then exit 1; fi
     [[ ! -d "/proc/$second" ]]
     echo "PASS booted systemd start/restart/stop and unchanged identity"
-    systemctl start rdc-client.service
+    remote-device-commander start
     sleep 2
     third=$(check_running_systemd)
     remove_package

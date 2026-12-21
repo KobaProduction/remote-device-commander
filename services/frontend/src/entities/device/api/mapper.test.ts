@@ -7,6 +7,7 @@ const device: DeviceTransport = {
   platform: { os: "windows", architecture: "x86_64" },
   enrollment_status: "approved",
   connectivity: "online",
+  control_enabled: true,
   last_seen_at: "2026-11-11T00:00:00.000Z",
   connection_generation: "18446744073709551615",
   capabilities: { terminal: true, files: true, http_proxy: false },
@@ -17,6 +18,13 @@ describe("inventory transport to UI boundary", () => {
     expect(result.generation).toBe("18446744073709551615");
     expect(result.platform).toBe("Windows · x86_64");
     expect(result.capabilities.proxy).toBe(false);
+  });
+  it("keeps a blocked device online without exposing capabilities", () => {
+    const result = mapDevice({ ...device, control_enabled: false });
+    expect(result.online).toBe(true);
+    expect(result.controlEnabled).toBe(false);
+    expect(result.generation).toBe(device.connection_generation);
+    expect(Object.values(result.capabilities)).not.toContain(true);
   });
   it("fences stale offline or unapproved capabilities", () => {
     expect(

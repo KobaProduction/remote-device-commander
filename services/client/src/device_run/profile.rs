@@ -115,6 +115,9 @@ fn is_link(metadata: &Metadata) -> bool {
 }
 
 fn check_permissions(metadata: &Metadata, private: bool) -> Result<(), Error> {
+    if is_link(metadata) {
+        return Err(Error::InvalidArgument);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -127,16 +130,13 @@ fn check_permissions(metadata: &Metadata, private: bool) -> Result<(), Error> {
     // does not establish DACL protection; Windows profile acceptance remains
     // separate from the Unix permission checks.
     #[cfg(not(unix))]
-    let _ = (metadata, private);
+    let _ = private;
     Ok(())
 }
 
 fn checked_path(path: &Path, directory: bool, private: bool) -> Result<Metadata, Error> {
     let metadata = fs::symlink_metadata(path).map_err(|error| io_error(&error))?;
-    if is_link(&metadata)
-        || (directory && !metadata.is_dir())
-        || (!directory && !metadata.is_file())
-    {
+    if (directory && !metadata.is_dir()) || (!directory && !metadata.is_file()) {
         return Err(Error::InvalidArgument);
     }
     check_permissions(&metadata, private)?;
@@ -195,7 +195,7 @@ fn open_profile_lock(directory: &Path, create: bool) -> Result<ProfileLock, Erro
     let path = directory.join("runtime.lock");
     match fs::symlink_metadata(&path) {
         Ok(metadata) => {
-            if is_link(&metadata) || !metadata.is_file() {
+            if !metadata.is_file() {
                 return Err(Error::InvalidArgument);
             }
             check_permissions(&metadata, true)?;
@@ -415,6 +415,16 @@ fn empty_profile(directory: &Path, override_root: Option<&Path>) -> Result<bool,
     for entry in fs::read_dir(directory).map_err(|_| Error::Io)? {
         let entry = entry.map_err(|_| Error::Io)?;
         if entry.file_name() == "runtime.lock" {
+            continue;
+        }
+        #[cfg(windows)]
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix("device.revoked."))
+            .is_some_and(|id| super::wire_terminal::parse_device_uuid(id).is_ok())
+        {
+            checked_path(&entry.path(), false, true)?;
             continue;
         }
         // External package preparation creates one empty, private work

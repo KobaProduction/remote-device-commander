@@ -1,4 +1,5 @@
 //! Management HTTP handlers and their single-source `OpenAPI` contract.
+use crate::guidance::{GuidanceProfile, Preferences};
 use crate::{
     browser_http::BrowserAccess,
     pairing::{ConfirmError, PairingHub, PairingPreview},
@@ -249,7 +250,9 @@ pub struct DeviceSummary {
     pub platform: PlatformDto,
     /// Approval status.
     pub enrollment_status: EnrollmentDto,
-    /// Current execution availability.
+    /// Account permission independent of connectivity.
+    pub control_enabled: bool,
+    /// Current connection state.
     pub connectivity: ConnectivityDto,
     /// UTC RFC3339 observation, present even when null.
     #[schema(required = true, format = DateTime)]
@@ -292,6 +295,7 @@ impl TryFrom<DeviceView> for DeviceSummary {
                 EnrollmentStatus::Rejected => EnrollmentDto::Rejected,
                 EnrollmentStatus::Revoked => EnrollmentDto::Revoked,
             },
+            control_enabled: view.control_enabled,
             connectivity: if view.connection.online {
                 ConnectivityDto::Online
             } else {
@@ -1114,6 +1118,33 @@ async fn confirm_pairing(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct DeviceControl {
+    enabled: bool,
+}
+
+#[utoipa::path(put, path = "/api/v1/devices/{device_uuid}/control", operation_id = "setDeviceControl",
+    params(("device_uuid" = Uuid, Path), ("x-rdc-csrf" = String, Header)),
+    request_body = DeviceControl,
+    responses((status = 204), (status = 400, body = ErrorEnvelope), (status = 401, body = ErrorEnvelope), (status = 403, body = ErrorEnvelope), (status = 404, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
+    security(("browserCookie" = [])))]
+async fn set_device_control(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    path: Result<Path<String>, PathRejection>,
+    body: Result<Json<DeviceControl>, axum::extract::rejection::JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let principal = state.browser_principal(&headers, true)?;
+    let device = DeviceUuid::new(pairing_id(path)?).map_err(|_| ApiError::invalid())?;
+    let Json(body) = body.map_err(|_| ApiError::invalid())?;
+    state
+        .inventory
+        .set_control(&principal, device, body.enabled)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[utoipa::path(delete, path = "/api/v1/devices/{device_uuid}", operation_id = "unlinkDevice",
     params(("device_uuid" = Uuid, Path, description = "Device to remove from this account"), ("x-rdc-csrf" = String, Header)),
     responses((status = 204), (status = 400, body = ErrorEnvelope), (status = 401, body = ErrorEnvelope), (status = 403, body = ErrorEnvelope), (status = 404, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
@@ -1160,18 +1191,93 @@ async fn unlink_all_devices(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Attach durable account preferences to both cabinet and MCP requests.
+pub fn with_guidance(app: Router, store: Option<Arc<crate::persistence::SeaRegistry>>) -> Router {
+    match store {
+        Some(store) => app.layer(axum::Extension(store)),
+        None => app,
+    }
+}
+
+type GuidanceStore = Option<axum::Extension<Arc<crate::persistence::SeaRegistry>>>;
+
+fn profile(user: Preferences) -> Response {
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(GuidanceProfile {
+            instructions: crate::guidance::START,
+            guide: crate::guidance::GUIDE,
+            tools: crate::mcp::McpTools::tool_names(),
+            user,
+        }),
+    )
+        .into_response()
+}
+
+#[utoipa::path(get, path = "/api/v1/guidance", operation_id = "readGuidance",
+    responses((status = 200, body = GuidanceProfile), (status = 401, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
+    security(("browserCookie" = [])))]
+async fn read_guidance(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    store: GuidanceStore,
+) -> Result<Response, ApiError> {
+    let actor = state.browser_principal(&headers, false)?;
+    let axum::Extension(store) = store.ok_or_else(ApiError::unavailable)?;
+    let user = store
+        .preferences(&actor)
+        .await
+        .map_err(|_| ApiError::unavailable())?;
+    Ok(profile(user))
+}
+
+#[utoipa::path(put, path = "/api/v1/guidance", operation_id = "saveGuidance",
+    params(("x-rdc-csrf" = String, Header)),
+    request_body = Preferences,
+    responses((status = 200, body = GuidanceProfile), (status = 400, body = ErrorEnvelope), (status = 401, body = ErrorEnvelope), (status = 403, body = ErrorEnvelope), (status = 409, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
+    security(("browserCookie" = [])))]
+async fn save_guidance(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    store: GuidanceStore,
+    body: Result<Json<Preferences>, axum::extract::rejection::JsonRejection>,
+) -> Result<Response, ApiError> {
+    let actor = state.browser_principal(&headers, true)?;
+    let Json(mut user) = body.map_err(|_| ApiError::invalid())?;
+    if !user.valid(&crate::mcp::McpTools::tool_names()) {
+        return Err(ApiError::invalid());
+    }
+    let axum::Extension(store) = store.ok_or_else(ApiError::unavailable)?;
+    if !store
+        .save_preferences(&actor, &user)
+        .await
+        .map_err(|_| ApiError::unavailable())?
+    {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::OperationConflict,
+            "Reload preferences before saving",
+            RetryDto::Never,
+        ));
+    }
+    user.revision += 1;
+    Ok(profile(user))
+}
+
 /// Builds actual handlers and derives `OpenAPI` from the same registrations.
 #[must_use = "use the registered router and derived schema"]
 pub fn router(state: HttpState) -> (Router, OpenApi) {
     let (router, mut api) = OpenApiRouter::<HttpState>::new()
         .routes(routes!(list_devices, unlink_all_devices))
         .routes(routes!(recent_activity))
+        .routes(routes!(read_guidance, save_guidance))
         .routes(routes!(get_device))
         .routes(routes!(list_terminals))
         .routes(routes!(get_pairing))
         .routes(routes!(lookup_pairing))
         .routes(routes!(confirm_pairing))
         .routes(routes!(unlink_device))
+        .routes(routes!(set_device_control))
         .split_for_parts();
     api.info = utoipa::openapi::Info::new(
         "Remote Device Commander management API",

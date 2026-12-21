@@ -95,7 +95,7 @@ impl FieldCipher {
         field: &str,
         value: &str,
     ) -> Result<Vec<u8>, UseCaseError> {
-        if value.len() > 128 {
+        if value.len() > field_limit(field) {
             return Err(UseCaseError::InvalidInput);
         }
         let aad = format!("rdc:v1:{device_uuid}:{field}");
@@ -129,7 +129,7 @@ impl FieldCipher {
         bytes: &[u8],
     ) -> Result<String, UseCaseError> {
         if bytes.len() < 1 + NONCE_LEN + TAG_LEN
-            || bytes.len() > 1 + NONCE_LEN + 128 + TAG_LEN
+            || bytes.len() > 1 + NONCE_LEN + field_limit(field) + TAG_LEN
             || bytes[0] != VERSION
         {
             return Err(UseCaseError::Unavailable);
@@ -147,6 +147,14 @@ impl FieldCipher {
             )
             .map_err(|_| UseCaseError::Unavailable)?;
         String::from_utf8(plaintext.to_vec()).map_err(|_| UseCaseError::Unavailable)
+    }
+}
+
+fn field_limit(field: &str) -> usize {
+    if field == "account-guidance" {
+        65_536
+    } else {
+        128
     }
 }
 

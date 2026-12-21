@@ -364,6 +364,93 @@
         ]
       }
     },
+    "/api/v1/devices/{device_uuid}/control": {
+      "put": {
+        "operationId": "setDeviceControl",
+        "parameters": [
+          {
+            "name": "device_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "x-rdc-csrf",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceControl"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "browserCookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/devices/{device_uuid}/terminals": {
       "get": {
         "operationId": "listTerminals",
@@ -439,6 +526,129 @@
           {
             "serviceBearer": []
           },
+          {
+            "browserCookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/guidance": {
+      "get": {
+        "operationId": "readGuidance",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuidanceProfile"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "browserCookie": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "saveGuidance",
+        "parameters": [
+          {
+            "name": "x-rdc-csrf",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Preferences"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuidanceProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
           {
             "browserCookie": []
           }
@@ -803,6 +1013,18 @@
           "offline"
         ]
       },
+      "DeviceControl": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "DeviceList": {
         "type": "object",
         "description": "Bounded authorized inventory page.",
@@ -840,6 +1062,7 @@
           "label",
           "platform",
           "enrollment_status",
+          "control_enabled",
           "connectivity",
           "last_seen_at",
           "capabilities",
@@ -860,7 +1083,11 @@
           },
           "connectivity": {
             "$ref": "#/components/schemas/ConnectivityDto",
-            "description": "Current execution availability."
+            "description": "Current connection state."
+          },
+          "control_enabled": {
+            "type": "boolean",
+            "description": "Account permission independent of connectivity."
           },
           "device_uuid": {
             "type": "string",
@@ -980,6 +1207,32 @@
           }
         }
       },
+      "GuidanceProfile": {
+        "type": "object",
+        "required": [
+          "instructions",
+          "guide",
+          "tools",
+          "user"
+        ],
+        "properties": {
+          "guide": {
+            "type": "string"
+          },
+          "instructions": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "user": {
+            "$ref": "#/components/schemas/Preferences"
+          }
+        }
+      },
       "OsDto": {
         "type": "string",
         "description": "OS descriptor.",
@@ -1080,6 +1333,47 @@
             "description": "Operating system family."
           }
         }
+      },
+      "Preference": {
+        "type": "object",
+        "required": [
+          "tool",
+          "text",
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string",
+            "description": "Empty selects the entire account."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Preferences": {
+        "type": "object",
+        "required": [
+          "revision",
+          "entries"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Preference"
+            }
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
       },
       "RetryDto": {
         "type": "string",

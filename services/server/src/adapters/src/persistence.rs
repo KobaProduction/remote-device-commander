@@ -2,6 +2,7 @@
 mod activity;
 mod crypto;
 mod entities;
+mod guidance;
 mod migrations;
 mod temporary;
 use crypto::FieldCipher;
@@ -182,6 +183,59 @@ impl AccessGrantRepository for SeaRegistry {
         principal: &'a PrincipalRef,
         device_uuid: DeviceUuid,
     ) -> PortFuture<'a, bool> {
+        Box::pin(async move { Ok(self.control_state(principal, device_uuid).await?.is_some()) })
+    }
+
+    fn set_control<'a>(
+        &'a self,
+        principal: &'a PrincipalRef,
+        device: DeviceUuid,
+        enabled: bool,
+    ) -> PortFuture<'a, ()> {
+        Box::pin(async move {
+            let tx = self
+                .db
+                .begin()
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            let changed = grant::Entity::update_many()
+                .col_expr(grant::Column::ControlEnabled, Expr::value(enabled))
+                .col_expr(
+                    grant::Column::Incarnation,
+                    Expr::value(uuid::Uuid::new_v4().to_string()),
+                )
+                .filter(grant::Column::Issuer.eq(principal.issuer()))
+                .filter(grant::Column::Subject.eq(principal.subject()))
+                .filter(grant::Column::DeviceUuid.eq(device.value().to_string()))
+                .filter(grant::Column::DeviceUuid.in_subquery(temporary::visible_ids()?))
+                .filter(grant::Column::Active.eq(true))
+                .filter(grant::Column::ControlEnabled.ne(enabled))
+                .exec(&tx)
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            if changed.rows_affected == 0 {
+                tx.rollback().await.map_err(|_| UseCaseError::Unavailable)?;
+                return match self.control_state(principal, device).await? {
+                    Some(current) if current == enabled => Ok(()),
+                    Some(_) => Err(UseCaseError::Unavailable),
+                    None => Err(UseCaseError::NotFound),
+                };
+            }
+            let action = if enabled {
+                "control.enabled"
+            } else {
+                "control.disabled"
+            };
+            write_audit(&tx, principal, device, action).await?;
+            tx.commit().await.map_err(|_| UseCaseError::Unavailable)
+        })
+    }
+
+    fn control_state<'a>(
+        &'a self,
+        principal: &'a PrincipalRef,
+        device_uuid: DeviceUuid,
+    ) -> PortFuture<'a, Option<bool>> {
         Box::pin(async move {
             Ok(grant::Entity::find_by_id((
                 principal.issuer().to_owned(),
@@ -192,7 +246,8 @@ impl AccessGrantRepository for SeaRegistry {
             .one(&self.db)
             .await
             .map_err(|_| UseCaseError::Unavailable)?
-            .is_some_and(|g| g.active))
+            .filter(|g| g.active)
+            .map(|g| g.control_enabled))
         })
     }
 
@@ -212,7 +267,7 @@ impl AccessGrantRepository for SeaRegistry {
             .await
             .map_err(|_| UseCaseError::Unavailable)?;
             grant
-                .filter(|g| g.active)
+                .filter(|g| g.active && g.control_enabled)
                 .map(|g| {
                     uuid::Uuid::parse_str(&g.incarnation)
                         .map(GrantIncarnation::new)
@@ -574,6 +629,7 @@ fn grant_model(
         subject: Set(principal.subject().into()),
         device_uuid: Set(device_uuid.value().to_string()),
         active: Set(active),
+        control_enabled: Set(true),
         relink_allowed: Set(false),
         incarnation: Set(uuid::Uuid::new_v4().to_string()),
     }

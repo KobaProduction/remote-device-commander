@@ -9,6 +9,7 @@ const device = {
   platform: { os: "linux", architecture: "x86_64" },
   enrollment_status: "approved",
   connectivity: "online",
+  control_enabled: true,
   last_seen_at: DATE,
   connection_generation: "1",
   capabilities: { terminal: true, files: true, http_proxy: false },

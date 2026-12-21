@@ -12,6 +12,8 @@ export default defineConfig([
     // Keep independently tested authentication, pairing, unlink and account-history features
     // separate from the inventory page even while it is their only route consumer.
     files: [
+      "./src/features/agent-guidance",
+      "./src/features/agent-guidance/**",
       "./src/features/activity-history",
       "./src/features/activity-history/**",
       "./src/features/auth-session",

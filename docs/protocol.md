@@ -14,6 +14,16 @@ The primary lightweight device connection uses **control WSS and lazy auxiliary 
 
 The JSON MCP schema and binary device schema serve different boundaries. They share application operations and explicit typed mappings, rather than forcing one transport model through the whole system. Protobuf decoding verifies encoding, not business constraints: validate message sizes, UUIDs, enum values, negotiated capabilities, offsets, paths, and permissions before execution. Preserve unknown-field compatibility instead of treating additive fields as invalid automatically. See [contract tooling](stack.md#typed-contracts-and-validation).
 
+## Permanent device removal
+
+A persistent client uses a separate WSS connection to `/device/v1/unregister`.
+The server issues a fresh challenge with proof purpose 4. Only the matching
+device key can retire its own registration. The server checks the current
+revision, records revocation and invalidates routes before acknowledging
+`unregistered`. An already retired identity can retry if acknowledgement
+was lost. An absent registration needs no change. Neither control-channel
+disconnect nor service stop triggers this operation.
+
 ## Primary transport: control WSS and on-demand auxiliary WSS
 
 | Device connection | Lifetime | Typed traffic |

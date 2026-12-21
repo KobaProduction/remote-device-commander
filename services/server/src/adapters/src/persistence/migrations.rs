@@ -11,6 +11,8 @@ impl MigratorTrait for Migrator {
             Box::new(M0004),
             Box::new(M0005),
             Box::new(M0006),
+            Box::new(M0007),
+            Box::new(M0008),
         ]
     }
 }
@@ -263,6 +265,62 @@ impl MigrationTrait for M0005 {
     async fn down(&self, _manager: &SchemaManager) -> Result<(), DbErr> {
         Err(DbErr::Migration(
             "Temporary device authority must not be downgraded without explicit retirement".into(),
+        ))
+    }
+}
+
+struct M0008;
+impl MigrationName for M0008 {
+    fn name(&self) -> &'static str {
+        "m0008_grant_control_enabled"
+    }
+}
+#[async_trait::async_trait]
+impl MigrationTrait for M0008 {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(Alias::new("access_grant"))
+                    .add_column(
+                        ColumnDef::new(Alias::new("control_enabled"))
+                            .boolean()
+                            .not_null()
+                            .default(true),
+                    )
+                    .to_owned(),
+            )
+            .await
+    }
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(Alias::new("access_grant"))
+                    .drop_column(Alias::new("control_enabled"))
+                    .to_owned(),
+            )
+            .await
+    }
+}
+
+struct M0007;
+impl MigrationName for M0007 {
+    fn name(&self) -> &'static str {
+        "m0007_account_guidance"
+    }
+}
+#[async_trait::async_trait]
+impl MigrationTrait for M0007 {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager.get_connection().execute_unprepared(
+            "CREATE TABLE IF NOT EXISTS account_guidance (issuer TEXT NOT NULL, subject TEXT NOT NULL, revision INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (issuer, subject))"
+        ).await?;
+        Ok(())
+    }
+    async fn down(&self, _manager: &SchemaManager) -> Result<(), DbErr> {
+        Err(DbErr::Migration(
+            "Refusing to discard account guidance".into(),
         ))
     }
 }

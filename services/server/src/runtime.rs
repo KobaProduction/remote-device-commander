@@ -184,6 +184,7 @@ async fn configured_browser(
 }
 
 struct RegistryPorts {
+    guidance: Option<Arc<SeaRegistry>>,
     devices: Arc<dyn DeviceRegistry>,
     access: Arc<dyn AccessGrantRepository>,
     commands: Option<Arc<dyn RegistryStore>>,
@@ -197,6 +198,7 @@ async fn configured_registry(ephemeral: bool) -> Result<RegistryPorts, Error> {
             devices: store.clone(),
             access: store,
             commands: None,
+            guidance: None,
             activity: None,
         })
     } else {
@@ -215,6 +217,7 @@ async fn configured_registry(ephemeral: bool) -> Result<RegistryPorts, Error> {
             devices: store.clone(),
             access: store.clone(),
             commands: Some(store.clone()),
+            guidance: Some(store.clone()),
             activity: Some(store),
         })
     }
@@ -251,6 +254,7 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
     telemetry.install().map_err(|e| e.to_string())?;
     let credential = credential()?;
     let RegistryPorts {
+        guidance,
         devices: registry,
         access,
         commands,
@@ -336,6 +340,7 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
         ),
         _ => app,
     };
+    let app = rdc_server_adapters::http::with_guidance(app, guidance);
     let app = rdc_server_adapters::telemetry::instrument_http(app);
     run_listeners(bind, ephemeral, app, transport, telemetry).await
 }

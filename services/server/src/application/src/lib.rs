@@ -86,6 +86,8 @@ pub struct DeviceView {
     pub architecture: String,
     /// Approval state.
     pub enrollment_status: EnrollmentStatus,
+    /// Whether this account allows device operations.
+    pub control_enabled: bool,
     /// Current connection projection.
     pub connection: ConnectionProjection,
 }
@@ -126,6 +128,25 @@ pub trait AccessGrantRepository: Send + Sync {
         principal: &'a PrincipalRef,
         device_uuid: DeviceUuid,
     ) -> PortFuture<'a, Option<GrantIncarnation>>;
+    /// Visible grants have an independent control switch.
+    fn control_state<'a>(
+        &'a self,
+        principal: &'a PrincipalRef,
+        device: DeviceUuid,
+    ) -> PortFuture<'a, Option<bool>> {
+        Box::pin(async move { Ok(self.permits(principal, device).await?.then_some(true)) })
+    }
+
+    /// Change control without unlinking or disconnecting the device.
+    fn set_control<'a>(
+        &'a self,
+        _principal: &'a PrincipalRef,
+        _device: DeviceUuid,
+        _enabled: bool,
+    ) -> PortFuture<'a, ()> {
+        Box::pin(async { Err(UseCaseError::Unavailable) })
+    }
+
     /// Rechecks current access for ordinary resource reads.
     fn permits<'a>(
         &'a self,
@@ -240,9 +261,7 @@ impl Inventory {
         principal: &PrincipalRef,
         device_uuid: DeviceUuid,
     ) -> Result<DeviceView, UseCaseError> {
-        if !self.access.permits(principal, device_uuid).await? {
-            return Err(UseCaseError::NotFound);
-        }
+        let control_enabled = self.control_enabled(principal, device_uuid).await?;
         let record = self
             .registry
             .get(device_uuid)
@@ -254,7 +273,11 @@ impl Inventory {
             connection.capabilities = Capabilities::default();
             connection.generation = None;
         }
+        if !control_enabled {
+            connection.capabilities = Capabilities::default();
+        }
         Ok(DeviceView {
+            control_enabled,
             device_uuid,
             label: record.registration.label().into(),
             enrollment_status: record.registration.status(),
@@ -262,6 +285,34 @@ impl Inventory {
             architecture: record.architecture,
             connection,
         })
+    }
+
+    /// Read the account switch independently of connectivity.
+    ///
+    /// # Errors
+    /// Masks absent grants and propagates repository failures.
+    pub async fn control_enabled(
+        &self,
+        principal: &PrincipalRef,
+        device: DeviceUuid,
+    ) -> Result<bool, UseCaseError> {
+        self.access
+            .control_state(principal, device)
+            .await?
+            .ok_or(UseCaseError::NotFound)
+    }
+
+    /// Set the account switch from the authenticated management panel.
+    ///
+    /// # Errors
+    /// Masks absent grants and propagates repository failures.
+    pub async fn set_control(
+        &self,
+        principal: &PrincipalRef,
+        device: DeviceUuid,
+        enabled: bool,
+    ) -> Result<(), UseCaseError> {
+        self.access.set_control(principal, device, enabled).await
     }
 
     /// Checks the current caller grant without exposing device metadata.
@@ -273,7 +324,7 @@ impl Inventory {
         principal: &PrincipalRef,
         device_uuid: DeviceUuid,
     ) -> Result<(), UseCaseError> {
-        if self.access.permits(principal, device_uuid).await? {
+        if self.control_enabled(principal, device_uuid).await? {
             Ok(())
         } else {
             Err(UseCaseError::NotFound)

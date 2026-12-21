@@ -2,11 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { DeviceCard, useDeviceInventory } from "@/entities/device/index.ts";
 import { ActivityHistory } from "@/features/activity-history/index.ts";
+import { AgentGuidance } from "@/features/agent-guidance/index.ts";
 import { AuthControl, useBrowserAccount } from "@/features/auth-session/index.ts";
 import { AddDevicePanel, capturePairingLink, clearPairingLink, PairingPanel, pairingLocator } from "@/features/device-pairing/index.ts";
 import { UnlinkAllDevices, UnlinkDevice } from "@/features/device-unlink/index.ts";
 import { Button } from "@/shared/ui/button/index.ts";
 import { Pagination } from "@/shared/ui/pagination/index.ts";
+
+import DeviceControl from "./DeviceControl.vue";
 
 const props = defineProps<{ loginError?: unknown; pairing?: unknown }>();
 const routePairingId = computed(() => pairingLocator(props.pairing));
@@ -24,7 +27,7 @@ function selectPairing(id: string, code: string): void {
 const account = useBrowserAccount();
 const csrfToken = computed(() => account.csrfToken);
 const inventory = useDeviceInventory();
-const view = ref<"devices" | "activity">("devices");
+const view = ref<"devices" | "activity" | "guidance">("devices");
 const selected = ref<{ id: string; label: string } | null>(null);
 const names = computed(() => Object.fromEntries(inventory.devices.map(device => [device.id, device.label])));
 function showActivity(device: { id: string; label: string } | null): void {
@@ -61,6 +64,7 @@ onBeforeUnmount(() => inventory.clear());
     <nav v-if="csrfToken" class="section-nav" aria-label="Device views">
       <Button type="button" :variant="view === 'devices' ? 'secondary' : 'ghost'" :aria-pressed="view === 'devices'" @click="view = 'devices'">My devices</Button>
       <Button type="button" :variant="view === 'activity' ? 'secondary' : 'ghost'" :aria-pressed="view === 'activity'" @click="showActivity(null)">Activity</Button>
+      <Button type="button" :variant="view === 'guidance' ? 'secondary' : 'ghost'" :aria-pressed="view === 'guidance'" @click="view = 'guidance'">Agent instructions</Button>
     </nav>
     <template v-if="view === 'devices'">
       <AddDevicePanel v-if="csrfToken && !pairingId" :csrf-token="csrfToken" @located="selectPairing" />
@@ -78,12 +82,14 @@ onBeforeUnmount(() => inventory.clear());
         <DeviceCard v-for="device in inventory.devices" :key="device.id" :device="device">
           <div v-if="csrfToken" class="device-actions">
             <Button type="button" size="sm" variant="outline" @click="showActivity(device)">Activity</Button>
+            <DeviceControl :device-id="device.id" :label="device.label" :enabled="device.controlEnabled" :csrf-token="csrfToken" @changed="inventory.reload()" />
             <UnlinkDevice :device-id="device.id" :label="device.label" :csrf-token="csrfToken" @removed="inventory.first()" />
           </div>
         </DeviceCard>
       </div>
       <UnlinkAllDevices v-if="csrfToken && inventory.status === 'ready' && inventory.total !== '0'" :csrf-token="csrfToken" @removed="inventory.first()" />
     </template>
+    <AgentGuidance v-else-if="view === 'guidance' && csrfToken" :key="csrfToken" :csrf-token="csrfToken" />
     <template v-else-if="csrfToken">
       <div v-if="selected" class="mb-3"><Button type="button" variant="ghost" size="sm" @click="showActivity(null)">All account activity</Button></div>
       <ActivityHistory :key="selected?.id ?? 'account'" :device-id="selected?.id ?? null" :device-label="selected?.label ?? ''" :device-names="names" />

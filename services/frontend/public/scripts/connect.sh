@@ -143,8 +143,15 @@ rdc_connect() (
     if [ "$mode" = install ]; then
         log "Installing verified $suffix package (existing identity is retained)..."
         case "$suffix" in
-            .deb) apt-get install -y --no-install-recommends --no-remove "$dir/$name" ||
-                    fail 'DEB installation failed (see package manager output).' ;;
+            .deb)
+                if command -v dpkg-query >/dev/null 2>&1 &&
+                    [ "$(dpkg-query -W -f='${Status}' rdc-client 2>/dev/null)" = 'install ok installed' ]; then
+                    # Replace only the explicitly renamed package, without permitting apt to remove unrelated packages.
+                    dpkg -i "$dir/$name" || fail 'DEB migration failed (see dpkg output).'
+                else
+                    apt-get install -y --no-install-recommends --no-remove "$dir/$name" ||
+                        fail 'DEB installation failed (see package manager output).'
+                fi ;;
             .rpm) rpm -U --replacepkgs "$dir/$name" ||
                     fail 'RPM installation failed (see package manager output).' ;;
             .apk)
@@ -157,7 +164,11 @@ rdc_connect() (
             'For a new device, run as root and approve its browser pairing:' \
             '  cd /var/lib/rdc-client/files'
         printf '  /usr/bin/rdc-client --data-dir /var/lib/rdc-client --file-root /var/lib/rdc-client/files --server %s --once\n' "$server"
-        printf '%s\n' 'After approval, stop the foreground client before starting the service.'
+        printf '%s\n' 'After approval, stop the foreground client before starting the service.' \
+            'Package: remote-device-commander. Run as root:' \
+            '  remote-device-commander start' '  remote-device-commander stop' \
+            'Stopping preserves registration. Removing the package requests permanent revocation.' \
+            'To start automatically on boot:'
         if [ "$suffix" = .apk ]; then
             printf '%s\n' '  rc-update add rdc-client default' '  rc-service rdc-client start'
         else

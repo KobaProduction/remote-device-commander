@@ -651,6 +651,68 @@ async fn confirm_as(
 
 #[tokio::test]
 #[ignore = "requires a freshly built native client specified by RDC_E2E_CLIENT_BINARY"]
+async fn persistent_stop_preserves_identity_and_uninstall_revokes_it() -> TestResult<()> {
+    use rdc_server_application::DeviceRegistry;
+    use rdc_server_domain::{DeviceUuid, EnrollmentStatus};
+    let directory = tempfile::tempdir()?;
+    let binary = directory.path().join(if cfg!(windows) {
+        "rdc-client.exe"
+    } else {
+        "rdc-client"
+    });
+    fs::copy(std::env::var("RDC_E2E_CLIENT_BINARY")?, &binary)?;
+    fs::create_dir(directory.path().join("launch-work"))?;
+    let f = fixture(directory.path()).await?;
+    let mut client = start_client_with_mode(directory.path(), &binary, &f.origin, &[], false)?;
+    let (pairing, code) = offer(directory.path(), &mut client).await?;
+    let path = approve(&f, &pairing, &code).await?;
+    wait_online(&f, &path, &f.owner).await?;
+    check_control(&f, &path).await?;
+    drop(client);
+    let id = DeviceUuid::new(uuid::Uuid::parse_str(
+        path.rsplit('/').next().ok_or("device id")?,
+    )?)?;
+    let status = async || -> TestResult<EnrollmentStatus> {
+        Ok(f.store
+            .get(id)
+            .await
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("missing device")?
+            .registration
+            .status())
+    };
+    assert_eq!(status().await?, EnrollmentStatus::Approved);
+    let impostor = rdc_server_application::routing::VerifiedDevice {
+        device_uuid: id,
+        key: rdc_server_domain::KeyFingerprint::new([42; 32]),
+        expires_unix_ms: u64::MAX,
+    };
+    assert!(f.commands.unregister(impostor).await.is_err());
+    assert_eq!(status().await?, EnrollmentStatus::Approved);
+    let mut restarted = start_client(directory.path(), &binary, &f.origin, &[])?;
+    wait_success(&mut restarted).await?;
+    let data = directory.path().join("rdc-data");
+    for _ in 0..2 {
+        let mut removal = OwnedChild(
+            Command::new(&binary)
+                .arg("--unregister")
+                .arg("--data-dir")
+                .arg(&data)
+                .arg("--config")
+                .arg(data.join("device.json"))
+                .arg("--ca-cert")
+                .arg(directory.path().join("ca.pem"))
+                .current_dir(directory.path())
+                .spawn()?,
+        );
+        wait_success(&mut removal).await?;
+        assert_eq!(status().await?, EnrollmentStatus::Revoked);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a freshly built native client specified by RDC_E2E_CLIENT_BINARY"]
 async fn portable_pairing_attaches_and_account_removal_revokes_access() -> TestResult<()> {
     let source = PathBuf::from(std::env::var("RDC_E2E_CLIENT_BINARY")?);
     let directory = tempfile::tempdir()?;
@@ -769,6 +831,43 @@ async fn assert_bulk_unlink_isolated(f: &Fixture, device_path: &str) -> TestResu
             .0,
         StatusCode::NOT_FOUND
     );
+    Ok(())
+}
+
+async fn check_control(f: &Fixture, path: &str) -> TestResult<()> {
+    let control = format!("{path}/control");
+    let read = async || f.request("GET", path, Some(&f.owner), false, None).await;
+    let (_, initial) = read().await?;
+    assert_eq!(initial["control_enabled"], true);
+    assert!(initial["connection_generation"].is_string());
+    for (account, csrf, enabled, expected) in [
+        (&f.owner, false, false, StatusCode::FORBIDDEN),
+        (&f.stranger, true, false, StatusCode::NOT_FOUND),
+        (&f.owner, true, false, StatusCode::NO_CONTENT),
+        (&f.owner, true, false, StatusCode::NO_CONTENT),
+        (&f.owner, true, true, StatusCode::NO_CONTENT),
+    ] {
+        let body = json!({"enabled":enabled});
+        let (status, _) = f
+            .request("PUT", &control, Some(account), csrf, Some(body))
+            .await?;
+        assert_eq!(status, expected);
+        let (_, view) = read().await?;
+        assert_eq!(view["connectivity"], "online");
+        assert_eq!(
+            view["connection_generation"],
+            initial["connection_generation"]
+        );
+        assert_eq!(view["control_enabled"], enabled || !status.is_success());
+        if view["control_enabled"] == false {
+            assert_eq!(
+                view["capabilities"],
+                json!({"terminal":false,"files":false,"http_proxy":false})
+            );
+        } else {
+            assert_eq!(view["capabilities"], initial["capabilities"]);
+        }
+    }
     Ok(())
 }
 

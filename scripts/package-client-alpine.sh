@@ -35,8 +35,9 @@ trap 'rm -rf -- "$stage"' EXIT
 # Reuse the common ELF/ABI/static-linking admission, not a second compilation.
 bash "$repo/scripts/package-client-linux.sh" "$target" "$version" "$binary" "$stage/validated" portable
 name="rdc-client-$target"
-recipe="$stage/source/rdc-client"
+recipe="$stage/source/remote-device-commander"
 mkdir -p "$recipe"
+install -m755 "$repo/services/client/packaging/linux/remote-device-commander" "$recipe/remote-device-commander"
 install -m755 "$stage/validated/$name" "$recipe/rdc-client"
 install -m755 "$repo/services/client/packaging/alpine/rdc-client.initd" "$recipe/rdc-client.initd"
 sed -e "s/@VERSION@/$pkgver/g" -e "s/@ARCH@/$arch/g" \
@@ -45,10 +46,10 @@ for hook in post-install post-upgrade; do
     {
         printf '#!/bin/sh\nset -- configure\n'
         cat "$repo/services/client/packaging/linux/postinst"
-    } > "$recipe/rdc-client.$hook"
+    } > "$recipe/remote-device-commander.$hook"
 done
-cp "$repo/services/client/packaging/alpine/pre-deinstall" "$recipe/rdc-client.pre-deinstall"
-chmod 755 "$recipe"/rdc-client.post-* "$recipe/rdc-client.pre-deinstall"
+cat "$repo/services/client/packaging/alpine/pre-deinstall" "$repo/services/client/packaging/linux/unregister" > "$recipe/remote-device-commander.pre-deinstall"
+chmod 755 "$recipe"/remote-device-commander.post-* "$recipe/remote-device-commander.pre-deinstall"
 # The private key remains in the builder. Only the matching public key is output.
 export PACKAGER_PRIVKEY="$signing_key"
 export PACKAGER="Remote Device Commander"
@@ -62,7 +63,7 @@ export PACKAGER="Remote Device Commander"
         abuild -F -P "$stage/packages" -s "$stage/distfiles"
     fi
 )
-package=$(find "$stage/packages" -type f -name "rdc-client-$pkgver-r0.apk")
+package=$(find "$stage/packages" -type f -name "remote-device-commander-$pkgver-r0.apk")
 [ -f "$package" ]
 # APK v2 has concatenated gzip streams; GNU tar can inspect the data member.
 # The independent install test verifies signatures and the installed byte payload.

@@ -12,6 +12,15 @@ Independent Rust Cargo workspace for the control/MCP/HTTP server.
 - `Dockerfile`: production server image from the repository-root build context.
 - `../../shared/protocol/`: separately owned versioned wire contract.
 
+## MCP guidance
+
+The [startup instruction](src/adapters/src/guidance.rs) and
+[developer guide](src/adapters/src/guidance.md) are bundled at build time.
+Rebuild the server to change them. The agent reads account preferences on each
+guidance call. Editing them in the signed-in cabinet requires no rebuild.
+See [MCP requests and responses](../../docs/mcp-compatibility.md#agent-guidance)
+and [browser-only settings](../../docs/http-api.md#agent-guidance).
+
 ## Build and checks
 
 Run from this folder (Rust 1.95.0):

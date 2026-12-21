@@ -64,6 +64,7 @@ function isSummary(value: unknown): value is DeviceTransport {
     value.device_uuid !== "00000000-0000-0000-0000-000000000000" &&
     typeof value.label === "string" &&
     APPROVALS.has(value.enrollment_status) &&
+    typeof value.control_enabled === "boolean" &&
     (value.connectivity === "online" || value.connectivity === "offline") &&
     isPlatform(value.platform) &&
     isCapabilities(value.capabilities) &&
@@ -84,12 +85,13 @@ export function mapDevice(value: unknown): Device {
     platform: `${OS_LABELS[value.platform.os]} · ${value.platform.architecture}`,
     approval: value.enrollment_status,
     online,
+    controlEnabled: value.control_enabled,
     lastSeen: value.last_seen_at,
     generation: online ? value.connection_generation : null,
     capabilities: {
-      terminal: online && value.capabilities.terminal,
-      files: online && value.capabilities.files,
-      proxy: online && value.capabilities.http_proxy,
+      terminal: online && value.control_enabled && value.capabilities.terminal,
+      files: online && value.control_enabled && value.capabilities.files,
+      proxy: online && value.control_enabled && value.capabilities.http_proxy,
     },
   };
 }

@@ -6,6 +6,61 @@ use rdc_client_application::{
 };
 use rdc_client_domain::{ConnectionUuid, OperationUuid, ServerEpochUuid};
 
+#[cfg(windows)]
+#[tokio::test]
+async fn msi_uninstall_archives_only_after_acknowledgement() -> Result<(), Error> {
+    use std::fs;
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let nonce = wire_terminal::new_message_uuid().value;
+    let path = std::env::temp_dir().join(format!("rdc msi {nonce:x?}"));
+    let dir = path.to_str().ok_or(Error::Io)?;
+    uninstall_msi(dir, async |_| Err(Error::Internal)).await?;
+    assert!(!path.exists());
+    fs::create_dir(&path).map_err(|_| Error::Io)?;
+    let _fixture = Fixture(path.clone());
+    let prepare = || {
+        profile::load_or_prepare(
+            false,
+            Some(dir),
+            None,
+            None,
+            Some("https://localhost"),
+            None,
+        )
+    };
+    let original = prepare()?;
+    let id = original.device_uuid.clone();
+    let document = path.join("device.json");
+    let bytes = fs::read(&document).map_err(|_| Error::Io)?;
+    assert_eq!(
+        uninstall_msi(dir, async |_| Err(Error::Internal)).await,
+        Err(Error::ResourceExhausted)
+    );
+    drop(original);
+    assert_eq!(
+        uninstall_msi(dir, async |_| Err(Error::DeviceUnavailable)).await,
+        Err(Error::DeviceUnavailable)
+    );
+    assert!(fs::read(&document).map_err(|_| Error::Io)? == bytes);
+    uninstall_msi(dir, async |settings| {
+        assert_eq!(settings.device_uuid, id);
+        Ok(())
+    })
+    .await?;
+    assert!(!document.exists());
+    let archive = path.join(format!("device.revoked.{id}"));
+    assert!(fs::read(archive).map_err(|_| Error::Io)? == bytes);
+    uninstall_msi(dir, async |_| Err(Error::Internal)).await?;
+    assert_ne!(prepare()?.device_uuid, id);
+    Ok(())
+}
+
 #[cfg(unix)]
 fn parse_settings(arguments: &[String]) -> Result<Settings, Error> {
     let args = LaunchArguments::parse(arguments)?;

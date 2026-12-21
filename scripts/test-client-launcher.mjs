@@ -93,7 +93,10 @@ test('missing Stable does not fall back', t => {
 });
 test('explicit install uses matching channel', t => {
   const f = launcherFixture(t); f.manager('apt-get'); f.asset(X64, 'stable', '.deb');
-  pass(f.launch(['--install'], 'x86_64', true)); assert.match(read(f.log), /\.deb/);
+  const installed = f.launch(['--install'], 'x86_64', true);
+  pass(installed); assert.match(read(f.log), /\.deb/);
+  assert.match(installed.stdout, /remote-device-commander start/);
+  assert.match(installed.stdout, /remote-device-commander stop/);
   assert.doesNotMatch(read(f.log), /--portable/); empty(f.tmp);
   rmSync(f.log); f.asset(X64, 'nightly', '.deb');
   pass(f.launch(['--nightly', '--install'], 'x86_64', true)); assert.ok(read(f.log).includes(PREFIX));

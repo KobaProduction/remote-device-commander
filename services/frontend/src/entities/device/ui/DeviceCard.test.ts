@@ -9,6 +9,7 @@ const offline: Device = {
   platform: "Linux · aarch64",
   approval: "approved",
   online: false,
+  controlEnabled: true,
   lastSeen: null,
   generation: null,
   capabilities: { terminal: false, files: false, proxy: false },
@@ -20,6 +21,12 @@ describe("neutral device presentation", () => {
     expect(card.text()).toContain("HTTP proxy");
     expect(card.findAll(".capability[data-enabled=false]")).toHaveLength(3);
     expect(card.find("button").exists()).toBe(false);
+  });
+  it("shows blocked control and connectivity independently", () => {
+    const device = { ...offline, online: true, controlEnabled: false };
+    const card = mount(DeviceCard, { props: { device } });
+    expect(card.text()).toContain("Online");
+    expect(card.text()).toContain("Agent control disabled in this panel");
   });
   it("escapes metadata and identifies the explicit stable device", () => {
     const card = mount(DeviceCard, { props: { device: offline } });

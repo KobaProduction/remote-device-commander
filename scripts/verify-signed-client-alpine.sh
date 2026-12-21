@@ -69,7 +69,8 @@ for spec in \
             done
             install -m600 -o root -g root /dev/null /var/lib/rdc-client/device.key
             printf synthetic-signing-fixture > /var/lib/rdc-client/device.key
-            apk del rdc-client
+            test -x /usr/bin/remote-device-commander
+            apk del remote-device-commander
             test ! -e /usr/bin/rdc-client
             test "$(cat /var/lib/rdc-client/device.key)" = synthetic-signing-fixture
         ' sh "$name"

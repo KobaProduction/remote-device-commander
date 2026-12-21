@@ -317,6 +317,11 @@ jobs:
           $profile = Join-Path $env:LOCALAPPDATA "rdc-client"
           if (Test-Path -LiteralPath $profile) { throw "Unexpected preexisting client state" }
           New-Item -ItemType Directory -Path $profile | Out-Null
+          # A deliberately invalid document can never contact a server. Only
+          # final removal should acquire the runtime lock before validation.
+          $document = Join-Path $profile "device.json"
+          $lock = Join-Path $profile "runtime.lock"
+          Set-Content -LiteralPath $document -Value "invalid-offline-fixture"
           $marker = Join-Path $profile "installer-fixture"
           Set-Content -LiteralPath $marker -Value "preserve-runtime-state"
           $predecessor = Join-Path "$env:RUNNER_TEMP/rdc-msi-predecessor" "$name.msi"
@@ -332,6 +337,9 @@ jobs:
               $upgrade = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru
               if ($upgrade.ExitCode -ne 0) { throw "MSI upgrade failed: $($upgrade.ExitCode)" }
               $activeMsi = $msi
+              $repair = Start-Process msiexec.exe -ArgumentList "/fa `"$msi`" /qn /norestart" -Wait -PassThru -WindowStyle Hidden
+              if ($repair.ExitCode -ne 0) { throw "MSI repair failed: $($repair.ExitCode)" }
+              if (Test-Path -LiteralPath $lock) { throw "Install, upgrade or repair attempted revocation" }
               # Windows Installer itself must report that the old product is
               # absent. Registry display entries vary with installation context.
               $oldProduct = Start-Process msiexec.exe -ArgumentList "/x `"$predecessor`" /qn /norestart" -Wait -PassThru
@@ -357,6 +365,10 @@ jobs:
           } finally {
               $remove = Start-Process msiexec.exe -ArgumentList "/x `"$activeMsi`" /qn /norestart" -Wait -PassThru
               if ($remove.ExitCode -ne 0) { throw "MSI removal failed: $($remove.ExitCode)" }
+          }
+          if (-not (Test-Path -LiteralPath $lock -PathType Leaf)) { throw "MSI skipped the retirement hook" }
+          if ((Get-Content -LiteralPath $document -Raw).Trim() -ne "invalid-offline-fixture") {
+              throw "Unconfirmed retirement must preserve the profile"
           }
           if (Test-Path -LiteralPath $installed) { throw "Installed executable was not removed" }
           $after = [Environment]::GetEnvironmentVariable("Path", "User")

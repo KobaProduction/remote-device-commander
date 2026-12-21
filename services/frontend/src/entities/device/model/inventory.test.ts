@@ -8,6 +8,7 @@ const DEVICE = {
   platform: { os: "linux", architecture: "aarch64" },
   enrollment_status: "approved",
   connectivity: "online",
+  control_enabled: true,
   last_seen_at: null,
   connection_generation: "18446744073709551615",
   capabilities: { terminal: true, files: true, http_proxy: false },

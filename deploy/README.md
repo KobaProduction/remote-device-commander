@@ -221,7 +221,7 @@ callers still need per-device grants. Browser OIDC and public MCP OAuth remain s
 
 ## Privileged operator enrollment without client certificates
 
-Normal users follow [self-service pairing](../README.md#run-or-package-the-native-client); this explicit CLI path is for authorized operator-managed identities, not the default onboarding flow.
+Normal users follow [self-service pairing](../docs/installation.md#pair-the-device); this explicit CLI path is for authorized operator-managed identities, not the default onboarding flow.
 
 1. Generate and securely store an independent P-256 **PKCS#8 private key**
    per device. Create the corresponding signed PKCS#10 CSR.

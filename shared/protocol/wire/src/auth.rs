@@ -20,6 +20,8 @@ pub enum AuthPurpose {
     Data,
     /// First-run pairing, never interchangeable with a live route proof.
     Pairing,
+    /// Explicit permanent unregistration, distinct from an ordinary disconnect.
+    Unregister,
 }
 
 /// Construct the signed, purpose-separated, versioned challenge bytes.
@@ -42,6 +44,7 @@ pub fn proof_message(
         AuthPurpose::Control => 1,
         AuthPurpose::Data => 2,
         AuthPurpose::Pairing => 3,
+        AuthPurpose::Unregister => 4,
     };
     let mut message = Vec::with_capacity(20 + 1 + CHALLENGE_BYTES + 16);
     message.extend_from_slice(b"RDC-DEVICE-AUTH-v1\0");
@@ -95,6 +98,13 @@ mod tests {
         let control = proof_message(&nonce, &uuid, AuthPurpose::Control)?;
         let data = proof_message(&nonce, &uuid, AuthPurpose::Data)?;
         assert_ne!(control, data);
+        let unregister = proof_message(&nonce, &uuid, AuthPurpose::Unregister)?;
+        assert_ne!(control, unregister);
+        assert_ne!(data, unregister);
+        assert_ne!(
+            proof_message(&nonce, &uuid, AuthPurpose::Pairing)?,
+            unregister
+        );
         assert!(proof_message(&[0; CHALLENGE_BYTES], &uuid, AuthPurpose::Control).is_err());
         assert!(proof_message(&nonce, &[0; 16], AuthPurpose::Control).is_err());
         assert!(proof_message(&nonce[..31], &uuid, AuthPurpose::Control).is_err());

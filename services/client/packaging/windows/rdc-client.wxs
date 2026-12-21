@@ -7,8 +7,16 @@
            Scope="perUser" InstallerVersion="500">
     <MajorUpgrade DowngradeErrorMessage="A newer Remote Device Commander client is already installed." />
     <MediaTemplate EmbedCab="yes" />
-    <!-- Install only the executable. Account-protected runtime state is
-         separate; neither uninstall nor an upgrade deletes device identity. -->
+    <!-- Use the installing user's DPAPI context while the client is still present.
+         An offline server must not prevent local removal. The client keeps
+         device.json unless it receives a signed-session acknowledgement. -->
+    <CustomAction Id="RetireRdcDevice" FileRef="RdcClient"
+                  ExeCommand='--msi-uninstall "[LocalAppDataFolder]rdc-client"'
+                  Execute="deferred" Impersonate="yes" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="RetireRdcDevice" Before="RemoveFiles"
+              Condition='Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL' />
+    </InstallExecuteSequence>
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLDIR" Name="Remote Device Commander">
         <Component Id="ClientExecutable" Guid="$(var.RdcComponentGuid)">

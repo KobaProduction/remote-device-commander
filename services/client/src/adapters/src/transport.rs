@@ -428,6 +428,51 @@ pub async fn connect(
     }
 }
 
+/// Prove possession for removal only. This never attaches a control route.
+///
+/// # Errors
+/// Returns an error unless the server confirms the registration is retired.
+#[cfg(feature = "wss")]
+pub async fn unregister(
+    control: &str,
+    credentials: &TlsCredentials,
+    device_uuid: &v1::Uuid,
+) -> Result<(), Error> {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
+    validate_endpoint(TransportKind::Wss, control)?;
+    let prefix = control
+        .strip_suffix("/device/v1/connect")
+        .ok_or(Error::InvalidArgument)?;
+    let endpoint = format!("{prefix}/device/v1/unregister");
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(512))
+        .max_frame_size(Some(512));
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (mut socket, _) = tokio_tungstenite::connect_async_tls_with_config(
+            endpoint,
+            Some(config),
+            true,
+            credentials.wss_connector()?,
+        )
+        .await
+        .map_err(|error| connection_error(&error))?;
+        prove_wss(
+            &mut socket,
+            credentials,
+            device_uuid,
+            AuthPurpose::Unregister,
+        )
+        .await?;
+        match socket.next().await {
+            Some(Ok(Message::Text(ack))) if ack.as_str() == "unregistered" => Ok(()),
+            _ => Err(Error::DeviceUnavailable),
+        }
+    })
+    .await
+    .map_err(|_| Error::DeadlineExceeded)?
+}
+
 #[cfg(feature = "wss")]
 fn auxiliary_endpoint(control: &str) -> Result<String, Error> {
     validate_endpoint(TransportKind::Wss, control)?;

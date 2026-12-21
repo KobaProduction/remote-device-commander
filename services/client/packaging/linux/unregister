@@ -1,0 +1,14 @@
+# A normal service stop or an upgrade must never retire a registration.
+if [ -f /var/lib/rdc-client/device.json ] ||
+   { [ -f /etc/rdc-client/device.env ] && [ -f /var/lib/rdc-client/device.key ]; }; then
+    if /usr/bin/rdc-client --unregister --data-dir /var/lib/rdc-client \
+        --config /var/lib/rdc-client/device.json --legacy-config /etc/rdc-client/device.env --file-root /; then
+        # Keep the retired identity outside the normal startup path.
+        if [ -f /var/lib/rdc-client/device.json ]; then
+            backup=$(mktemp /var/lib/rdc-client/device.revoked.XXXXXXXX)
+            mv -f /var/lib/rdc-client/device.json "$backup"
+        fi
+    else
+        echo 'WARNING: RDC could not confirm revocation. Remove the device in the cabinet or revoke it on the server. Profile retained.' >&2
+    fi
+fi

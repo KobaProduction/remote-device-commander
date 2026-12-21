@@ -18,6 +18,10 @@ const status = computed(() => props.device.approval === "approved" ? (props.devi
       <span class="status-pill capitalize" :data-online="props.device.online"><span class="status-dot" aria-hidden="true"/>{{ status }}</span>
     </header>
     <p class="muted text-sm">Last seen: <time v-if="props.device.lastSeen" :datetime="props.device.lastSeen" :title="props.device.lastSeen">{{ localDateTime(props.device.lastSeen) }}</time><span v-else>Never observed</span></p>
+    <p v-if="!props.device.controlEnabled" class="text-sm" role="status">
+      <strong>Agent control disabled in this panel.</strong>
+      {{ props.device.online ? "The device is still connected." : "Control stays disabled when it reconnects." }}
+    </p>
     <ul class="capabilities" aria-label="Current runtime capabilities">
       <li v-for="capability in capabilities" :key="capability.label" class="capability" :data-enabled="capability.enabled" :title="capability.enabled ? 'Enabled on current connection' : 'Not enabled on current connection'">
         <span aria-hidden="true">{{ capability.enabled ? "✓" : "–" }}</span> {{ capability.label }}<span class="sr-only">{{ capability.enabled ? " enabled" : " unavailable" }}</span>

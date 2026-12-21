@@ -172,7 +172,11 @@ interpreter or dynamic dependencies. The DEB/RPM recipes share external
 preparation/removal scriptlets and use an optional, non-enabled systemd
 unit. Installation does not start or approve a device; an active service
 requires a deliberate restart after quiescing its sessions. Ordinary
-removal preserves device identity/configuration and user files. RPM is
+removal of the Linux `remote-device-commander` package requests signed
+self-revocation and archives the profile on confirmation. Failure leaves
+a warning and the profile for recovery. User files remain in place.
+`remote-device-commander start|stop|status` controls the existing
+`rdc-client` service without changing registration. RPM is
 targeted at Fedora/RHEL-family systemd distributions, not every RPM-based
 distribution. Package extraction must reproduce the portable executable
 byte-for-byte.
@@ -181,8 +185,12 @@ byte-for-byte.
 the existing executable into a portable EXE and a separate per-user MSI.
 The candidate MSI installs the executable under
 `%LOCALAPPDATA%/Remote Device Commander/` and registers that directory on
-the user PATH, not enrollment or system-service installation. Its removal
-preserves the separate runtime state in `%LOCALAPPDATA%/rdc-client`.
+the user PATH. Full uninstall runs the installed executable as the current
+user before RemoveFiles. It requests signed WSS revocation for the default
+`%LOCALAPPDATA%/rdc-client/device.json` and archives the identity only
+after acknowledgement. A missing profile needs no action. Busy, invalid
+or offline profiles remain in place and local removal can finish.
+Repair and major upgrades skip retirement. See [Windows removal](installation.md#remove-on-windows).
 The recipe uses externally supplied WiX; the candidate build
 pins the MS-RL-licensed WiX 5.0.2 tool as a build-only dependency. No WiX or
 .NET runtime dependency enters the client. A release must have an immutable

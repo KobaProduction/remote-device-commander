@@ -69,6 +69,30 @@ false while suspended. Suspend/resume is available only through the existing
 privileged local server CLI; the ordinary browser session and per-device grant
 do not authorize global device lifecycle mutations.
 
+## Device control
+
+`PUT /api/v1/devices/{device_uuid}/control` takes `{"enabled":false}` to
+block operations or `{"enabled":true}` to restore them. It requires the
+owner's browser session, same-origin request and `x-rdc-csrf`. Success is
+204, including a repeated setting. A missing or unrelated grant returns 404.
+MCP callers cannot change the switch.
+
+Both inventory endpoints expose `control_enabled` independently of
+`connectivity`. Disabling preserves registration, connection generation
+and visibility while masking terminal, file and HTTP proxy capabilities.
+The switch defaults to enabled and persists on the account grant. Changes
+invalidate previous grant incarnations. Commands already dispatched may
+continue running on the device.
+
+## Agent guidance
+
+`GET /api/v1/guidance` requires a browser session. `PUT` also checks Origin and
+`x-rdc-csrf`. The user may replace up to eight ordered entries of at most
+1024 UTF-8 bytes each, scoped to the account or a registered tool. A stale
+revision returns 409. Responses use no-store. The server encrypts the entries
+and binds them to the verified issuer, subject and revision. MCP only reads
+enabled preferences. The developer guide is immutable through either interface.
+
 ## Account activity
 
 `GET /api/v1/activity` requires a verified browser session. It returns newest-first pages for the exact issuer/subject, with optional `device_uuid` filter, `limit` 1..100 (default 100), and opaque `cursor`. The response contains `items`, `total` (decimal string), and nullable `next_cursor`. Counts and filters are actor-scoped, including historical records of unlinked devices. Cursor ordering uses recorded time and record ID; totals can change with new records and retention.
