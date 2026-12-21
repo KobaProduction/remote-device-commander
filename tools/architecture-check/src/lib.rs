@@ -515,7 +515,7 @@ pub fn check_metadata_json_with_client_tree(
         }
         names.insert(name);
     }
-    if !names.contains("rdc-client") {
+    if !names.contains("remote-device-commander") {
         return Err(failure(
             "client-tree",
             "client runtime package missing from independent graph",
@@ -524,7 +524,7 @@ pub fn check_metadata_json_with_client_tree(
     if let Some(forbidden) = names.into_iter().find(|name| forbidden_client(name)) {
         return Err(failure(
             "client-transitive",
-            format!("rdc-client reaches {forbidden}"),
+            format!("remote-device-commander reaches {forbidden}"),
         ));
     }
     Ok(count)

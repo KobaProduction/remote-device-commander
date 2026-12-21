@@ -34,12 +34,11 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 # Reuse the common ELF/ABI/static-linking admission, not a second compilation.
 bash "$repo/scripts/package-client-linux.sh" "$target" "$version" "$binary" "$stage/validated" portable
-name="rdc-client-$target"
+name="remote-device-commander-$target"
 recipe="$stage/source/remote-device-commander"
 mkdir -p "$recipe"
-install -m755 "$repo/services/client/packaging/linux/remote-device-commander" "$recipe/remote-device-commander"
-install -m755 "$stage/validated/$name" "$recipe/rdc-client"
-install -m755 "$repo/services/client/packaging/alpine/rdc-client.initd" "$recipe/rdc-client.initd"
+install -m755 "$stage/validated/$name" "$recipe/remote-device-commander"
+install -m755 "$repo/services/client/packaging/alpine/remote-device-commander.initd" "$recipe/remote-device-commander.initd"
 sed -e "s/@VERSION@/$pkgver/g" -e "s/@ARCH@/$arch/g" \
     "$repo/services/client/packaging/alpine/APKBUILD" > "$recipe/APKBUILD"
 for hook in post-install post-upgrade; do

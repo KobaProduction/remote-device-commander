@@ -1,6 +1,8 @@
 //! Endpoint and identity validation occurs before any device network effects.
-use rdc_client_adapters::transport::{TlsCredentials, TransportKind, validate_endpoint};
-use rdc_client_domain::Error;
+use remote_device_commander_adapters::transport::{
+    TlsCredentials, TransportKind, validate_endpoint,
+};
+use remote_device_commander_domain::Error;
 #[test]
 fn plaintext_or_ambiguous_device_endpoints_fail_closed() {
     for (kind, address) in [

@@ -1,5 +1,5 @@
 [package]
-name = "rdc-client-adapters"
+name = "remote-device-commander-adapters"
 description = "Remote Device Commander client adapters"
 version.workspace = true
 edition.workspace = true
@@ -16,8 +16,8 @@ layer = "adapters"
 workspace = true
 
 [dependencies]
-rdc-client-domain = { path = "../domain" }
-rdc-client-application = { path = "../application" }
+remote-device-commander-domain = { path = "../domain" }
+remote-device-commander-application = { path = "../application" }
 rdc-protocol-wire = { path = "../../../../shared/protocol/wire" }
 portable-pty = { version = "=0.9.0", default-features = false }
 cap-std = "=4.0.3"

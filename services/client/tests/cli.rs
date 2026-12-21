@@ -3,7 +3,7 @@ use std::process::Command;
 #[test]
 fn isolated_self_check_runs_a_real_terminal_and_binary_transfer()
 -> Result<(), Box<dyn std::error::Error>> {
-    let output = Command::new(std::env::var("CARGO_BIN_EXE_rdc-client")?)
+    let output = Command::new(std::env::var("CARGO_BIN_EXE_remote-device-commander")?)
         .arg("--self-check")
         .output()?;
     assert!(
@@ -24,7 +24,7 @@ fn absent_configuration_and_unknown_options_fail_closed() -> Result<(), Box<dyn 
         vec!["--disable-tls-verification"],
         vec!["--enable-http-proxy"],
     ] {
-        let output = Command::new(std::env::var("CARGO_BIN_EXE_rdc-client")?)
+        let output = Command::new(std::env::var("CARGO_BIN_EXE_remote-device-commander")?)
             .args(arguments)
             .output()?;
         assert!(!output.status.success());
@@ -38,7 +38,7 @@ impl LocalFixture {
     fn new() -> std::io::Result<Self> {
         use std::fmt::Write as _;
         let mut suffix = String::new();
-        for byte in rdc_client_adapters::wire_terminal::new_message_uuid().value {
+        for byte in remote_device_commander_adapters::wire_terminal::new_message_uuid().value {
             let _ = write!(suffix, "{byte:02x}");
         }
         let directory = std::env::temp_dir().join(format!("rdc-cli-management-{suffix}"));
@@ -79,7 +79,7 @@ fn assert_success(output: &std::process::Output, marker: &str) {
 fn local_management_does_not_initialize_missing_profile() -> Result<(), Box<dyn std::error::Error>>
 {
     let fixture = LocalFixture::new()?;
-    let executable = std::env::var("CARGO_BIN_EXE_rdc-client")?;
+    let executable = std::env::var("CARGO_BIN_EXE_remote-device-commander")?;
     let binary = std::path::Path::new(&executable);
     let profile = fixture.0.join("missing");
     let path = profile.to_str().ok_or("invalid fixture path")?;
@@ -117,7 +117,7 @@ fn local_management_does_not_initialize_missing_profile() -> Result<(), Box<dyn 
 fn local_management_preserves_identity_and_refuses_a_held_runtime_lock()
 -> Result<(), Box<dyn std::error::Error>> {
     let fixture = LocalFixture::new()?;
-    let executable = std::env::var("CARGO_BIN_EXE_rdc-client")?;
+    let executable = std::env::var("CARGO_BIN_EXE_remote-device-commander")?;
     let binary = std::path::Path::new(&executable);
     let profile = fixture.0.join("profile");
     let path = profile.to_str().ok_or("invalid fixture path")?;

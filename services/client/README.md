@@ -22,7 +22,7 @@ cargo check --workspace --all-targets --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --all-targets --locked
 cargo build --workspace --locked
-cargo check --locked -p rdc-client --no-default-features --features wss
+cargo check --locked -p remote-device-commander --no-default-features --features wss
 ```
 
 Full integrated checks live in `../../scripts/verify.sh`; it respects native Cargo configuration and host-managed caches, as do direct service builds. Native WSS installation requires an approved P-256 private key (`--client-key`) and a valid Coolify HTTPS origin. No device certificate is required; `--ca-cert` is an optional isolated/private edge TLS trust override. The device HTTP/MCP proxy remains disabled unless started with `--enable-http-proxy`.

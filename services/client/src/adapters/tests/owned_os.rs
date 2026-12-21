@@ -1,7 +1,7 @@
 //! Real OS acceptance uses only short owned processes and isolated temp roots.
-use rdc_client_adapters::{files::Files, terminal::PortableTerminals};
-use rdc_client_application::{StartTerminal, TerminalPort};
-use rdc_client_domain::Error;
+use remote_device_commander_adapters::{files::Files, terminal::PortableTerminals};
+use remote_device_commander_application::{StartTerminal, TerminalPort};
+use remote_device_commander_domain::Error;
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 
@@ -19,27 +19,28 @@ fn echo(root: &std::path::Path) -> StartTerminal {
 fn transfer_root_can_be_the_launch_directory_without_exposing_nested_identity() -> Result<(), Error>
 {
     let root = fixture()?;
-    let profile = root.path().join("rdc-data");
+    let profile = root.path().join("remote-device-commander-data");
     std::fs::create_dir(&profile).map_err(|_| Error::Io)?;
     std::fs::write(profile.join("device.json"), b"synthetic-private").map_err(|_| Error::Io)?;
     std::fs::write(root.path().join("user.txt"), b"user-data").map_err(|_| Error::Io)?;
     let mut files = Files::open_with_profile(root.path(), Some(&profile))?;
     assert_eq!(files.read("user.txt", 0, 100)?, b"user-data");
     assert_eq!(
-        files.read("rdc-data/device.json", 0, 100),
+        files.read("remote-device-commander-data/device.json", 0, 100),
         Err(Error::InvalidArgument)
     );
     assert!(matches!(
-        files.begin_download("rdc-data/device.json"),
+        files.begin_download("remote-device-commander-data/device.json"),
         Err(Error::InvalidArgument)
     ));
     assert!(matches!(
-        files.begin_upload("rdc-data/device.json", 0, [0; 32], true),
+        files.begin_upload("remote-device-commander-data/device.json", 0, [0; 32], true),
         Err(Error::InvalidArgument)
     ));
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink("rdc-data", root.path().join("alias")).map_err(|_| Error::Io)?;
+        std::os::unix::fs::symlink("remote-device-commander-data", root.path().join("alias"))
+            .map_err(|_| Error::Io)?;
         assert!(files.begin_download("alias/device.json").is_err());
         assert!(
             files
@@ -54,7 +55,7 @@ fn transfer_root_can_be_the_launch_directory_without_exposing_nested_identity() 
 #[test]
 fn legacy_user_files_remain_accessible_under_a_broader_transfer_root() -> Result<(), Error> {
     let root = fixture()?;
-    let profile = root.path().join("rdc-data");
+    let profile = root.path().join("remote-device-commander-data");
     let work = profile.join("files");
     std::fs::create_dir_all(&work).map_err(|_| Error::Io)?;
     std::fs::write(profile.join("device.json"), b"synthetic-private").map_err(|_| Error::Io)?;
@@ -62,26 +63,34 @@ fn legacy_user_files_remain_accessible_under_a_broader_transfer_root() -> Result
     std::fs::write(work.join("keep.txt"), b"legacy-user-data").map_err(|_| Error::Io)?;
     let mut files = Files::open_with_profile(root.path(), Some(&profile))?;
     assert_eq!(
-        files.read("rdc-data/files/keep.txt", 0, 100)?,
+        files.read("remote-device-commander-data/files/keep.txt", 0, 100)?,
         b"legacy-user-data"
     );
     let payload = b"new-user-data";
     let transfer = files.begin_upload(
-        "rdc-data/files/new.txt",
+        "remote-device-commander-data/files/new.txt",
         payload.len() as u64,
         Sha256::digest(payload).into(),
         false,
     )?;
     files.write_chunk(transfer, 0, payload)?;
     files.complete_upload(transfer)?;
-    assert_eq!(files.read("rdc-data/files/new.txt", 0, 100)?, payload);
     assert_eq!(
-        files.read("rdc-data/device.json", 0, 100),
+        files.read("remote-device-commander-data/files/new.txt", 0, 100)?,
+        payload
+    );
+    assert_eq!(
+        files.read("remote-device-commander-data/device.json", 0, 100),
         Err(Error::InvalidArgument)
     );
     assert!(
         files
-            .begin_upload("rdc-data/runtime.lock", 0, [0; 32], true)
+            .begin_upload(
+                "remote-device-commander-data/runtime.lock",
+                0,
+                [0; 32],
+                true
+            )
             .is_err()
     );
     #[cfg(unix)]
@@ -90,13 +99,18 @@ fn legacy_user_files_remain_accessible_under_a_broader_transfer_root() -> Result
             .map_err(|_| Error::Io)?;
         assert!(
             files
-                .begin_download("rdc-data/files/identity-alias")
+                .begin_download("remote-device-commander-data/files/identity-alias")
                 .is_err()
         );
         std::os::unix::fs::symlink("..", work.join("private-alias")).map_err(|_| Error::Io)?;
         assert!(
             files
-                .begin_upload("rdc-data/files/private-alias/device.json", 0, [0; 32], true)
+                .begin_upload(
+                    "remote-device-commander-data/files/private-alias/device.json",
+                    0,
+                    [0; 32],
+                    true
+                )
                 .is_err()
         );
     }
@@ -307,7 +321,7 @@ fn changed_source_fails_without_successful_download_completion() -> Result<(), E
 
 #[test]
 fn begin_download_wire_command_returns_a_real_owned_transfer_handle() -> Result<(), Error> {
-    use rdc_client_adapters::{wire, wire_files};
+    use remote_device_commander_adapters::{wire, wire_files};
     let root = fixture()?;
     let payload = [0_u8, 255, 128, 10, 0, 3];
     std::fs::write(root.path().join("wire.bin"), payload).map_err(|_| Error::Io)?;
@@ -355,7 +369,7 @@ fn begin_download_wire_command_returns_a_real_owned_transfer_handle() -> Result<
 
 #[test]
 fn begin_upload_and_complete_upload_are_separate_control_commands() -> Result<(), Error> {
-    use rdc_client_adapters::{wire, wire_files};
+    use remote_device_commander_adapters::{wire, wire_files};
     let root = fixture()?;
     let mut files = Files::open(root.path())?;
     let payload = [0_u8, 255, 42, 17, 0, 200, 11];
@@ -406,7 +420,7 @@ fn begin_upload_and_complete_upload_are_separate_control_commands() -> Result<()
         .value
         .try_into()
         .map_err(|_| Error::InvalidArgument)?;
-    let transfer = rdc_client_domain::TransferUuid::new(transfer_uuid)?;
+    let transfer = remote_device_commander_domain::TransferUuid::new(transfer_uuid)?;
     files.write_chunk(transfer, 0, &payload[..3])?;
     files.write_chunk(transfer, 3, &payload[3..])?;
     let response = wire_files::dispatch(

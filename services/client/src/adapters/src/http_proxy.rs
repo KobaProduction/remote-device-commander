@@ -6,8 +6,8 @@ use http::{HeaderName, HeaderValue, Method, Request, Uri};
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
-use rdc_client_domain::{Error, ProxyPolicy};
 use rdc_protocol_wire::{DecodeLimits, validate_envelope};
+use remote_device_commander_domain::{Error, ProxyPolicy};
 use std::{
     collections::BTreeMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},

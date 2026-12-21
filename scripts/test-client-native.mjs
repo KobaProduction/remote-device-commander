@@ -60,28 +60,14 @@ function legacy(directory, data, key, csr) {
   privateDir(join(directory, 'files'));
   put(join(directory, 'files', 'keep.bin'), Buffer.from([102, 105, 120, 116, 117, 114, 101, 0, 255]));
 }
-function checkMigration(f, data, key) {
-  const { root, run, work, env } = f, migrated = join(root, 'legacy');
-  legacy(migrated, data, key, windows ? null : decode(data.csr_base64));
-  run(['--init', '--data-dir', migrated], { expected: 'Migrated native identity' });
-  const result = parse(join(migrated, 'device.json'));
-  for (const field of ['server', 'device_uuid']) assert.equal(result[field], data[field]);
-  assert.equal(result.file_root, 'files');
-  if (windows) { assert.equal(result.legacy_provisioned, true); assert.deepEqual(unprotect(result, work, env), key); }
-  else for (const field of ['private_key_base64', 'csr_base64']) assert.equal(result[field], data[field]);
-  same(join(migrated, 'files', 'keep.bin'), Buffer.from([102, 105, 120, 116, 117, 114, 101, 0, 255]));
-  absent(migrated, ['device.env', 'device.key', 'device.csr']);
-  const original = bytes(join(migrated, 'device.json'));
-  run(['--init', '--data-dir', migrated]); same(join(migrated, 'device.json'), original);
-  if (!windows) {
-    const broken = join(root, 'broken-legacy');
-    legacy(broken, data, key, Buffer.from('bad CSR fixture'));
-    const before = ['device.env','device.key','device.csr'].map(name => [name, bytes(join(broken, name))]);
-    run(['--init', '--data-dir', broken], { succeeds: false });
-    assert.ok(!existsSync(join(broken, 'device.json')));
-    for (const [name, value] of before) same(join(broken, name), value);
-  }
-  console.log('PASS native legacy migration and preserved identity and user files');
+function rejectSplitProfile(f, data, key) {
+  const old = join(f.root, 'split-profile');
+  legacy(old, data, key, decode(data.csr_base64));
+  const before = ['device.env','device.key','device.csr','files/keep.bin'].map(name => [name, bytes(join(old, name))]);
+  f.run(['--init', '--data-dir', old, '--server', ORIGIN], { succeeds: false });
+  f.run(['--init', '--data-dir', old, '--config', join(old, 'device.env')], { succeeds: false });
+  assert.ok(!existsSync(join(old, 'device.json')));
+  for (const [name, content] of before) same(join(old, name), content);
 }
 function lockRejection(f, profile) {
   const { binary, work, env, command } = f;
@@ -124,40 +110,30 @@ function checkNegative(f, profile, original, other, key) {
   run(['--init', '--portable']); assert.deepEqual(snapshot(profile), original);
   console.log('PASS invalid/oversize JSON, wrong identity, cross-process lock and platform-specific protection');
 }
-function serviceArguments(state, config) {
-  return ['--data-dir', state, '--config', join(state, 'device.json'), '--legacy-config', config, '--file-root', join(state, 'files')];
-}
-function checkServiceProfiles(f, data, key) {
-  const { root, run } = f, state = join(root, 'service-state'), files = join(state, 'files'), external = join(root, 'etc-service');
-  privateDir(state); privateDir(files); privateDir(external);
-  const config = join(external, 'device.env'), args = serviceArguments(state, config), document = join(state, 'device.json');
+function checkServiceProfiles(f) {
+  const { root, run } = f, state = join(root, 'service-state'), files = join(state, 'files');
+  privateDir(state); privateDir(files);
+  const document = join(state, 'device.json');
+  const args = ['--data-dir', state, '--config', document, '--file-root', files];
   run(['--init', ...args], { cwd: files, succeeds: false }); assert.ok(!existsSync(document));
   run(['--init','--data-dir',state,'--file-root',files,'--server',ORIGIN], { cwd: files, expected: 'generated P-256' });
   const original = bytes(document); assert.equal(mode(document), 0o600); assert.equal(JSON.parse(original).file_root, files);
   run(['--init', ...args], { cwd: files, expected: 'Working directory: ' + files }); same(document, original);
   absent(state, ['device.env','device.key','device.csr']);
-  const old = join(root, 'legacy-service');
-  legacy(old, data, key, null); renameSync(join(old, 'device.env'), config);
-  const configBefore = bytes(config), oldArgs = serviceArguments(old, config), oldFiles = join(old, 'files');
-  const migrated = join(old, 'device.json');
-  run(['--init', ...oldArgs], { cwd: oldFiles, expected: 'Migrated' });
-  const content = bytes(migrated), parsed = JSON.parse(content);
-  for (const field of ['server','device_uuid','private_key_base64']) assert.equal(parsed[field], data[field]);
-  assert.equal(parsed.legacy_provisioned, true); assert.ok(!existsSync(join(old,'device.key')));
-  same(join(oldFiles,'keep.bin'), Buffer.from([102,105,120,116,117,114,101,0,255])); same(config, configBefore);
-  save(config, 'stale legacy fixture'); run(['--init', ...oldArgs], { cwd: oldFiles }); same(migrated, content);
-  save(migrated, '{'); run(['--init', ...oldArgs], { cwd: oldFiles, succeeds: false }); assert.equal(read(migrated), '{');
-  save(migrated, content); run(['--init', ...oldArgs], { cwd: oldFiles });
+  save(document, '{');
+  run(['--init', ...args], { cwd: files, succeeds: false });
+  assert.equal(read(document), '{');
+  save(document, original);
   const lost = join(root, 'lost-service'), lostFiles = join(lost,'files');
   privateDir(lost); privateDir(lostFiles); put(join(lostFiles,'keep.txt'), 'must not disappear');
   run(['--init','--data-dir',lost,'--file-root',lostFiles,'--server',ORIGIN], { cwd: lostFiles, succeeds: false });
   assert.ok(!existsSync(join(lost,'device.json'))); assert.equal(read(join(lostFiles,'keep.txt')), 'must not disappear');
-  console.log('PASS precreated service directories, migration and fail-closed recovery');
+  console.log('PASS precreated service directories, canonical JSON and fail-closed recovery');
 }
 function fixture(root, source, runner) {
   const portable = join(root, 'portable'), installed = join(root, 'installed'), work = join(root, 'work');
   for (const path of [portable, installed, work]) mkdirSync(path);
-  const name = windows ? 'rdc-client.exe' : 'rdc-client', binary = join(portable, name), installedBinary = join(installed, name);
+  const name = windows ? 'remote-device-commander.exe' : 'remote-device-commander', binary = join(portable, name), installedBinary = join(installed, name);
   copyFileSync(source, binary); copyFileSync(source, installedBinary);
   if (!windows) { chmodSync(binary, 0o755); chmodSync(installedBinary, 0o755); }
   const userHome = join(root, 'user-state');
@@ -195,9 +171,9 @@ function main() {
     for (const args of [[], ['--disable-tls-verification'], ['--enable-http-proxy']]) run(args, { succeeds: false });
     const info = JSON.parse(run(['--info']).stdout);
     assert.ok(info.os === (windows ? 'windows' : 'linux') && info.binary_architecture && info.memory_bytes > 0);
-    assert.ok(!existsSync(join(portable,'rdc-data')) && !existsSync(userHome));
+    assert.ok(!existsSync(join(portable,'remote-device-commander-data')) && !existsSync(userHome));
     run(['--init','--portable','--server',ORIGIN], { expected: 'generated P-256' });
-    const profile = join(portable, 'rdc-data'), original = snapshot(profile), data = JSON.parse(original);
+    const profile = join(portable, 'remote-device-commander-data'), original = snapshot(profile), data = JSON.parse(original);
     const key = windows ? unprotect(data, work, env) : decode(data.private_key_base64);
     assert.ok(key.subarray(0, 27).toString().startsWith('-----BEGIN PRIVATE KEY-----'));
     run(['--init','--portable'], { expected: windows ? undefined : 'Working directory: ' + work });
@@ -207,14 +183,14 @@ function main() {
     }
     const installed = run(['--init','--server',ORIGIN], { executable: installedBinary, expected: 'generated P-256' });
     if (!windows) assert.ok(installed.stderr.includes('Working directory: ' + work));
-    const installedProfile = join(userHome,'rdc-client'), installedBytes = snapshot(installedProfile), other = JSON.parse(installedBytes);
+    const installedProfile = join(userHome,'remote-device-commander'), installedBytes = snapshot(installedProfile), other = JSON.parse(installedBytes);
     run(['--init'], { executable: installedBinary }); assert.deepEqual(snapshot(installedProfile), installedBytes);
     assert.notEqual(other.device_uuid, data.device_uuid);
     if (windows) assert.notDeepEqual(unprotect(other, work, env), key);
     console.log('PASS portable and PATH profiles, independent identities and stable key');
     checkNegative(f, profile, original, other, key);
-    checkMigration(f, data, key);
-    if (!windows) checkServiceProfiles(f, data, key);
+    rejectSplitProfile(f, data, key);
+    if (!windows) checkServiceProfiles(f);
     key.fill(0);
     console.log('ALL ' + (runner ? 'EMULATED LINUX' : windows ? 'NATIVE WINDOWS' : 'NATIVE LINUX') + ' PROFILE CHECKS PASSED');
   } finally { rmSync(root, { recursive: true, force: true }); }

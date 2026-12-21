@@ -1,11 +1,11 @@
 //! Real retained-output errors remain typed across the wire adapter.
-use rdc_client_adapters::{
+use remote_device_commander_adapters::{
     terminal::PortableTerminals,
     wire,
     wire_terminal::{self, NoLoopback, OwnedDevice},
 };
-use rdc_client_application::{Device, StartTerminal};
-use rdc_client_domain::{
+use remote_device_commander_application::{Device, StartTerminal};
+use remote_device_commander_domain::{
     BootUuid, ConnectionUuid, DeviceUuid, Error, OperationUuid, ProxyPolicy, RouteFence,
     ServerEpochUuid, TerminalSessionUuid,
 };

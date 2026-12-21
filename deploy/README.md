@@ -235,7 +235,7 @@ Normal users follow [self-service pairing](../docs/installation.md#pair-the-devi
 4. For the autonomous local API, grant only the intended device:
    `rdc-server grant-access --device-uuid ... --issuer rdc-local --subject api`.
 5. Run the device connector with
-   `rdc-client --server wss://<approved-origin>/device/v1/connect
+   `remote-device-commander --server wss://<approved-origin>/device/v1/connect
    --transport wss --device-uuid ... --client-key ... --file-root ...`.
    A `--ca-cert` override is for a deliberate private **TLS edge**
    certificate in isolated testing, not an X.509 device identity.

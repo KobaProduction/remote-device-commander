@@ -1135,17 +1135,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "rdc-client"
+name = "remote-device-commander"
 version = "0.1.0"
 dependencies = [
- "rdc-client-adapters",
- "rdc-client-application",
- "rdc-client-domain",
+ "remote-device-commander-adapters",
+ "remote-device-commander-application",
+ "remote-device-commander-domain",
  "tokio",
 ]
 
 [[package]]
-name = "rdc-client-adapters"
+name = "remote-device-commander-adapters"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
@@ -1161,8 +1161,8 @@ dependencies = [
  "prost",
  "protoc-bin-vendored",
  "rcgen",
- "rdc-client-application",
- "rdc-client-domain",
+ "remote-device-commander-application",
+ "remote-device-commander-domain",
  "rdc-protocol-wire",
  "ring",
  "rustls",
@@ -1187,14 +1187,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "rdc-client-application"
+name = "remote-device-commander-application"
 version = "0.1.0"
 dependencies = [
- "rdc-client-domain",
+ "remote-device-commander-domain",
 ]
 
 [[package]]
-name = "rdc-client-domain"
+name = "remote-device-commander-domain"
 version = "0.1.0"
 
 [[package]]

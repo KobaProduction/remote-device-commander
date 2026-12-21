@@ -11,7 +11,7 @@ use openidconnect::{
 };
 
 const ISSUER: &str = "https://issuer.example";
-const CLIENT: &str = "rdc-client";
+const CLIENT: &str = "remote-device-commander";
 const NONCE: &str = "fixture-nonce";
 const ACCESS: &str = "fixture-access-token";
 

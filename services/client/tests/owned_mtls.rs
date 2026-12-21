@@ -18,7 +18,7 @@ fn approved_identity_uses_verified_tls13_for_grpc_and_wss() -> Result<(), Box<dy
         ("grpc", "https://localhost:9031"),
         ("wss", "wss://localhost:9032/device/v1/connect"),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rdc-client"))
+        let output = Command::new(env!("CARGO_BIN_EXE_remote-device-commander"))
             .args([
                 "--server",
                 address,

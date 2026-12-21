@@ -10,9 +10,8 @@ import { ProcessFixture, isolatedEnv, command, run, waitFor, listen, close, free
 
 const ROOT = resolve(import.meta.dirname, '..');
 const SERVER = resolve(process.env.RDC_E2E_SERVER_BINARY ?? join(cargoDebugDirectories(join(ROOT, 'services/server')).target, 'rdc-server'));
-const CLIENT = resolve(process.env.RDC_E2E_CLIENT_BINARY ?? join(cargoDebugDirectories(join(ROOT, 'services/client')).target, 'rdc-client'));
-const LEGACY = process.env.RDC_E2E_LEGACY_CLIENT_BINARY ? realpathSync(process.env.RDC_E2E_LEGACY_CLIENT_BINARY) : null;
-const SERVICE = resolve(process.env.RDC_E2E_SERVICE_FILE ?? join(ROOT, 'services/client/packaging/linux/rdc-client.service'));
+const CLIENT = resolve(process.env.RDC_E2E_CLIENT_BINARY ?? join(cargoDebugDirectories(join(ROOT, 'services/client')).target, 'remote-device-commander'));
+const SERVICE = resolve(process.env.RDC_E2E_SERVICE_FILE ?? join(ROOT, 'services/client/packaging/linux/remote-device-commander.service'));
 const bytes = path => readFileSync(path);
 const put = (path, data) => writeFileSync(path, data);
 const json = path => JSON.parse(read(path));
@@ -67,13 +66,13 @@ async function certificates(root, env) {
   put(join(root,'server.ext'), 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n');
   await openssl('server TLS certificate', ['x509','-req','-in','server.csr','-CA','ca.pem','-CAkey','ca.key','-CAcreateserial','-out','server.pem','-days','15','-sha256','-extfile','server.ext']);
 }
-function serviceLaunch(root, state, config) {
+function serviceLaunch(root, state) {
   const entries = Object.fromEntries(read(SERVICE).split('\n').filter(line => !line.startsWith('#') && line.includes('='))
     .map(line => [line.slice(0,line.indexOf('=')), line.slice(line.indexOf('=')+1)]));
   const substitution = {
-    '/usr/bin/rdc-client': CLIENT, '/var/lib/rdc-client': state,
-    '/var/lib/rdc-client/device.json': join(state,'device.json'),
-    '/etc/rdc-client/device.env': config, '/var/lib/rdc-client/files': join(state,'files'),
+    '/usr/bin/remote-device-commander': CLIENT, '/var/lib/remote-device-commander': state,
+    '/var/lib/remote-device-commander/device.json': join(state,'device.json'),
+    '/var/lib/remote-device-commander/files': join(state,'files'),
   };
   // Current tracked service uses unquoted literal paths and no shell syntax.
   const source = entries.ExecStart;
@@ -82,7 +81,7 @@ function serviceLaunch(root, state, config) {
   assert.equal(args[0], CLIENT); assert.equal(entries.User,'root'); assert.equal(entries.Group,'root');
   assert.equal(entries.NoNewPrivileges ?? 'false','false');
   assert.equal(args[args.indexOf('--file-root')+1], '/');
-  assert.equal(entries.WorkingDirectory,'/var/lib/rdc-client/files');
+  assert.equal(entries.WorkingDirectory,'/var/lib/remote-device-commander/files');
   return { executable: args[0], args: [...args.slice(1),'--ca-cert',join(root,'ca.pem')], cwd: substitution[entries.WorkingDirectory] };
 }
 function mcpPayload(name, arguments_) {
@@ -154,8 +153,8 @@ class Scenario {
   async prepare() {
     const root=this.root, work=join(root,'client-work'), home=join(root,'user-state'), bin=join(root,'path-bin');
     privateDir(work); privateDir(bin);
-    const pathClient=join(bin,'rdc-client'); copyFileSync(CLIENT,pathClient); chmodSync(pathClient,0o755);
-    Object.assign(this,{work,profile:join(home,'rdc-client'),clientEnv:{...this.env,XDG_DATA_HOME:home,PATH:bin+delimiter+this.env.PATH}});
+    const pathClient=join(bin,'remote-device-commander'); copyFileSync(CLIENT,pathClient); chmodSync(pathClient,0o755);
+    Object.assign(this,{work,profile:join(home,'remote-device-commander'),clientEnv:{...this.env,XDG_DATA_HOME:home,PATH:bin+delimiter+this.env.PATH}});
     const first = await this.clientResult(['--init','--server','https://localhost:'+this.tlsPort]);
     assert.equal(first.status,0); assert.match(first.stderr,/generated P-256/); assert.match(first.stderr,/No server connection was requested/);
     const file=join(this.profile,'device.json'), data=json(file);
@@ -185,7 +184,7 @@ class Scenario {
         catch {return false;}
       });
     }
-    this.cli=this.fixture.start('rdc-client','rdc-client',['--ca-cert',join(root,'ca.pem'),'--enable-http-proxy'],{env:this.clientEnv,cwd:work});
+    this.cli=this.fixture.start('remote-device-commander','remote-device-commander',['--ca-cert',join(root,'ca.pem'),'--enable-http-proxy'],{env:this.clientEnv,cwd:work});
     await this.online(this.cli,true,'signed control WSS and native PATH client');
     const duplicate=await this.clientResult(['--data-dir',this.profile,'--ca-cert',join(root,'ca.pem'),'--once']);
     assert.notEqual(duplicate.status,0); assert.match(duplicate.stderr,/ResourceExhausted/);
@@ -319,13 +318,13 @@ class Scenario {
     const paused=bytes(document); assert.deepEqual(JSON.parse(paused),{...JSON.parse(original),connection_paused:true});
     await this.client('paused launch exits',[]); await this.offline(); equalFile(document,paused);
     const portable=join(root,'portable'); privateDir(portable);
-    const portableBinary=join(portable,'rdc-client'), profile=join(portable,'rdc-data');
+    const portableBinary=join(portable,'remote-device-commander'), profile=join(portable,'remote-device-commander-data');
     copyFileSync(CLIENT,portableBinary); chmodSync(portableBinary,0o755); renameSync(this.profile,profile);
     assert.match(await this.client('inspect moved portable profile',['--portable','--status'],portableBinary),/connection_intent=paused/);
     await this.client('paused portable launch',['--portable'],portableBinary);
     assert.match(await this.client('resume same identity',['--portable','--resume'],portableBinary),/connection_intent=enabled/);
     equalFile(join(profile,'device.json'),original);
-    const off=this.fixture.start('rdc-client-proxy-disabled',portableBinary,['--portable','--verbose','--ca-cert',join(root,'ca.pem')],{cwd:portable,env:this.clientEnv});
+    const off=this.fixture.start('remote-device-commander-proxy-disabled',portableBinary,['--portable','--verbose','--ca-cert',join(root,'ca.pem')],{cwd:portable,env:this.clientEnv});
     await this.online(off,false,'portable reconnect with proxy disabled',22000);
     assert.equal((await this.fetch(this.gateway+'/'+this.ssePort+'/http/health')).status,409);
     await this.terminal('printf rdc-verbose-fixture','rdc-verbose-fixture');
@@ -333,45 +332,24 @@ class Scenario {
     console.log('PASS verbose local command and terminal result');
     await this.fixture.stop(off); await this.offline();
     this.serviceState=join(root,'service-state'); renameSync(profile,this.serviceState);
-    const identity=json(join(this.serviceState,'device.json')), key=decode(identity.private_key_base64);
-    const external=join(root,'etc-service'); privateDir(external);
-    this.legacyConfig=join(external,'device.env');
-    put(this.legacyConfig,'RDC_SERVER='+identity.server+'\nRDC_DEVICE_UUID='+identity.device_uuid+'\n'); chmodSync(this.legacyConfig,0o640);
-    put(join(this.serviceState,'device.key'),key); chmodSync(join(this.serviceState,'device.key'),0o600);
-    rmSync(join(this.serviceState,'device.json'));
-    this.serviceFiles=join(this.serviceState,'files'); privateDir(this.serviceFiles); put(join(this.serviceFiles,'keep.txt'),'legacy-user-content');
-    this.legacyBytes=bytes(this.legacyConfig); this.legacyKey=key;
-  }
-  async legacyRuntime() {
-    if(!LEGACY)return;
-    assert.notDeepEqual(bytes(LEGACY),bytes(CLIENT));
-    const old=this.fixture.start('rdc-client-legacy',LEGACY,['--data-dir',this.serviceState,'--config',this.legacyConfig,'--ca-cert',join(this.root,'ca.pem')],{env:this.clientEnv,cwd:this.serviceState});
-    await this.online(old,false,'actual historical service runtime',25000);
-    await this.terminal('printf old-runtime-ok','old-runtime-ok');
-    await this.download('keep.txt',Buffer.from('legacy-user-content'));
-    this.oldPayload=Buffer.from([111,108,100,45,114,117,110,116,105,109,101,0,255]);
-    await this.upload('old-runtime.bin',this.oldPayload); equalFile(join(this.serviceFiles,'old-runtime.bin'),this.oldPayload);
-    await this.fixture.stop(old); await this.offline();
-    assert.ok(!existsSync(join(this.serviceState,'device.json')));
-    equalFile(join(this.serviceState,'device.key'),this.legacyKey); equalFile(this.legacyConfig,this.legacyBytes);
+    this.serviceFiles=join(this.serviceState,'files');
+    privateDir(this.serviceFiles);
+    put(join(this.serviceFiles,'keep.txt'),'user-content');
+    this.serviceIdentity=bytes(join(this.serviceState,'device.json'));
   }
   startService(label) {
     return this.fixture.start(label,this.service.executable,this.service.args,{env:this.clientEnv,cwd:this.service.cwd});
   }
   async serviceLifecycle() {
-    await this.legacyRuntime();
-    this.service=serviceLaunch(this.root,this.serviceState,this.legacyConfig);
-    this.daemon=this.startService('rdc-client-service');
-    await this.online(this.daemon,false,'actual packaged service startup and migration',25000);
-    const document=join(this.serviceState,'device.json'), migrated=json(document);
-    assert.equal(migrated.device_uuid,this.device); assert.deepEqual(decode(migrated.private_key_base64),this.legacyKey);
-    assert.ok(!existsSync(join(this.serviceState,'device.key')) && existsSync(this.legacyConfig));
-    assert.equal(migrated.legacy_provisioned,true); assert.equal(read(join(this.serviceFiles,'keep.txt')),'legacy-user-content');
+    this.service=serviceLaunch(this.root,this.serviceState);
+    this.daemon=this.startService('remote-device-commander-service');
+    await this.online(this.daemon,false,'actual packaged service startup',25000);
+    const document=join(this.serviceState,'device.json');
+    equalFile(document,this.serviceIdentity);
+    assert.equal(json(document).device_uuid,this.device);
     await this.terminal('pwd',this.serviceFiles);
-    await this.download(join(this.serviceFiles,'keep.txt').slice(1),Buffer.from('legacy-user-content'));
-    assert.doesNotMatch(read(this.daemon.path),/Verification code:|#confirm=/); equalFile(this.legacyConfig,this.legacyBytes);
-    if(this.oldPayload) await this.download(join(this.serviceFiles,'old-runtime.bin').slice(1),this.oldPayload);
-    this.legacyKey.fill(0);
+    await this.download(join(this.serviceFiles,'keep.txt').slice(1),Buffer.from('user-content'));
+    assert.doesNotMatch(read(this.daemon.path),/Verification code:|#confirm=/);
     this.serviceDocument=document; this.beforeServicePause=bytes(document);
     await this.fixture.stop(this.daemon); await this.offline();
     const selector=['--data-dir',this.serviceState,'--config',document];
@@ -379,8 +357,8 @@ class Scenario {
     await this.client('paused packaged service invocation',this.service.args,this.service.executable,this.service.cwd);
     assert.deepEqual(json(document),{...JSON.parse(this.beforeServicePause),connection_paused:true});
     await this.client('resume installed service',['--resume',...selector]); equalFile(document,this.beforeServicePause);
-    assert.equal(read(join(this.serviceFiles,'keep.txt')),'legacy-user-content');
-    this.daemon=this.startService('rdc-client-service-resumed');
+    assert.equal(read(join(this.serviceFiles,'keep.txt')),'user-content');
+    this.daemon=this.startService('remote-device-commander-service-resumed');
     await this.online(this.daemon,false,'resumed installed service',25000);
   }
   async adminLifecycle() {
@@ -395,7 +373,7 @@ class Scenario {
     const denied=await this.clientResult([...this.service.args,'--once'],this.service.executable,this.service.cwd);
     assert.notEqual(denied.status,0); assert.doesNotMatch(denied.stdout,/heartbeat=ok/);
     await this.server('resume suspended device',['resume-device','--device-uuid',this.device]);
-    this.daemon=this.startService('rdc-client-admin-resumed');
+    this.daemon=this.startService('remote-device-commander-admin-resumed');
     await this.online(this.daemon,false,'administrator resumed new route',25000);
     const current=await this.inventory();
     assert.equal(current.enrollment_status,'approved'); assert.ok(BigInt(current.connection_generation)>BigInt(oldGeneration));

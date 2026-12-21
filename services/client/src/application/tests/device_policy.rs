@@ -1,6 +1,6 @@
 //! Denied device commands must never reach the OS or network adapter.
-use rdc_client_application::{Device, LoopbackPort, StartTerminal, TerminalPort};
-use rdc_client_domain::{
+use remote_device_commander_application::{Device, LoopbackPort, StartTerminal, TerminalPort};
+use remote_device_commander_domain::{
     BootUuid, ConnectionUuid, DeviceUuid, Error, LoopbackAddress, LoopbackTarget, ProxyPolicy,
     RouteFence, ServerEpochUuid, TerminalSessionUuid,
 };

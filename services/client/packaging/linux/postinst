@@ -2,18 +2,8 @@
 set -eu
 
 fail() {
-    printf 'rdc-client postinst: %s\n' "$*" >&2
+    printf 'remote-device-commander postinst: %s\n' "$*" >&2
     exit 1
-}
-
-# Stop an old unprivileged daemon before transferring ownership. Never
-# start or enable remote execution during installation or upgrade.
-stop_legacy_service() {
-    if [ -d /run/systemd/system ] && systemctl is-active --quiet rdc-client.service; then
-        systemctl stop rdc-client.service
-    elif [ -e /run/openrc/started/rdc-client ]; then
-        rc-service rdc-client stop
-    fi
 }
 
 prepare_directory() {
@@ -27,7 +17,6 @@ prepare_directory() {
     owner=$(stat -c '%U:%G' "$directory")
     case "$owner" in
         root:root) ;;
-        rdc-client:rdc-client|root:rdc-client) ;;
         *) fail "unexpected directory owner: $directory" ;;
     esac
     chown root:root "$directory"
@@ -41,7 +30,7 @@ protect_profile_file() {
     [ -f "$path" ] || fail "expected regular file: $path"
     [ "$(stat -c '%h' "$path")" = 1 ] || fail "refusing multiply linked profile file: $path"
     case "$(stat -c '%U:%G' "$path")" in
-        root:root|rdc-client:rdc-client|root:rdc-client) ;;
+        root:root) ;;
         *) fail "unexpected profile file owner: $path" ;;
     esac
     chown root:root "$path"
@@ -49,22 +38,13 @@ protect_profile_file() {
 }
 
 if [ "${1:-}" = configure ]; then
-    # The historical service account must not retain write access to
-    # a profile that will be consumed by a root process.
-    if [ -d /var/lib/rdc-client ] && [ ! -L /var/lib/rdc-client ] &&
-       [ "$(stat -c '%U:%G' /var/lib/rdc-client)" = rdc-client:rdc-client ]; then
-        stop_legacy_service
-    fi
-    prepare_directory /var/lib/rdc-client
-    prepare_directory /var/lib/rdc-client/files
-    prepare_directory /etc/rdc-client
-    for name in device.json device.env device.key device.csr runtime.lock; do
-        protect_profile_file "/var/lib/rdc-client/$name"
+    prepare_directory /var/lib/remote-device-commander
+    prepare_directory /var/lib/remote-device-commander/files
+    for name in device.json runtime.lock; do
+        protect_profile_file "/var/lib/remote-device-commander/$name"
     done
-    protect_profile_file /etc/rdc-client/device.env
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload
     fi
 fi
-# Do not delete the historical account or change ownership of user files.
 # Explicitly start/enable only after the device has been approved.

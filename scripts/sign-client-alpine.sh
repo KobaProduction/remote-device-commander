@@ -64,7 +64,7 @@ for spec in \
     rest=${spec#*:}
     image_arch=${rest%%:*}
     platform=${rest#*:}
-    name="rdc-client-$target"
+    name="remote-device-commander-$target"
     mkdir "$output/$target"
     printf 'Signing Alpine target: %s (artifact mode %s)\n' \
         "$target" "$(stat -c '%a' "$source_dir/$target/$name")"

@@ -1,7 +1,7 @@
 //! An explicit local diagnostic using only owned fixtures; no remote authority.
 use crate::{files::Files, terminal::PortableTerminals};
-use rdc_client_application::{StartTerminal, TerminalPort};
-use rdc_client_domain::Error;
+use remote_device_commander_application::{StartTerminal, TerminalPort};
+use remote_device_commander_domain::Error;
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 

@@ -1,9 +1,9 @@
 //! Versioned local identity document. Base64 is encoding, not encryption.
-use super::{GeneratedIdentity, WINDOWS_KEY_PREFIX, decode_storage, protect_storage};
+use super::{GeneratedIdentity, WINDOWS_KEY_PREFIX, decode_storage};
 use crate::transport::normalize_server;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rcgen::PublicKeyData as _;
-use rdc_client_domain::Error;
+use remote_device_commander_domain::Error;
 use rustls::pki_types::{CertificateSigningRequestDer, pem::PemObject};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -29,9 +29,6 @@ pub struct IdentityDocument {
     private_key_base64: Zeroizing<String>,
     csr_base64: String,
     file_root: Option<PathBuf>,
-    // Only the old operator-provisioned identities can use the legacy server fallback.
-    #[serde(default)]
-    legacy_provisioned: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     connection_paused: bool,
 }
@@ -48,18 +45,6 @@ fn signing_key(decoded: &[u8]) -> Result<rcgen::KeyPair, Error> {
     let pem = std::str::from_utf8(decoded).map_err(|_| Error::Unauthenticated)?;
     rcgen::KeyPair::from_pkcs8_pem_and_sign_algo(pem, &rcgen::PKCS_ECDSA_P256_SHA256)
         .map_err(|_| Error::Unauthenticated)
-}
-
-fn signed_request(key: &rcgen::KeyPair, uuid: &str) -> Result<Vec<u8>, Error> {
-    let mut params = rcgen::CertificateParams::default();
-    params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, uuid);
-    params
-        .serialize_request(key)
-        .and_then(|csr| csr.pem())
-        .map(String::into_bytes)
-        .map_err(|_| Error::Internal)
 }
 
 fn validate_request(key: &rcgen::KeyPair, request: &[u8]) -> Result<(), Error> {
@@ -110,49 +95,6 @@ impl IdentityDocument {
             private_key_base64: Zeroizing::new(STANDARD.encode(&stored)),
             csr_base64: STANDARD.encode(identity.csr_pem.as_bytes()),
             file_root,
-            legacy_provisioned: false,
-            connection_paused: false,
-        };
-        document.validate()?;
-        Ok(document)
-    }
-
-    /// Convert already validated legacy file handles without changing the device key.
-    /// A missing public request is recreated from the same existing key.
-    ///
-    /// # Errors
-    /// Rejects invalid key, server, UUID or oversized public request.
-    pub fn migrate(
-        server: String,
-        device_uuid: String,
-        key: File,
-        csr: Option<File>,
-        file_root: Option<PathBuf>,
-    ) -> Result<Self, Error> {
-        validate_identity(&server, &device_uuid)?;
-        let stored = bounded_read(key, MAX_KEY)?;
-        let decoded = decode_storage(&stored, &server, &device_uuid)?;
-        let pair = signing_key(&decoded)?;
-        let legacy_provisioned = csr.is_none();
-        let request = match csr {
-            Some(file) => bounded_read(file, MAX_CSR)?.to_vec(),
-            None => signed_request(&pair, &device_uuid)?,
-        };
-        // Preserve the original protected bytes where already native; encrypt old
-        // Windows PEM on migration rather than putting it in plaintext JSON.
-        let protected = if cfg!(windows) && !stored.starts_with(WINDOWS_KEY_PREFIX) {
-            protect_storage(&decoded, &server, &device_uuid)?
-        } else {
-            stored
-        };
-        let document = Self {
-            version: VERSION,
-            server,
-            device_uuid,
-            private_key_base64: Zeroizing::new(STANDARD.encode(&protected)),
-            csr_base64: STANDARD.encode(&request),
-            file_root,
-            legacy_provisioned,
             connection_paused: false,
         };
         document.validate()?;
@@ -218,7 +160,7 @@ impl IdentityDocument {
                 Error::Io
             }
         })?;
-        // Persist the directory entry before removing legacy material.
+        // Persist the directory entry after publishing the profile.
         #[cfg(unix)]
         File::open(parent)
             .and_then(|dir| dir.sync_all())
@@ -255,12 +197,6 @@ impl IdentityDocument {
     pub fn file_root(&self) -> Option<&Path> {
         self.file_root.as_deref()
     }
-    /// Whether this was migrated from old operator-provisioned identity.
-    #[must_use]
-    pub const fn legacy_provisioned(&self) -> bool {
-        self.legacy_provisioned
-    }
-
     /// Decode protected key bytes without displaying them.
     ///
     /// # Errors

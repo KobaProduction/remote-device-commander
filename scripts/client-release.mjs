@@ -45,7 +45,7 @@ export function stableVersion(version, commit) {
 function cargoVersion() {
   const cwd = resolve(import.meta.dirname, '../services/client');
   const data = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--no-deps', '--format-version', '1'], { cwd, encoding: 'utf8' }));
-  const pkg = data.packages.find(pkg => pkg.name === 'rdc-client');
+  const pkg = data.packages.find(pkg => pkg.name === 'remote-device-commander');
   require(pkg, 'Missing client Cargo package');
   return pkg.version;
 }
@@ -165,7 +165,7 @@ function checkEvidence(target, info) {
   }, target);
   return execution;
 }
-function targetName(target) { return 'rdc-client-' + target; }
+function targetName(target) { return 'remote-device-commander-' + target; }
 function payloadNames(target) { return TARGETS[target].map(suffix => targetName(target) + suffix); }
 function candidateFiles(target) {
   const name = targetName(target);

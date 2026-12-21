@@ -37,7 +37,7 @@ incremental = false
 debug = 0
 
 [package]
-name = "rdc-client"
+name = "remote-device-commander"
 description = "Remote Device Commander client bootstrap"
 version.workspace = true
 edition.workspace = true
@@ -48,15 +48,15 @@ publish.workspace = true
 
 [features]
 default = ["grpc", "wss", "http-proxy"]
-grpc = ["rdc-client-adapters/grpc"]
-wss = ["rdc-client-adapters/wss"]
-http-proxy = ["rdc-client-adapters/http-proxy"]
+grpc = ["remote-device-commander-adapters/grpc"]
+wss = ["remote-device-commander-adapters/wss"]
+http-proxy = ["remote-device-commander-adapters/http-proxy"]
 owned-server-integration = []
 
 [dependencies]
-rdc-client-domain = { path = "src/domain" }
-rdc-client-application = { path = "src/application" }
-rdc-client-adapters = { path = "src/adapters", default-features = false }
+remote-device-commander-domain = { path = "src/domain" }
+remote-device-commander-application = { path = "src/application" }
+remote-device-commander-adapters = { path = "src/adapters", default-features = false }
 tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "signal"] }
 
 [lints]

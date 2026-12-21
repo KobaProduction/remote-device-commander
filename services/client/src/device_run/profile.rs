@@ -1,12 +1,10 @@
 //! Runtime profile loading and native local identity preparation.
 //! Installers own executable placement; the server alone approves device access.
-use rdc_client_adapters::identity::profile::IdentityDocument;
-use rdc_client_domain::Error;
+use remote_device_commander_adapters::identity::profile::IdentityDocument;
+use remote_device_commander_domain::Error;
 use std::fs::{self, File, Metadata, OpenOptions};
-use std::io::{BufRead, ErrorKind, IsTerminal, Read, Write};
+use std::io::{BufRead, ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-
-const MAX_PROFILE_BYTES: u64 = 4096;
 
 pub(super) struct Profile {
     pub(super) server: String,
@@ -32,13 +30,6 @@ impl KeySource {
     pub(super) fn path(&self) -> &Path {
         match self {
             Self::Separate(path) | Self::Document { path, .. } => path,
-        }
-    }
-
-    pub(super) fn legacy_provisioned(&self) -> bool {
-        match self {
-            Self::Separate(path) => !path.with_file_name("device.csr").exists(),
-            Self::Document { document, .. } => document.legacy_provisioned(),
         }
     }
 
@@ -80,7 +71,7 @@ fn user_directory() -> Result<PathBuf, Error> {
     #[cfg(not(windows))]
     let base = absolute_environment("XDG_DATA_HOME")
         .or_else(|| absolute_environment("HOME").map(|home| home.join(".local/share")));
-    base.map(|path| path.join("rdc-client"))
+    base.map(|path| path.join("remote-device-commander"))
         .ok_or(Error::InvalidArgument)
 }
 
@@ -88,7 +79,7 @@ fn portable_directory(executable: &Path) -> Result<PathBuf, Error> {
     executable
         .parent()
         .filter(|parent| parent.is_absolute())
-        .map(|parent| parent.join("rdc-data"))
+        .map(|parent| parent.join("remote-device-commander-data"))
         .ok_or(Error::InvalidArgument)
 }
 
@@ -141,50 +132,6 @@ fn checked_path(path: &Path, directory: bool, private: bool) -> Result<Metadata,
     }
     check_permissions(&metadata, private)?;
     Ok(metadata)
-}
-
-fn read_profile(path: &Path) -> Result<String, Error> {
-    checked_path(path, false, false)?;
-    let file = File::open(path).map_err(|error| io_error(&error))?;
-    let metadata = file.metadata().map_err(|_| Error::Io)?;
-    check_permissions(&metadata, false)?;
-    if !metadata.is_file() || metadata.len() > MAX_PROFILE_BYTES {
-        return Err(Error::InvalidArgument);
-    }
-    let mut text = String::new();
-    file.take(MAX_PROFILE_BYTES + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| Error::InvalidArgument)?;
-    if text.len() as u64 > MAX_PROFILE_BYTES {
-        return Err(Error::InvalidArgument);
-    }
-    Ok(text)
-}
-
-fn parse_profile(text: &str) -> Result<(String, String), Error> {
-    let mut server = None;
-    let mut device = None;
-    for line in text.lines().map(str::trim) {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let (name, value) = line.split_once('=').ok_or(Error::InvalidArgument)?;
-        if value.is_empty() || value.contains(['\0', '\n', '\r']) {
-            return Err(Error::InvalidArgument);
-        }
-        let slot = match name {
-            "RDC_SERVER" => &mut server,
-            "RDC_DEVICE_UUID" => &mut device,
-            _ => return Err(Error::InvalidArgument),
-        };
-        if slot.replace(value.to_owned()).is_some() {
-            return Err(Error::InvalidArgument);
-        }
-    }
-    Ok((
-        server.ok_or(Error::InvalidArgument)?,
-        device.ok_or(Error::InvalidArgument)?,
-    ))
 }
 
 fn lock_profile(directory: &Path) -> Result<ProfileLock, Error> {
@@ -267,17 +214,6 @@ fn open_private(path: &Path) -> Result<File, Error> {
     Ok(file)
 }
 
-fn optional_file(path: &Path) -> Result<Option<File>, Error> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => {
-            checked_path(path, false, false)?;
-            Ok(Some(File::open(path).map_err(|_| Error::Io)?))
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(Error::Io),
-    }
-}
-
 fn verify_server(expected: Option<&str>, actual: &str) -> Result<(), Error> {
     if expected.is_some_and(|server| server != actual) {
         Err(Error::InvalidArgument)
@@ -307,83 +243,6 @@ fn from_document(
         fresh,
         lock,
     })
-}
-
-fn legacy_service(
-    directory: PathBuf,
-    config: &Path,
-    lock: ProfileLock,
-    override_root: Option<&Path>,
-) -> Result<Profile, Error> {
-    let (server, device_uuid) = parse_profile(&read_profile(config)?)?;
-    let key = directory.join("device.key");
-    checked_path(&key, false, true)?;
-    let root = directory.join("files");
-    checked_path(&root, true, false)?;
-    let root = selected_root(&directory, Some(&root), override_root)?;
-    Ok(Profile {
-        server,
-        device_uuid,
-        key: KeySource::Separate(key),
-        directory,
-        root,
-        fresh: false,
-        lock,
-    })
-}
-
-fn migrate_legacy(
-    directory: PathBuf,
-    legacy: &Path,
-    lock: ProfileLock,
-    expected_server: Option<&str>,
-    override_root: Option<&Path>,
-) -> Result<Profile, Error> {
-    let (server, device_uuid) = parse_profile(&read_profile(legacy)?)?;
-    verify_server(expected_server, &server)?;
-    // Preserve the existing file capability rather than silently broadening it.
-    let old_root = directory.join("files");
-    checked_path(&old_root, true, false)?;
-    selected_root(&directory, Some(Path::new("files")), override_root)?;
-    let key = directory.join("device.key");
-    let csr = directory.join("device.csr");
-    let public = optional_file(&csr)?;
-    let had_csr = public.is_some();
-    let document = IdentityDocument::migrate(
-        server,
-        device_uuid,
-        open_private(&key)?,
-        public,
-        Some(PathBuf::from("files")),
-    )?;
-    let path = directory.join("device.json");
-    document.publish(&path)?;
-    // Read back and validate the atomically published document before discarding
-    // redundant native-profile files. Never remove the old user file root.
-    let persisted = IdentityDocument::read(open_private(&path)?)?;
-    if persisted.device_uuid() != document.device_uuid()
-        || persisted.server() != document.server()
-        || persisted.stored_key()?.as_slice() != document.stored_key()?.as_slice()
-        || persisted.csr()? != document.csr()?
-    {
-        return Err(Error::IntegrityMismatch);
-    }
-    // Only remove the owned native configuration, never the administrator's
-    // external service configuration. The service user cannot own that file.
-    let native_config = (legacy == directory.join("device.env")).then(|| legacy.to_path_buf());
-    for old in [native_config, Some(key), had_csr.then_some(csr)]
-        .into_iter()
-        .flatten()
-    {
-        if fs::remove_file(&old).is_err() {
-            eprintln!(
-                "[config] Migrated profile; redundant legacy file retained: {}",
-                old.display()
-            );
-        }
-    }
-    eprintln!("[config] Migrated native identity to {}", path.display());
-    from_document(directory, path, persisted, lock, false, override_root)
 }
 
 fn prepare_new(
@@ -444,45 +303,6 @@ fn empty_profile(directory: &Path, override_root: Option<&Path>) -> Result<bool,
     Ok(true)
 }
 
-fn load_explicit_config(
-    directory: PathBuf,
-    lock: ProfileLock,
-    config: &Path,
-    legacy_config: Option<&Path>,
-    override_root: Option<&Path>,
-) -> Result<Profile, Error> {
-    let path = directory.join("device.json");
-    if config.extension().is_some_and(|ext| ext == "json") {
-        // Require the canonical document in the locked profile directory,
-        // including when it does not exist yet.
-        let parent = config
-            .parent()
-            .filter(|value| !value.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        if config.file_name().and_then(|name| name.to_str()) != Some("device.json")
-            || fs::canonicalize(parent).map_err(|_| Error::Io)? != directory
-        {
-            return Err(Error::InvalidArgument);
-        }
-        if exists(&path)? {
-            checked_path(config, false, true)?;
-            let document = IdentityDocument::read(open_private(&path)?)?;
-            return from_document(directory, path, document, lock, false, override_root);
-        }
-        return migrate_legacy(
-            directory,
-            legacy_config.ok_or(Error::Unauthenticated)?,
-            lock,
-            None,
-            override_root,
-        );
-    }
-    if legacy_config.is_some() || exists(&path)? {
-        return Err(Error::InvalidArgument);
-    }
-    legacy_service(directory, config, lock, override_root)
-}
-
 fn first_run_server(server: Option<String>) -> Result<String, Error> {
     if let Some(server) = server {
         return Ok(server);
@@ -505,24 +325,23 @@ fn read_server_origin(input: impl BufRead) -> Result<String, Error> {
     if origin.len() > 2048 {
         return Err(Error::InvalidArgument);
     }
-    rdc_client_adapters::transport::normalize_server(origin.trim())
+    remote_device_commander_adapters::transport::normalize_server(origin.trim())
 }
 
 pub(super) fn load_or_prepare(
     portable: bool,
     data_dir: Option<&str>,
     config: Option<&str>,
-    legacy_config: Option<&str>,
     server: Option<&str>,
     file_root: Option<&str>,
 ) -> Result<Profile, Error> {
-    if (config.is_some() && server.is_some()) || (legacy_config.is_some() && config.is_none()) {
+    if config.is_some() && server.is_some() {
         return Err(Error::InvalidArgument);
     }
     let server = server
-        .map(rdc_client_adapters::transport::normalize_server)
+        .map(remote_device_commander_adapters::transport::normalize_server)
         .transpose()?;
-    let directory = selected_directory(portable, data_dir)?;
+    let directory = profile_directory(portable, data_dir, config)?;
     let override_root = file_root.map(Path::new);
     if let Some(root) = override_root {
         directory_root(root)?;
@@ -543,23 +362,10 @@ pub(super) fn load_or_prepare(
     let directory = fs::canonicalize(directory).map_err(|_| Error::Io)?;
     let lock = lock_profile(&directory)?;
     let path = directory.join("device.json");
-    if let Some(config) = config {
-        return load_explicit_config(
-            directory,
-            lock,
-            Path::new(config),
-            legacy_config.map(Path::new),
-            override_root,
-        );
-    }
-    if exists(&path)? {
+    if config.is_some() || exists(&path)? {
         let document = IdentityDocument::read(open_private(&path)?)?;
         verify_server(server.as_deref(), document.server())?;
         return from_document(directory, path, document, lock, false, override_root);
-    }
-    let legacy = directory.join("device.env");
-    if exists(&legacy)? {
-        return migrate_legacy(directory, &legacy, lock, server.as_deref(), override_root);
     }
     if !empty_profile(&directory, override_root)? {
         return Err(Error::Unauthenticated);
@@ -575,7 +381,7 @@ pub(super) enum LocalAction {
     Resume,
 }
 
-fn management_directory(
+fn profile_directory(
     portable: bool,
     data_dir: Option<&str>,
     config: Option<&str>,
@@ -609,7 +415,7 @@ fn report_status(directory: &Path) -> Result<(), Error> {
     let path = directory.join("device.json");
     if !exists(&path)? {
         println!("connection_intent=unconfigured");
-        println!("No native device.json. Prepare or migrate the profile with --init.");
+        println!("No native device.json. Prepare the profile with --init.");
         return Ok(());
     }
     let document = IdentityDocument::read(open_private(&path)?)?;
@@ -647,7 +453,7 @@ pub(super) fn manage(
     data_dir: Option<&str>,
     config: Option<&str>,
 ) -> Result<(), Error> {
-    let directory = management_directory(portable, data_dir, config)?;
+    let directory = profile_directory(portable, data_dir, config)?;
     if action == LocalAction::Status {
         return report_status(&directory);
     }
@@ -655,7 +461,7 @@ pub(super) fn manage(
     let directory = fs::canonicalize(directory).map_err(|_| Error::Io)?;
     let path = directory.join("device.json");
     if !exists(&path)? {
-        eprintln!("No native device.json. Prepare or migrate the profile with --init first.");
+        eprintln!("No native device.json. Prepare the profile with --init first.");
         return Err(Error::Unauthenticated);
     }
     let _lock = lock_profile(&directory).inspect_err(|error| {
@@ -702,39 +508,16 @@ mod tests {
     }
 
     #[test]
-    fn plain_profile_is_data_not_a_shell_script() {
-        assert_eq!(
-            parse_profile(
-                "# test\r\nRDC_SERVER=wss://fixture.invalid/device/v1/connect\r\nRDC_DEVICE_UUID=fixture\r\n"
-            ),
-            Ok((
-                "wss://fixture.invalid/device/v1/connect".into(),
-                "fixture".into()
-            ))
-        );
-        for malformed in [
-            "RDC_SERVER=one\nRDC_SERVER=two\nRDC_DEVICE_UUID=fixture",
-            "RDC_SERVER=one\nRDC_DEVICE_UUID=fixture\nRDC_ENABLE_HTTP_PROXY=true",
-            "export RDC_SERVER=one\nRDC_DEVICE_UUID=fixture",
-            "RDC_SERVER=\nRDC_DEVICE_UUID=fixture",
-            "RDC_SERVER=one",
-        ] {
-            assert_eq!(parse_profile(malformed), Err(Error::InvalidArgument));
-        }
-    }
-
-    #[test]
     fn portable_state_is_relative_to_executable_not_working_directory() {
         let executable = if cfg!(windows) {
-            PathBuf::from(r"C:\fixture\rdc-client.exe")
+            PathBuf::from(r"C:\fixture\remote-device-commander.exe")
         } else {
-            PathBuf::from("/fixture/rdc-client")
+            PathBuf::from("/fixture/remote-device-commander")
         };
         assert_eq!(
             portable_directory(&executable),
-            Ok(executable
-                .parent()
-                .map_or_else(PathBuf::new, |path| path.join("rdc-data")))
+            Ok(executable.parent().map_or_else(PathBuf::new, |path| path
+                .join("remote-device-commander-data")))
         );
         assert_eq!(
             selected_directory(true, Some("other")),

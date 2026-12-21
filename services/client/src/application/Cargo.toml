@@ -1,5 +1,5 @@
 [package]
-name = "rdc-client-application"
+name = "remote-device-commander-application"
 description = "Remote Device Commander client application"
 version.workspace = true
 edition.workspace = true
@@ -16,4 +16,4 @@ layer = "application"
 workspace = true
 
 [dependencies]
-rdc-client-domain = { path = "../domain" }
+remote-device-commander-domain = { path = "../domain" }

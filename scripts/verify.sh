@@ -104,7 +104,7 @@ case "${OSTYPE:-}" in
   msys*|cygwin*|win32*) binary_extension=.exe ;;
   *) binary_extension= ;;
 esac
-for executable in "$client_debug/rdc-client$binary_extension" "$server_debug/rdc-server$binary_extension"; do
+for executable in "$client_debug/remote-device-commander$binary_extension" "$server_debug/rdc-server$binary_extension"; do
   if [[ ! -f "$executable" ]]; then
     echo "Missing built executable: $executable" >&2
     exit 1
@@ -118,7 +118,8 @@ done
 if [[ "$(uname -s)" == Linux ]]; then
   (
     cd services/server
-    RDC_E2E_CLIENT_BINARY="$client_debug/rdc-client$binary_extension" \
+    sh "$repository_root/scripts/test-client-service.sh" "$client_debug/remote-device-commander"
+    RDC_E2E_CLIENT_BINARY="$client_debug/remote-device-commander$binary_extension" \
       cargo test --locked -p rdc-server-adapters --test portable_pairing -- --ignored --test-threads=1
   )
 fi

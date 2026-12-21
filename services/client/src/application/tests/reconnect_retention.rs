@@ -1,5 +1,5 @@
 //! Reconnect uses monotonic durations and never expires children based on process uptime.
-use rdc_client_application::reconnect::ReconnectPolicy;
+use remote_device_commander_application::reconnect::ReconnectPolicy;
 use std::time::Duration;
 
 #[test]

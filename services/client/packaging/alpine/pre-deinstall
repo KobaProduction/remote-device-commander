@@ -1,13 +1,13 @@
 #!/bin/sh
 set -eu
 # An inactive rootfs has no running OpenRC service to stop.
-if [ -d /run/openrc/started ] && [ -e /run/openrc/started/rdc-client ]; then
-    rc-service rdc-client stop
+if [ -d /run/openrc/started ] && [ -e /run/openrc/started/remote-device-commander ]; then
+    rc-service remote-device-commander stop
 fi
 # Remove only this package's service from any explicitly selected runlevel.
-for entry in /etc/runlevels/*/rdc-client; do
+for entry in /etc/runlevels/*/remote-device-commander; do
     [ -L "$entry" ] || continue
-    level=${entry%/rdc-client}
-    rc-update del rdc-client "${level##*/}"
+    level=${entry%/remote-device-commander}
+    rc-update del remote-device-commander "${level##*/}"
 done
 # The packager appends linux/unregister here for final removal only.

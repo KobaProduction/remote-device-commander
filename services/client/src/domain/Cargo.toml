@@ -1,5 +1,5 @@
 [package]
-name = "rdc-client-domain"
+name = "remote-device-commander-domain"
 description = "Remote Device Commander client domain"
 version.workspace = true
 edition.workspace = true

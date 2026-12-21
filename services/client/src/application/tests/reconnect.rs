@@ -1,6 +1,6 @@
 //! An old authenticated connection cannot replace a newer accepted route.
-use rdc_client_application::{Device, LoopbackPort, StartTerminal, TerminalPort};
-use rdc_client_domain::*;
+use remote_device_commander_application::{Device, LoopbackPort, StartTerminal, TerminalPort};
+use remote_device_commander_domain::*;
 struct NoEffects;
 impl TerminalPort for NoEffects {
     fn start(&mut self, _: &StartTerminal) -> Result<TerminalSessionUuid, Error> {

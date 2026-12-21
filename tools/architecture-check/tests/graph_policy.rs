@@ -324,24 +324,29 @@ fn inner_layers_reject_all_selected_infrastructure_families_transitively() {
 #[test]
 fn isolated_client_tree_rejects_real_server_deps_without_combined_feature_false_positives() {
     let packages = [
-        local("rdc-client", "services/client", "client", "runtime"),
+        local(
+            "remote-device-commander",
+            "services/client",
+            "client",
+            "runtime",
+        ),
         external("tonic"),
         external("axum"),
     ];
     let combined = fixture(
         &packages,
         &[
-            ("rdc-client", "tonic", None, None),
+            ("remote-device-commander", "tonic", None, None),
             ("tonic", "axum", None, None),
         ],
     );
     reject(&combined, "client-transitive");
-    let isolated = "rdc-client v0.1.0\ntonic v0.14.9\n";
+    let isolated = "remote-device-commander v0.1.0\ntonic v0.14.9\n";
     assert!(matches!(
         check_metadata_json_with_client_tree(&combined, isolated),
         Ok(1)
     ));
-    let bad_tree = "rdc-client v0.1.0\ntonic v0.14.9\naxum v0.8.9\n";
+    let bad_tree = "remote-device-commander v0.1.0\ntonic v0.14.9\naxum v0.8.9\n";
     assert!(matches!(
         check_metadata_json_with_client_tree(&combined, bad_tree),
         Err(error) if error.to_string().contains("client-transitive")

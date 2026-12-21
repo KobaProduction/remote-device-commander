@@ -1,7 +1,7 @@
 //! Bounded replay outcomes for one authenticated route.
 //! The high-water mark survives result eviction; a forgotten launch is never retried.
 use crate::StartTerminal;
-use rdc_client_domain::{Error, OperationUuid, TerminalSessionUuid};
+use remote_device_commander_domain::{Error, OperationUuid, TerminalSessionUuid};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 

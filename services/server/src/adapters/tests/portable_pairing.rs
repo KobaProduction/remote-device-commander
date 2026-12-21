@@ -656,9 +656,9 @@ async fn persistent_stop_preserves_identity_and_uninstall_revokes_it() -> TestRe
     use rdc_server_domain::{DeviceUuid, EnrollmentStatus};
     let directory = tempfile::tempdir()?;
     let binary = directory.path().join(if cfg!(windows) {
-        "rdc-client.exe"
+        "remote-device-commander.exe"
     } else {
-        "rdc-client"
+        "remote-device-commander"
     });
     fs::copy(std::env::var("RDC_E2E_CLIENT_BINARY")?, &binary)?;
     fs::create_dir(directory.path().join("launch-work"))?;
@@ -691,7 +691,7 @@ async fn persistent_stop_preserves_identity_and_uninstall_revokes_it() -> TestRe
     assert_eq!(status().await?, EnrollmentStatus::Approved);
     let mut restarted = start_client(directory.path(), &binary, &f.origin, &[])?;
     wait_success(&mut restarted).await?;
-    let data = directory.path().join("rdc-data");
+    let data = directory.path().join("remote-device-commander-data");
     for _ in 0..2 {
         let mut removal = OwnedChild(
             Command::new(&binary)
@@ -717,9 +717,9 @@ async fn portable_pairing_attaches_and_account_removal_revokes_access() -> TestR
     let source = PathBuf::from(std::env::var("RDC_E2E_CLIENT_BINARY")?);
     let directory = tempfile::tempdir()?;
     let binary = directory.path().join(if cfg!(windows) {
-        "rdc-client.exe"
+        "remote-device-commander.exe"
     } else {
-        "rdc-client"
+        "remote-device-commander"
     });
     fs::copy(source, &binary)?;
     fs::create_dir(directory.path().join("launch-work"))?;
@@ -732,7 +732,7 @@ async fn portable_pairing_attaches_and_account_removal_revokes_access() -> TestR
     assert!(log.contains("Remote Device Commander Client v"));
     assert!(log.contains("generated P-256"));
     assert!(log.contains("heartbeat=ok"));
-    let profile = directory.path().join("rdc-data");
+    let profile = directory.path().join("remote-device-commander-data");
     let identity = fs::read(profile.join("device.json"))?;
     for name in ["device.env", "device.key", "device.csr", "files"] {
         assert!(!profile.join(name).exists());
@@ -892,9 +892,9 @@ async fn online_pairing_transfers_device_without_parallel_account_access() -> Te
     let source = PathBuf::from(std::env::var("RDC_E2E_CLIENT_BINARY")?);
     let directory = tempfile::tempdir()?;
     let binary = directory.path().join(if cfg!(windows) {
-        "rdc-client.exe"
+        "remote-device-commander.exe"
     } else {
-        "rdc-client"
+        "remote-device-commander"
     });
     fs::copy(source, &binary)?;
     fs::create_dir(directory.path().join("launch-work"))?;
@@ -903,7 +903,9 @@ async fn online_pairing_transfers_device_without_parallel_account_access() -> Te
     let (pairing, code) = offer(directory.path(), &mut client).await?;
     let path = approve(&f, &pairing, &code).await?;
     wait_online(&f, &path, &f.owner).await?;
-    let profile = directory.path().join("rdc-data/device.json");
+    let profile = directory
+        .path()
+        .join("remote-device-commander-data/device.json");
     let identity = fs::read(&profile)?;
     let other = PrincipalRef::new("fixture".into(), "stranger".into())?;
     let device_uuid = DeviceUuid::new(path.rsplit('/').next().ok_or("missing device")?.parse()?)?;
@@ -986,9 +988,9 @@ async fn temporary_pairing_disappears_after_disconnect() -> TestResult<()> {
     let source = PathBuf::from(std::env::var("RDC_E2E_CLIENT_BINARY")?);
     let directory = tempfile::tempdir()?;
     let binary = directory.path().join(if cfg!(windows) {
-        "rdc-client.exe"
+        "remote-device-commander.exe"
     } else {
-        "rdc-client"
+        "remote-device-commander"
     });
     fs::copy(source, &binary)?;
     fs::create_dir(directory.path().join("launch-work"))?;

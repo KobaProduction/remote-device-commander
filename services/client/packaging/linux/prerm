@@ -2,7 +2,7 @@
 set -eu
 
 if [ "${1:-}" = remove ] && [ -d /run/systemd/system ]; then
-    systemctl disable --now rdc-client.service
+    systemctl disable --now remote-device-commander.service
 fi
-[ "${1:-}" = remove ] && [ "${2:-}" != in-favour ] || exit 0
+[ "${1:-}" = remove ] || exit 0
 # The packager appends linux/unregister here after the removal guard.

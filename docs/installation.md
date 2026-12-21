@@ -13,6 +13,12 @@ the Linux `--server` argument. Use the origin without `/mcp`.
 | Linux, background service | [DEB, RPM or APK](#persistent-service) | [Remove the package](#remove-on-linux) |
 | Linux, keep a profile without root | [Portable binary](#linux-portable-binary) | [Retire the portable profile](#remove-on-linux) |
 
+**Replacing an earlier client with a different name?** Stop and uninstall it
+with its original installer first. Check that the old registration is retired.
+Install the new build and pair it as a new device. The client does not import
+older paths, keys or settings. Use a clean folder for a portable installation
+and keep old private profiles outside the new transfer root.
+
 **Only need to block the agent?** Open **Devices → Disable agent control**
 on the device card. The client stays connected. This blocks new operations
 but leaves running commands alone. Choose **Enable agent control** to restore
@@ -35,30 +41,30 @@ default terminal and file-transfer directory. Choose it deliberately.
 3. [Pair the device](#pair-the-device). Keep the window open while connected.
 
 ```powershell
-rdc-client.exe --server https://remote-device-commander.koba.nexus
+remote-device-commander.exe --server https://remote-device-commander.koba.nexus
 ```
 
 If PATH has not refreshed, use the installed executable directly.
 
 ```powershell
-& "$env:LOCALAPPDATA\Remote Device Commander\rdc-client.exe" --server https://remote-device-commander.koba.nexus
+& "$env:LOCALAPPDATA\Remote Device Commander\remote-device-commander.exe" --server https://remote-device-commander.koba.nexus
 ```
 
-Stop with Ctrl+C. Start again with `rdc-client.exe`. To inspect the local
-profile, run `rdc-client.exe --status`. Its default location is
-`%LOCALAPPDATA%\rdc-client\device.json`.
+Stop with Ctrl+C. Start again with `remote-device-commander.exe`. To inspect the local
+profile, run `remote-device-commander.exe --status`. Its default location is
+`%LOCALAPPDATA%\remote-device-commander\device.json`.
 
 ### Windows EXE
 
 Place the downloaded EXE in a private, writable folder. Rename it to
-`rdc-client.exe` for these examples. Open PowerShell in that folder.
+`remote-device-commander.exe` for these examples. Open PowerShell in that folder.
 
 ```powershell
-.\rdc-client.exe --portable --server https://remote-device-commander.koba.nexus
+.\remote-device-commander.exe --portable --server https://remote-device-commander.koba.nexus
 ```
 
 [Pair the device](#pair-the-device). Stop with Ctrl+C. Restart with
-`.\rdc-client.exe --portable`. This mode keeps `rdc-data\device.json`
+`.\remote-device-commander.exe --portable`. This mode keeps `remote-device-commander-data\device.json`
 beside the EXE. Omitting `--portable` selects a different profile.
 
 ### Remove on Windows
@@ -72,7 +78,7 @@ To keep using the same identity later, stop the client and leave it installed.
 1. Open **Settings → Apps → Installed apps → Remote Device Commander →
    Uninstall**. Full removal automatically requests revocation before removing
    the executable. Repair and version upgrades skip this step.
-2. Check `%LOCALAPPDATA%\rdc-client`. After server confirmation, the client
+2. Check `%LOCALAPPDATA%\remote-device-commander`. After server confirmation, the client
    renames `device.json` to `device.revoked.<uuid>`. Reinstalling creates a
    fresh identity on first launch. Keep the archived profile private.
 3. If `device.json` remains, revocation is unconfirmed. Windows can still
@@ -81,22 +87,20 @@ To keep using the same identity later, stop the client and leave it installed.
    can retry against the default profile without reinstalling.
 
    ```powershell
-   .\rdc-client.exe --unregister --config "$env:LOCALAPPDATA\rdc-client\device.json"
+   .\remote-device-commander.exe --unregister --config "$env:LOCALAPPDATA\remote-device-commander\device.json"
    ```
 
-**Portable EXE, custom profiles and older MSI versions**
+**Portable EXE and custom profiles**
 
-Deleting an EXE does not notify the server. Older packages and profiles
+Deleting an EXE does not notify the server. Profiles
 outside the MSI default directory need manual retirement. For a portable
 profile, run this from the executable's folder before deleting it.
 
 ```powershell
-.\rdc-client.exe --portable --unregister --config ".\rdc-data\device.json"
+.\remote-device-commander.exe --portable --unregister --config ".\remote-device-commander-data\device.json"
 ```
 
-For an older MSI, use `rdc-client.exe` from PATH with the default
-`--unregister --config` arguments above before uninstalling. For custom
-profiles, supply the matching `--data-dir` and `--config` paths.
+For custom profiles, supply the matching `--data-dir` and `--config` paths.
 After manual retirement, wait for `Device registration retired.` and move
 the retired profile out of the startup path. Keep unrelated files.
 
@@ -145,8 +149,8 @@ the [portable binary](#linux-portable-binary).
    the existing profile, so skip first-time pairing for a paired device.
 
    ```sh
-   cd /var/lib/rdc-client/files
-   /usr/bin/rdc-client --data-dir /var/lib/rdc-client --file-root /var/lib/rdc-client/files --server https://remote-device-commander.koba.nexus --once
+   cd /var/lib/remote-device-commander/files
+   /usr/bin/remote-device-commander --data-dir /var/lib/remote-device-commander --file-root /var/lib/remote-device-commander/files --server https://remote-device-commander.koba.nexus --once
    ```
 
 3. [Pair the device](#pair-the-device), wait until it connects, then press
@@ -163,25 +167,25 @@ To stop the service while keeping the registration, run
 
 | Optional automatic startup | Enable | Disable |
 | --- | --- | --- |
-| systemd | `sudo systemctl enable rdc-client.service` | `sudo systemctl disable rdc-client.service` |
-| OpenRC | `sudo rc-update add rdc-client default` | `sudo rc-update del rdc-client default` |
+| systemd | `sudo systemctl enable remote-device-commander.service` | `sudo systemctl disable remote-device-commander.service` |
+| OpenRC | `sudo rc-update add remote-device-commander default` | `sudo rc-update del remote-device-commander default` |
 
-The package and service wrapper are named `remote-device-commander`.
-The executable, service and profile directory retain the name `rdc-client`.
+The package, command and service share the name `remote-device-commander`.
+The service stores its profile in `/var/lib/remote-device-commander/device.json`.
 
 ### Linux portable binary
 
 Download the Linux executable for your CPU from [Stable](https://remote-device-commander.koba.nexus/downloads)
 or [Nightly](https://remote-device-commander.koba.nexus/downloads/nightly).
-Place it in a private, writable folder as `rdc-client`. From that folder run
+Place it in a private, writable folder as `remote-device-commander`. From that folder run
 
 ```sh
-chmod 700 ./rdc-client
-./rdc-client --portable --server https://remote-device-commander.koba.nexus
+chmod 700 ./remote-device-commander
+./remote-device-commander --portable --server https://remote-device-commander.koba.nexus
 ```
 
 [Pair the device](#pair-the-device). Stop with Ctrl+C. Restart with
-`./rdc-client --portable` to reuse `rdc-data/device.json`. The manual binary
+`./remote-device-commander --portable` to reuse `remote-device-commander-data/device.json`. The manual binary
 keeps its identity across launches. The one-session launcher adds
 `--temporary` and creates a fresh directory each time.
 
@@ -199,7 +203,7 @@ For removal, choose one row for your package manager.
 | Alpine (APK), as root | `apk del remote-device-commander` |
 
 After acknowledgement the removal hook saves the old profile privately as
-`/var/lib/rdc-client/device.revoked.*` and preserves user files. Reinstalling
+`/var/lib/remote-device-commander/device.revoked.*` and preserves user files. Reinstalling
 requires fresh pairing. A package upgrade does not request revocation.
 If the hook warns that it could not confirm revocation, the profile remains
 in place. See [Revocation failed](#revocation-failed).
@@ -208,7 +212,7 @@ in place. See [Revocation failed](#revocation-failed).
 run the following from the folder containing the executable.
 
 ```sh
-./rdc-client --portable --unregister --config ./rdc-data/device.json
+./remote-device-commander --portable --unregister --config ./remote-device-commander-data/device.json
 ```
 
 Wait for `Device registration retired.` before removing the binary and
@@ -229,7 +233,7 @@ no package removal.
 
 Stop the persistent client first. Choose **Remove device** in the old
 account. Restart the same profile with `--pair` and approve it in the new
-account. For example, run `rdc-client.exe --pair` for the default Windows
+account. For example, run `remote-device-commander.exe --pair` for the default Windows
 MSI profile or add `--pair` to the Linux foreground pairing command before
 restarting the service. This keeps the identity and local files. A permanently
 revoked identity cannot be paired again.
@@ -264,4 +268,4 @@ options keep the registration. Use the same profile selector as on launch.
 | Different profile selected | Repeat the original `--portable` or `--data-dir` option. With a custom directory, pass both `--data-dir PATH` and `--config PATH/device.json` when unregistering. |
 
 See [client startup and packaging](platforms.md#native-client-startup-and-packaging)
-for profile migration, local pause and resume, file roots and supported targets.
+for profile locations, local pause and resume, file roots and supported targets.

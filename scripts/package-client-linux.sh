@@ -121,25 +121,21 @@ esac
 mkdir -p -- "$output"
 stage=$(mktemp -d "$output/.rdc-package.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-name="rdc-client-$target"
+name="remote-device-commander-$target"
 install -m755 "$binary" "$stage/$name"
 artifacts=("$name")
 
 build_deb() {
     local package="$stage/deb-root"
-    install -Dm755 "$stage/$name" "$package/usr/bin/rdc-client"
-    install -Dm644 "$packaging/rdc-client.service" \
-        "$package/usr/lib/systemd/system/rdc-client.service"
-    install -Dm755 "$packaging/remote-device-commander" "$package/usr/bin/remote-device-commander"
+    install -Dm755 "$stage/$name" "$package/usr/bin/remote-device-commander"
+    install -Dm644 "$packaging/remote-device-commander.service" \
+        "$package/usr/lib/systemd/system/remote-device-commander.service"
     for script in postinst prerm postrm; do
         install -Dm755 "$packaging/$script" "$package/DEBIAN/$script"
     done
     cat "$packaging/unregister" >> "$package/DEBIAN/prerm"
     cat > "$package/DEBIAN/control" <<EOF
 Package: remote-device-commander
-Conflicts: rdc-client
-Replaces: rdc-client
-Provides: rdc-client
 Version: $version
 Section: admin
 Priority: optional
@@ -154,7 +150,7 @@ EOF
     [[ "$(dpkg-deb -f "$stage/$name.deb" Architecture)" == "$arch" ]]
     [[ "$(dpkg-deb -f "$stage/$name.deb" Version)" == "$version" ]]
     dpkg-deb --fsys-tarfile "$stage/$name.deb" |
-        tar -xOf - ./usr/bin/rdc-client | cmp -s "$stage/$name" -
+        tar -xOf - ./usr/bin/remote-device-commander | cmp -s "$stage/$name" -
     artifacts+=("$name.deb")
 }
 
@@ -167,23 +163,19 @@ rpm_script() {
 build_rpm() {
     local top="$stage/rpm"
     mkdir -p "$top"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
-    install -m755 "$stage/$name" "$top/SOURCES/rdc-client"
-    install -m644 "$packaging/rdc-client.service" "$top/SOURCES/rdc-client.service"
-    install -m755 "$packaging/remote-device-commander" "$top/SOURCES/remote-device-commander"
-    cat > "$top/SPECS/rdc-client.spec" <<EOF
+    install -m755 "$stage/$name" "$top/SOURCES/remote-device-commander"
+    install -m644 "$packaging/remote-device-commander.service" "$top/SOURCES/remote-device-commander.service"
+    cat > "$top/SPECS/remote-device-commander.spec" <<EOF
 # Prebuilt payload must remain byte-identical to the portable executable.
 %global debug_package %{nil}
 %global __os_install_post %{nil}
 Name: remote-device-commander
-Obsoletes: rdc-client < 1:0
-Provides: rdc-client = %{version}-%{release}
 Version: $rpm_version
 Release: $rpm_release
 Summary: Remote Device Commander native WSS client
 License: MIT
-Source0: rdc-client
-Source1: rdc-client.service
-Source2: remote-device-commander
+Source0: remote-device-commander
+Source1: remote-device-commander.service
 Requires: $rpm_depends
 
 %description
@@ -191,9 +183,8 @@ Account-authorized terminal and file access over outbound WSS.
 Installation does not start the client or approve a device.
 
 %install
-install -Dm755 %{SOURCE2} %{buildroot}/usr/bin/remote-device-commander
-install -Dm755 %{SOURCE0} %{buildroot}/usr/bin/rdc-client
-install -Dm644 %{SOURCE1} %{buildroot}/usr/lib/systemd/system/rdc-client.service
+install -Dm755 %{SOURCE0} %{buildroot}/usr/bin/remote-device-commander
+install -Dm644 %{SOURCE1} %{buildroot}/usr/lib/systemd/system/remote-device-commander.service
 
 %post -p /bin/sh
 set -- configure
@@ -211,10 +202,9 @@ $(rpm_script postrm)
 
 %files
 /usr/bin/remote-device-commander
-/usr/bin/rdc-client
-/usr/lib/systemd/system/rdc-client.service
+/usr/lib/systemd/system/remote-device-commander.service
 EOF
-    rpmbuild -bb --target "$rpm_arch" --define "_topdir $top" "$top/SPECS/rdc-client.spec"
+    rpmbuild -bb --target "$rpm_arch" --define "_topdir $top" "$top/SPECS/remote-device-commander.spec"
     local packages=()
     mapfile -t packages < <(find "$top/RPMS" -type f -name '*.rpm')
     [[ ${#packages[@]} == 1 ]]
@@ -222,7 +212,7 @@ EOF
     [[ "$(rpm -qp --queryformat '%{ARCH}' "$stage/$name.rpm")" == "$rpm_arch" ]]
     [[ "$(rpm -qp --queryformat '%{VERSION}-%{RELEASE}' "$stage/$name.rpm")" == "$rpm_version-$rpm_release" ]]
     rpm2cpio "$stage/$name.rpm" |
-        cpio --quiet -i --to-stdout './usr/bin/rdc-client' | cmp -s "$stage/$name" -
+        cpio --quiet -i --to-stdout './usr/bin/remote-device-commander' | cmp -s "$stage/$name" -
     artifacts+=("$name.rpm")
 }
 

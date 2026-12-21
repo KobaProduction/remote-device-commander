@@ -31,7 +31,7 @@ applicable CI checks use the same defaults without Docker or PostgreSQL.
 
 The end of `scripts/verify.sh` smoke-tests the **already built** client/server
 executables; the script respects each independent Cargo workspace's native target/build configuration and resolves its binary directory through `cargo metadata`, respecting explicit caller overrides, `CARGO_BUILD_TARGET`, and Windows `.exe`. Host-managed intermediate caches remain the host's responsibility. Do not use separate
-`cargo run -p rdc-client` / `cargo run -p rdc-server` after an integrated two-workspace
+`cargo run -p remote-device-commander` / `cargo run -p rdc-server` after an integrated two-workspace
 build as a quality-gate shortcut: a different feature-unified dependency
 graph may trigger **another** large build. The smoke gate fails closed if
 an expected executable is absent.
@@ -41,7 +41,7 @@ profile **only for that invocation** (and plan to reclaim its artifacts):
 
 ```sh
 CARGO_PROFILE_DEV_DEBUG=2 CARGO_INCREMENTAL=1 \
-  cargo --config 'profile.dev.package."*".debug=2' build --locked -p rdc-client
+  cargo --config 'profile.dev.package."*".debug=2' build --locked -p remote-device-commander
 ```
 
 Replace `DEV`/`dev` with `TEST`/`test` for test-profile debugging. `CARGO_BUILD_JOBS`

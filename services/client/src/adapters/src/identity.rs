@@ -1,5 +1,5 @@
 //! Native device identity generation and platform-specific key protection.
-use rdc_client_domain::Error;
+use remote_device_commander_domain::Error;
 use zeroize::Zeroizing;
 
 /// Single versioned identity document and its bounded storage.

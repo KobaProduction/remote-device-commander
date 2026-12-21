@@ -3,8 +3,8 @@
 //! File bytes themselves travel only over the subordinate data WSS.
 
 use crate::{files::Files, wire, wire_terminal};
-use rdc_client_domain::{Error, TransferUuid};
 use rdc_protocol_wire::{DecodeLimits, validate_envelope};
+use remote_device_commander_domain::{Error, TransferUuid};
 
 fn transfer_uuid(value: Option<wire::Uuid>) -> Result<TransferUuid, Error> {
     let bytes: [u8; 16] = value

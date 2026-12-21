@@ -70,7 +70,7 @@ fn check() -> Result<usize, String> {
             "tree",
             "--locked",
             "-p",
-            "rdc-client",
+            "remote-device-commander",
             "--edges",
             "normal,build",
             "--prefix",

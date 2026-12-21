@@ -40,7 +40,7 @@ for spec in \
         | select(length == 1) | .[0] | select(test("^sha256:[0-9a-f]{64}$"))
     ' <<< "$index")
     platform_image="${image%@*}@$digest"
-    name="rdc-client-$target"
+    name="remote-device-commander-$target"
     grep -Fx "apk_version=${version%%+*}-r0" "$signed/$target/$name.apk-info"
     docker run --rm --platform "$platform" \
         --mount "type=bind,source=$source_dir/$target,target=/candidate,readonly" \
@@ -55,24 +55,22 @@ for spec in \
             install -m644 /release-key.pub /etc/apk/keys/rdc-alpine-apk-release.rsa.pub
             apk verify "$package"
             apk add --no-cache "$package"
-            test "$(command -v rdc-client)" = /usr/bin/rdc-client
-            cmp -s /usr/bin/rdc-client "/candidate/$1"
-            rdc-client --self-check
-            grep -Fx "command_user=\"root:root\"" /etc/init.d/rdc-client
-            test "$(stat -c "%U:%G:%a" /var/lib/rdc-client)" = root:root:700
-            test "$(stat -c "%U:%G:%a" /etc/rdc-client)" = root:root:700
-            test ! -e /var/lib/rdc-client/device.key
-            test ! -e /etc/rdc-client/device.env
-            test ! -e /run/openrc/started/rdc-client
-            for entry in /etc/runlevels/*/rdc-client; do
+            test "$(command -v remote-device-commander)" = /usr/bin/remote-device-commander
+            cmp -s /usr/bin/remote-device-commander "/candidate/$1"
+            remote-device-commander --self-check
+            grep -Fx "command_user=\"root:root\"" /etc/init.d/remote-device-commander
+            test "$(stat -c "%U:%G:%a" /var/lib/remote-device-commander)" = root:root:700
+            test ! -e /var/lib/remote-device-commander/device.key
+            test ! -e /run/openrc/started/remote-device-commander
+            for entry in /etc/runlevels/*/remote-device-commander; do
                 test ! -e "$entry" && test ! -L "$entry" || exit 1
             done
-            install -m600 -o root -g root /dev/null /var/lib/rdc-client/device.key
-            printf synthetic-signing-fixture > /var/lib/rdc-client/device.key
+            install -m600 -o root -g root /dev/null /var/lib/remote-device-commander/device.key
+            printf synthetic-signing-fixture > /var/lib/remote-device-commander/device.key
             test -x /usr/bin/remote-device-commander
             apk del remote-device-commander
-            test ! -e /usr/bin/rdc-client
-            test "$(cat /var/lib/rdc-client/device.key)" = synthetic-signing-fixture
+            test ! -e /usr/bin/remote-device-commander
+            test "$(cat /var/lib/remote-device-commander/device.key)" = synthetic-signing-fixture
         ' sh "$name"
     printf 'Verified signature, install, exact payload, self-check and removal: %s\n' "$target"
     files+=("$target/$name.apk" "$target/$name.apk-info")

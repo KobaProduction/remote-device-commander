@@ -13,3 +13,4 @@ playwright-report/
 
 # Default local SQLite data; never commit device registry state.
 /rdc-data/
+**/remote-device-commander-data/

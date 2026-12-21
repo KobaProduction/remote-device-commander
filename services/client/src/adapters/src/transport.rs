@@ -1,6 +1,5 @@
 //! Outbound-only TLS1.3 gRPC/WSS. Both transports carry the shared Protobuf envelope.
 use prost::Message as _;
-use rdc_client_domain::Error;
 #[cfg(feature = "wss")]
 use rdc_protocol_wire::auth::{AuthPurpose, CHALLENGE_BYTES, p256_spki, proof_message};
 #[cfg(feature = "wss")]
@@ -8,6 +7,7 @@ use rdc_protocol_wire::v1::{DeviceAuthChallenge, DeviceAuthProof};
 use rdc_protocol_wire::{DecodeLimits, decode_envelope, v1::Envelope, validate_envelope};
 #[cfg(feature = "wss")]
 use rdc_protocol_wire::{decode_data_envelope, v1, validate_data_envelope};
+use remote_device_commander_domain::Error;
 #[cfg(feature = "wss")]
 use ring::{
     rand::SystemRandom,
@@ -133,7 +133,7 @@ impl TlsCredentials {
         ca: Option<&Path>,
         key: &Path,
         server: &str,
-        device_uuid: rdc_client_domain::DeviceUuid,
+        device_uuid: remote_device_commander_domain::DeviceUuid,
     ) -> Result<Self, Error> {
         let ca = match ca {
             Some(path) => Some(pem_file(path).await?),
@@ -598,7 +598,7 @@ async fn pump_download(
     output: mpsc::Sender<v1::data_envelope::Payload>,
     mut acknowledgements: mpsc::Receiver<u64>,
 ) -> Result<(), Error> {
-    let id = rdc_client_domain::TransferUuid::new(
+    let id = remote_device_commander_domain::TransferUuid::new(
         transfer
             .value
             .as_slice()
@@ -658,7 +658,7 @@ async fn store_upload_chunk(
     chunk: v1::TransferChunk,
 ) -> Result<(v1::TransferAck, bool), Error> {
     let wire_id = chunk.transfer_uuid.ok_or(Error::InvalidArgument)?;
-    let id = rdc_client_domain::TransferUuid::new(
+    let id = remote_device_commander_domain::TransferUuid::new(
         wire_id
             .value
             .as_slice()
@@ -1039,7 +1039,7 @@ impl StreamMux {
         if self.allowed_uploads.contains(id) {
             self.finished_uploads.insert(id.value.clone());
         }
-        let transfer = rdc_client_domain::TransferUuid::new(
+        let transfer = remote_device_commander_domain::TransferUuid::new(
             id.value
                 .as_slice()
                 .try_into()

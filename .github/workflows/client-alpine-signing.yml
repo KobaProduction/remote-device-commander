@@ -55,7 +55,7 @@ jobs:
       - uses: actions/download-artifact@v4
         if: steps.availability.outputs.available == 'true'
         with:
-          name: rdc-client-bundle-${{ github.sha }}
+          name: remote-device-commander-bundle-${{ github.sha }}
           path: validated
       - name: Revalidate bundle and prepare isolated builders
         if: steps.availability.outputs.available == 'true'

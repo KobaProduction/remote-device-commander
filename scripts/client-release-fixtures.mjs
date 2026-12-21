@@ -23,7 +23,7 @@ export function candidateFixture(t) {
   const source = join(root, 'source'), candidate = join(root, 'candidate');
   mkdirSync(source);
   for (const [target, suffixes] of Object.entries(TARGETS)) {
-    const name = 'rdc-client-' + target, folder = join(source, name + '-' + COMMIT);
+    const name = 'remote-device-commander-' + target, folder = join(source, name + '-' + COMMIT);
     mkdirSync(folder);
     for (const suffix of suffixes) put(join(folder, name + suffix), 'synthetic fixture');
     const windows = target.endsWith('-msvc'), emulated = target.startsWith('armv7-');
@@ -41,7 +41,7 @@ export function candidateFixture(t) {
     put(join(folder, name + '.build-info'), info.join('\n') + '\n');
     rehash(folder, name);
   }
-  const name = 'rdc-client-' + Object.keys(TARGETS)[0];
+  const name = 'remote-device-commander-' + Object.keys(TARGETS)[0];
   return { root, source, candidate, name, first: join(source, name + '-' + COMMIT) };
 }
 
@@ -55,7 +55,7 @@ export function signedFixture(t) {
   put(join(signed, 'verification-info'), 'signature_verification=passed\nunknown_key_rejection=passed\ninstalled_payload_identity=passed\ninstall_self_check_remove=passed\n');
   for (const [target, suffixes] of Object.entries(TARGETS)) {
     if (!suffixes.includes('.apk')) continue;
-    const folder = join(signed, target), name = 'rdc-client-' + target;
+    const folder = join(signed, target), name = 'remote-device-commander-' + target;
     mkdirSync(folder);
     put(join(folder, name + '.apk'), 'signed fixture');
     put(join(folder, name + '.apk-info'), 'apk_version=0.1.0-r0\n');

@@ -89,44 +89,44 @@ jobs:
           rustup target add "$TARGET"
           directory=$(cargo metadata --locked --no-deps --format-version 1 | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).target_directory')
           test -n "$directory"
-          echo "RDC_CLIENT_TARGET_DIRECTORY=$directory" >> "$GITHUB_ENV"
+          echo "REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY=$directory" >> "$GITHUB_ENV"
       - name: Build once and validate the native executable
         if: matrix.execution == 'native'
         shell: bash
         working-directory: services/client
         run: |
-          cargo build --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
-          cargo test --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
-          test "$("$RDC_CLIENT_TARGET_DIRECTORY/$TARGET/release/rdc-client" --version)" = "rdc-client $RDC_BUILD_VERSION"
-          "$RDC_CLIENT_TARGET_DIRECTORY/$TARGET/release/rdc-client" --self-check
-          node "$GITHUB_WORKSPACE/scripts/test-client-native.mjs" "$RDC_CLIENT_TARGET_DIRECTORY/$TARGET/release/rdc-client"
+          cargo build --locked --release --target "$TARGET" -p remote-device-commander --no-default-features --features wss,http-proxy
+          cargo test --locked --release --target "$TARGET" -p remote-device-commander --no-default-features --features wss,http-proxy
+          test "$("$REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY/$TARGET/release/remote-device-commander" --version)" = "remote-device-commander $RDC_BUILD_VERSION"
+          "$REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY/$TARGET/release/remote-device-commander" --self-check
+          node "$GITHUB_WORKSPACE/scripts/test-client-native.mjs" "$REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY/$TARGET/release/remote-device-commander"
       - name: Cross-build ARMv7 and exercise the emulated executable
         if: matrix.execution == 'emulated'
         shell: bash
         working-directory: services/client
         run: |
-          cross build --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
-          cross test --locked --release --target "$TARGET" -p rdc-client --no-default-features --features wss,http-proxy
-          test "$(qemu-arm-static "$RDC_CLIENT_TARGET_DIRECTORY/$TARGET/release/rdc-client" --version)" = "rdc-client $RDC_BUILD_VERSION"
-          qemu-arm-static "$RDC_CLIENT_TARGET_DIRECTORY/$TARGET/release/rdc-client" --self-check
-          node "$GITHUB_WORKSPACE/scripts/test-client-native.mjs" "$RDC_CLIENT_TARGET_DIRECTORY/$TARGET/release/rdc-client" "$(command -v qemu-arm-static)"
+          cross build --locked --release --target "$TARGET" -p remote-device-commander --no-default-features --features wss,http-proxy
+          cross test --locked --release --target "$TARGET" -p remote-device-commander --no-default-features --features wss,http-proxy
+          test "$(qemu-arm-static "$REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY/$TARGET/release/remote-device-commander" --version)" = "remote-device-commander $RDC_BUILD_VERSION"
+          qemu-arm-static "$REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY/$TARGET/release/remote-device-commander" --self-check
+          node "$GITHUB_WORKSPACE/scripts/test-client-native.mjs" "$REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY/$TARGET/release/remote-device-commander" "$(command -v qemu-arm-static)"
       - name: Package portable and systemd installers from identical bytes
         shell: bash
         run: |
           version="$RDC_BUILD_VERSION"
           out="$GITHUB_WORKSPACE/dist/$TARGET"
-          bash scripts/package-client-linux.sh "$TARGET" "$version" "$RDC_CLIENT_TARGET_DIRECTORY/$TARGET/release/rdc-client" "$out" "$PACKAGE_FORMAT"
-          (cd "$out" && sha256sum -c "rdc-client-$TARGET.sha256")
+          bash scripts/package-client-linux.sh "$TARGET" "$version" "$REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY/$TARGET/release/remote-device-commander" "$out" "$PACKAGE_FORMAT"
+          (cd "$out" && sha256sum -c "remote-device-commander-$TARGET.sha256")
       - name: Build lower-version package fixtures
         shell: bash
         run: |
           fixture="$RUNNER_TEMP/rdc-package-predecessor/$TARGET"
-          bash scripts/package-client-linux.sh "$TARGET" 0.0.0 "$RDC_CLIENT_TARGET_DIRECTORY/$TARGET/release/rdc-client" "$fixture" "$PACKAGE_FORMAT"
+          bash scripts/package-client-linux.sh "$TARGET" 0.0.0 "$REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY/$TARGET/release/remote-device-commander" "$fixture" "$PACKAGE_FORMAT"
       - name: Verify native DEB lifecycle
         if: matrix.execution == 'native'
         shell: bash
         run: |
-          name="rdc-client-$TARGET"
+          name="remote-device-commander-$TARGET"
           out="$GITHUB_WORKSPACE/dist/$TARGET"
           fixture="$RUNNER_TEMP/rdc-package-predecessor/$TARGET"
           sudo bash scripts/test-client-linux-package.sh deb "$fixture/$name.deb" "$out/$name.deb" "$out/$name"
@@ -134,7 +134,7 @@ jobs:
         if: matrix.execution == 'emulated'
         shell: bash
         run: |
-          name="rdc-client-$TARGET"
+          name="remote-device-commander-$TARGET"
           out="$GITHUB_WORKSPACE/dist/$TARGET"
           fixture="$RUNNER_TEMP/rdc-package-predecessor/$TARGET"
           docker run --rm --platform "$TEST_PLATFORM" \
@@ -151,7 +151,7 @@ jobs:
         if: matrix.execution == 'native'
         shell: bash
         run: |
-          name="rdc-client-$TARGET"
+          name="remote-device-commander-$TARGET"
           out="$GITHUB_WORKSPACE/dist/$TARGET"
           fixture="$RUNNER_TEMP/rdc-package-predecessor/$TARGET"
           docker run --rm --platform "$TEST_PLATFORM" \
@@ -162,7 +162,7 @@ jobs:
       - name: Build Alpine APK from the same portable executable
         shell: bash
         run: |
-          name="rdc-client-$TARGET"
+          name="remote-device-commander-$TARGET"
           out="$GITHUB_WORKSPACE/dist/$TARGET"
           fixture="$RUNNER_TEMP/rdc-package-predecessor/$TARGET"
           version=$(sed -n 's/^version=//p' "$out/$name.manifest")
@@ -187,7 +187,7 @@ jobs:
       - name: Verify Alpine APK signatures and lifecycle in clean rootfs
         shell: bash
         run: |
-          name="rdc-client-$TARGET"
+          name="remote-device-commander-$TARGET"
           out="$GITHUB_WORKSPACE/dist/$TARGET"
           fixture="$RUNNER_TEMP/rdc-package-predecessor/$TARGET"
           docker run --rm --platform "$TEST_PLATFORM" \
@@ -204,7 +204,7 @@ jobs:
         shell: bash
         run: |
           cd "dist/$TARGET"
-          name="rdc-client-$TARGET"
+          name="remote-device-commander-$TARGET"
           {
             echo "commit=$GITHUB_SHA"
             echo "features=wss,http-proxy"
@@ -234,7 +234,7 @@ jobs:
           sha256sum -c "$name.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: rdc-client-${{ matrix.target }}-${{ github.sha }}
+          name: remote-device-commander-${{ matrix.target }}-${{ github.sha }}
           path: dist/${{ matrix.target }}/
           if-no-files-found: error
 
@@ -280,21 +280,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Rust target unavailable" }
           $metadata = cargo metadata --locked --no-deps --format-version 1
           if ($LASTEXITCODE -ne 0) { throw "Cargo metadata failed" }
-          $env:RDC_CLIENT_TARGET_DIRECTORY = ($metadata | ConvertFrom-Json).target_directory
-          if (-not $env:RDC_CLIENT_TARGET_DIRECTORY) { throw "Missing Cargo target directory" }
-          "RDC_CLIENT_TARGET_DIRECTORY=$env:RDC_CLIENT_TARGET_DIRECTORY" >> $env:GITHUB_ENV
-          cargo build --locked --release --target $env:TARGET -p rdc-client --no-default-features --features wss,http-proxy
+          $env:REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY = ($metadata | ConvertFrom-Json).target_directory
+          if (-not $env:REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY) { throw "Missing Cargo target directory" }
+          "REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY=$env:REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY" >> $env:GITHUB_ENV
+          cargo build --locked --release --target $env:TARGET -p remote-device-commander --no-default-features --features wss,http-proxy
           if ($LASTEXITCODE -ne 0) { throw "Client build failed" }
           cargo test --locked --release --target $env:TARGET --workspace --all-targets --no-default-features --features wss,http-proxy
           if ($LASTEXITCODE -ne 0) { throw "Client tests failed" }
-          $reported = & "$env:RDC_CLIENT_TARGET_DIRECTORY/$env:TARGET/release/rdc-client.exe" --version
-          if ($LASTEXITCODE -ne 0 -or $reported -ne "rdc-client $env:RDC_BUILD_VERSION") { throw "Wrong release binary version" }
-          & "$env:RDC_CLIENT_TARGET_DIRECTORY/$env:TARGET/release/rdc-client.exe" --self-check
+          $reported = & "$env:REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY/$env:TARGET/release/remote-device-commander.exe" --version
+          if ($LASTEXITCODE -ne 0 -or $reported -ne "remote-device-commander $env:RDC_BUILD_VERSION") { throw "Wrong release binary version" }
+          & "$env:REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY/$env:TARGET/release/remote-device-commander.exe" --self-check
           if ($LASTEXITCODE -ne 0) { throw "Native self-check failed" }
       - name: Verify native Windows profile and DPAPI
         shell: pwsh
         run: |
-          node "$env:GITHUB_WORKSPACE/scripts/test-client-native.mjs" "$env:RDC_CLIENT_TARGET_DIRECTORY/$env:TARGET/release/rdc-client.exe"
+          node "$env:GITHUB_WORKSPACE/scripts/test-client-native.mjs" "$env:REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY/$env:TARGET/release/remote-device-commander.exe"
           if ($LASTEXITCODE -ne 0) { throw "Native Windows profile acceptance failed" }
       - name: Build external MSI and verify its payload
         shell: pwsh
@@ -303,18 +303,18 @@ jobs:
           dotnet tool install --tool-path $toolDir wix --version 5.0.2
           if ($LASTEXITCODE -ne 0) { throw "WiX build tool unavailable" }
           $version = $env:RDC_BUILD_VERSION
-          ./scripts/package-client-windows.ps1 -Target $env:TARGET -Version $version -Binary "$env:RDC_CLIENT_TARGET_DIRECTORY/$env:TARGET/release/rdc-client.exe" -OutputDirectory "dist/$env:TARGET" -WixExe (Join-Path $toolDir "wix.exe")
-          ./scripts/package-client-windows.ps1 -Target $env:TARGET -Version "0.0.0" -Binary "$env:RDC_CLIENT_TARGET_DIRECTORY/$env:TARGET/release/rdc-client.exe" -OutputDirectory "$env:RUNNER_TEMP/rdc-msi-predecessor" -WixExe (Join-Path $toolDir "wix.exe")
+          ./scripts/package-client-windows.ps1 -Target $env:TARGET -Version $version -Binary "$env:REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY/$env:TARGET/release/remote-device-commander.exe" -OutputDirectory "dist/$env:TARGET" -WixExe (Join-Path $toolDir "wix.exe")
+          ./scripts/package-client-windows.ps1 -Target $env:TARGET -Version "0.0.0" -Binary "$env:REMOTE_DEVICE_COMMANDER_TARGET_DIRECTORY/$env:TARGET/release/remote-device-commander.exe" -OutputDirectory "$env:RUNNER_TEMP/rdc-msi-predecessor" -WixExe (Join-Path $toolDir "wix.exe")
       - name: Verify native MSI install, version upgrade, PATH and uninstall
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $out = (Resolve-Path "dist/$env:TARGET").Path
-          $name = "rdc-client-$env:TARGET"
+          $name = "remote-device-commander-$env:TARGET"
           $msi = Join-Path $out "$name.msi"
           $portable = Join-Path $out "$name.exe"
           $before = [Environment]::GetEnvironmentVariable("Path", "User")
-          $profile = Join-Path $env:LOCALAPPDATA "rdc-client"
+          $profile = Join-Path $env:LOCALAPPDATA "remote-device-commander"
           if (Test-Path -LiteralPath $profile) { throw "Unexpected preexisting client state" }
           New-Item -ItemType Directory -Path $profile | Out-Null
           # A deliberately invalid document can never contact a server. Only
@@ -325,7 +325,7 @@ jobs:
           $marker = Join-Path $profile "installer-fixture"
           Set-Content -LiteralPath $marker -Value "preserve-runtime-state"
           $predecessor = Join-Path "$env:RUNNER_TEMP/rdc-msi-predecessor" "$name.msi"
-          $expectedInstall = Join-Path $env:LOCALAPPDATA "Remote Device Commander\rdc-client.exe"
+          $expectedInstall = Join-Path $env:LOCALAPPDATA "Remote Device Commander\remote-device-commander.exe"
           if (Test-Path -LiteralPath $expectedInstall) { throw "Unexpected preexisting executable" }
           $activeMsi = $predecessor
           $install = Start-Process msiexec.exe -ArgumentList "/i `"$predecessor`" /qn /norestart" -Wait -PassThru
@@ -351,7 +351,7 @@ jobs:
               }
               $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
               $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + $userPath
-              $installed = (Get-Command rdc-client.exe -CommandType Application).Source
+              $installed = (Get-Command remote-device-commander.exe -CommandType Application).Source
               $entries = @($userPath -split ";" | Where-Object { $_ -and $_.TrimEnd('\') -eq (Split-Path -Parent $expectedInstall) })
               if ($entries.Count -ne 1) { throw "MSI upgrade must preserve exactly one user PATH entry" }
               if ($installed -ne $expectedInstall) {
@@ -386,7 +386,7 @@ jobs:
       - name: Record actual build and acceptance evidence
         shell: pwsh
         run: |
-          $name = "rdc-client-$env:TARGET"
+          $name = "remote-device-commander-$env:TARGET"
           Set-Location "dist/$env:TARGET"
           $info = "$name.build-info"
           @("commit=$env:GITHUB_SHA", "features=wss,http-proxy", "native_self_check=passed", "native_msi_install_upgrade_path_remove=passed", "package_upgrade_fixture=same_executable_lower_version", "wix=5.0.2", (rustc +1.95.0 -vV), (dotnet --version)) |
@@ -401,7 +401,7 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: rdc-client-${{ matrix.target }}-${{ github.sha }}
+          name: remote-device-commander-${{ matrix.target }}-${{ github.sha }}
           path: dist/${{ matrix.target }}/
           if-no-files-found: error
 
@@ -418,7 +418,7 @@ jobs:
           node-version: 24.19.0
       - uses: actions/download-artifact@v4
         with:
-          pattern: rdc-client-*-${{ github.sha }}
+          pattern: remote-device-commander-*-${{ github.sha }}
           path: candidates
           merge-multiple: false
       - name: Validate full candidate set and stage static download catalog
@@ -429,7 +429,7 @@ jobs:
           (cd release && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: rdc-client-bundle-${{ github.sha }}
+          name: remote-device-commander-bundle-${{ github.sha }}
           path: release/
           if-no-files-found: error
 
@@ -465,7 +465,7 @@ jobs:
           node-version: 24.19.0
       - uses: actions/download-artifact@v4
         with:
-          name: rdc-client-bundle-${{ github.sha }}
+          name: remote-device-commander-bundle-${{ github.sha }}
           path: candidate
       - uses: actions/download-artifact@v4
         if: needs.sign.outputs.signed == 'true'
@@ -510,7 +510,7 @@ jobs:
           node-version: 24.19.0
       - uses: actions/download-artifact@v4
         with:
-          name: rdc-client-bundle-${{ github.sha }}
+          name: remote-device-commander-bundle-${{ github.sha }}
           path: candidate
       - uses: actions/download-artifact@v4
         with:

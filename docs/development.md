@@ -93,7 +93,7 @@ During development, run checks for the affected package/behavior and batch relat
 ## Opt-in local end-to-end acceptance (Linux, no Docker)
 
 The black-box [live WSS/MCP test](../scripts/test-live-wss-e2e.mjs) launches
-actual `rdc-server` and `rdc-client` binaries plus a local MCP service,
+actual `rdc-server` and `remote-device-commander` binaries plus a local MCP service,
 using isolated SQLite and separate generated encryption roots, dynamically allocated loopback ports, a
 temporary TLS-terminating test proxy, a signed P-256 CSR and approved
 device private key. It calls the official `rmcp` SDK using MCP 2026-07-28

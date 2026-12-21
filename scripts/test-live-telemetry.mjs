@@ -127,7 +127,7 @@ function verifyWss(){
 }
 async function runWss(env){
   assert.equal(process.platform,'linux');
-  const client=resolve(process.env.RDC_E2E_CLIENT_BINARY??join(cargoDebugDirectories(join(ROOT,'services/client')).target,'rdc-client'));
+  const client=resolve(process.env.RDC_E2E_CLIENT_BINARY??join(cargoDebugDirectories(join(ROOT,'services/client')).target,'remote-device-commander'));
   received.length=0;
   const result=await run(process.execPath,[join(ROOT,'scripts/test-live-wss-e2e.mjs')],{
     env:{...env,RDC_E2E_SERVER_BINARY:SERVER,RDC_E2E_CLIENT_BINARY:client,

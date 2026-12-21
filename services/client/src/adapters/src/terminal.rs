@@ -1,9 +1,11 @@
 //! Native PTY adapter; all process operations select owned terminal UUIDs.
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use rdc_client_application::terminal::{TerminalOutput, TerminalSnapshot, TerminalState};
-use rdc_client_application::{StartTerminal, TerminalPort};
-use rdc_client_domain::{Error, TerminalSessionUuid};
+use remote_device_commander_application::terminal::{
+    TerminalOutput, TerminalSnapshot, TerminalState,
+};
+use remote_device_commander_application::{StartTerminal, TerminalPort};
+use remote_device_commander_domain::{Error, TerminalSessionUuid};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::sync::{

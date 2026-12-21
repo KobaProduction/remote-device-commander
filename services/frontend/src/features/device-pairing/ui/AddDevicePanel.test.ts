@@ -54,6 +54,7 @@ describe("connection command", () => {
     await panel.get("select#rdc-connection-mode").setValue("install");
     expect(panel.get("code").text()).toContain("sudo sh -s --");
     expect(panel.text()).toContain("remote-device-commander start");
+    expect(panel.text()).toContain("remote-device-commander status");
     expect(panel.text()).toContain("remote-device-commander stop");
     expect(panel.get("code").text()).toContain("--nightly --install");
     await panel.get("select#rdc-release-channel").setValue("stable");
@@ -82,6 +83,7 @@ describe("connection command", () => {
     expect(panel.get("code").text()).toContain("--nightly --install");
     expect(panel.get("code").text()).toContain("sudo sh -s --");
     expect(panel.text()).toContain("remote-device-commander start");
+    expect(panel.text()).toContain("remote-device-commander status");
     expect(panel.text()).toContain("remote-device-commander stop");
     expect(panel.get("code").text()).toContain("raw.githubusercontent.com");
     await panel.get("select#rdc-launcher-source").setValue("hosted");

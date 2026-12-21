@@ -1,5 +1,5 @@
 //! Application-owned terminal projections; OS PIDs remain descriptive selectors.
-use rdc_client_domain::TerminalSessionUuid;
+use remote_device_commander_domain::TerminalSessionUuid;
 /// Observed state of an owned process.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TerminalState {

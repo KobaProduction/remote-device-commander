@@ -1,5 +1,5 @@
 //! Bounded, descriptive platform facts; never a source of device identity.
-use rdc_client_domain::Error;
+use remote_device_commander_domain::Error;
 use serde::Serialize;
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 

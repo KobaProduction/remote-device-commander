@@ -1,8 +1,8 @@
 //! Translate one private command into the same fenced application use cases.
 use crate::{route_from_wire, terminal::PortableTerminals, wire};
-use rdc_client_application::terminal::{TerminalSnapshot, TerminalState};
-use rdc_client_application::{Device, LoopbackPort, StartTerminal};
-use rdc_client_domain::{
+use remote_device_commander_application::terminal::{TerminalSnapshot, TerminalState};
+use remote_device_commander_application::{Device, LoopbackPort, StartTerminal};
+use remote_device_commander_domain::{
     BootUuid, DeviceUuid, Error, LoopbackTarget, OperationUuid, TerminalSessionUuid,
 };
 use std::path::Path;

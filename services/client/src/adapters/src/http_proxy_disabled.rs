@@ -1,7 +1,7 @@
 //! Compile-time disabled HTTP proxy: no local networking implementation
 //! or Hyper dependencies are required for a WSS-only embedded client.
 use crate::wire;
-use rdc_client_domain::Error;
+use remote_device_commander_domain::Error;
 
 /// This binary contains no loopback HTTP transport or server-side proxy.
 pub struct ProxyRoutes;

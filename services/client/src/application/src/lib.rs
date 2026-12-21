@@ -5,7 +5,7 @@ pub mod terminal;
 use launches::{Admission, LaunchJournal};
 use terminal::{TerminalOutput, TerminalSnapshot};
 
-use rdc_client_domain::{
+use remote_device_commander_domain::{
     Error, LoopbackTarget, OperationUuid, ProxyPolicy, RouteFence, TerminalSessionUuid,
 };
 
@@ -87,7 +87,7 @@ pub struct Device<T, H> {
     terminals: T,
     loopback: H,
     launches: LaunchJournal,
-    retired_epochs: std::collections::BTreeSet<rdc_client_domain::ServerEpochUuid>,
+    retired_epochs: std::collections::BTreeSet<remote_device_commander_domain::ServerEpochUuid>,
 }
 
 impl<T: TerminalPort, H: LoopbackPort> Device<T, H> {

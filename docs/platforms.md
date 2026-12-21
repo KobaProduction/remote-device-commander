@@ -37,11 +37,11 @@ portable runtime profile. The client does not install itself, invoke package
 managers, elevate itself or register OS services.
 
 Configured WSS startup reuses the saved identity. A bare
-`rdc-client` loads the per-user profile from
-`$XDG_DATA_HOME/rdc-client` (absolute XDG path) or
-`$HOME/.local/share/rdc-client` on Unix, and
-`%LOCALAPPDATA%/rdc-client` on Windows. The executable launched with
-`--portable` instead selects `rdc-data` beside its actual executable
+`remote-device-commander` loads the per-user profile from
+`$XDG_DATA_HOME/remote-device-commander` (absolute XDG path) or
+`$HOME/.local/share/remote-device-commander` on Unix, and
+`%LOCALAPPDATA%/remote-device-commander` on Windows. The executable launched with
+`--portable` instead selects `remote-device-commander-data` beside its actual executable
 path, not the current directory. Alternatively use `--data-dir PATH`.
 The hosted Linux launcher uses a fresh `mktemp` directory under `${TMPDIR:-/tmp}` and passes `--portable --temporary`. This mode is one connection only, never reuses a profile or reconnects, and requires explicit browser confirmation. Normal exit and handled signals remove launcher-owned files; abrupt SIGKILL may leave local files for OS cleanup. The permanent package/service and manually launched durable portable profiles are unaffected.
 
@@ -57,10 +57,9 @@ The profile contains:
 
 - `device.json`: one versioned bounded JSON document with `version`,
   `server`, `device_uuid`, `private_key_base64`, `csr_base64`,
-  optional `file_root` (null means launch directory), and a legacy
-  provisioning compatibility marker. Base64 encodes bytes; it is not
-  encryption. Unix profiles use mode 0700 and the JSON uses mode 0600.
-  Windows-generated/migrated private key bytes use current-user DPAPI
+  optional `file_root` (null means launch directory) and an optional
+  `connection_paused` flag. Base64 encodes bytes without encrypting them. Unix profiles use mode 0700 and the JSON uses mode 0600.
+  Windows-generated private key bytes use current-user DPAPI
   protection bound to the server origin and UUID.
 - `runtime.lock`: an empty OS synchronization file, not a second
   configuration. Never delete it to recover a lock. It is released on
@@ -73,35 +72,22 @@ directory. The default transfer root is also the launch directory;
 profile, and overrides it for the current launch thereafter. A configured
 relative file root is resolved against the profile directory. Ordinary file
 transfers exclude nested private profile metadata by both direct and resolved
-paths. The reserved legacy `files/` subtree remains accessible as user data
+paths. The reserved `files/` subtree remains accessible as user data
 when it lies within the selected transfer root; it is not created by this
 policy. Terminal commands retain the client's OS privileges. Live sessions,
 tokens, reconnect fences and running-process handles are not restored from
 JSON.
 
-A native legacy profile is converted under the existing runtime lock:
-validate and preserve the original key/UUID, preserve the signed CSR (or
-generate it from the same key if absent), atomically publish and read back
-the private JSON, then remove the redundant native identity files. Keep
-the existing `files/` root and all user content; its access scope is not
-silently broadened. Interrupted or malformed profiles fail closed.
+The client accepts only the native `device.json` in the selected profile
+directory. Linux services load `/var/lib/remote-device-commander/device.json`
+explicitly. They never initialize, migrate or pair a profile on startup.
+Legacy file sets must be retired separately. See [installation](installation.md).
 
-The canonical native JSON can also be explicitly selected with
-`--config FILE` in its data directory. Both Linux service recipes now use
-`/var/lib/rdc-client/device.json` as the authoritative profile, with
-`--legacy-config /etc/rdc-client/device.env` solely as a migration source
-when JSON is absent. Migration validates the old key and signed request
-(or recreates the public request from the same key), uses the existing
-profile lock, publishes and verifies JSON, then removes redundant private
-identity files owned by the service account. The external administrator-owned
-legacy config is retained; the runtime does not edit or remove it.
-A malformed existing JSON never falls back to legacy credentials.
-
-Installed Linux services run as root, with the full operating-system privileges of the launching root process. The service uses `/var/lib/rdc-client/files` as its working directory and explicitly selects `/` as its transfer root. Private profile files are excluded from ordinary file transfers; this is not a shell sandbox. Portable/user launches retain the invoking user's privileges and their selected transfer root. Packages prepare root-owned private directories without generating identity or enabling a service. When upgrading an old service-account installation, stop that daemon before transferring ownership of the profile metadata to root; do not recursively change user files or remove the historical account. Explicit foreground setup (run as root on Linux, substituting the intended HTTPS origin) is:
+Installed Linux services run as root, with the full operating-system privileges of the launching root process. The service uses `/var/lib/remote-device-commander/files` as its working directory and explicitly selects `/` as its transfer root. Private profile files are excluded from ordinary file transfers; this is not a shell sandbox. Portable/user launches retain the invoking user's privileges and their selected transfer root. Packages prepare root-owned private directories without generating identity or enabling a service. Explicit foreground setup (run as root on Linux, substituting the intended HTTPS origin) is:
 
 ```sh
-cd /var/lib/rdc-client/files
-/usr/bin/rdc-client --data-dir /var/lib/rdc-client --file-root /var/lib/rdc-client/files --server https://your-rdc-server --once
+cd /var/lib/remote-device-commander/files
+/usr/bin/remote-device-commander --data-dir /var/lib/remote-device-commander --file-root /var/lib/remote-device-commander/files --server https://your-rdc-server --once
 ```
 
 Open the private confirmation link and click Confirm device before starting the
@@ -111,8 +97,7 @@ complete pairing in a later foreground launch. The package-created empty
 work directory is accepted only when explicitly selected; nonempty
 unrecognized state still fails closed. Service-mode startup never creates
 a new identity or displays pairing codes in the journal. Explicitly
-start/enable the systemd or OpenRC service only after approval. An existing
-service's identity is migrated at its next deliberate restart, not during package installation. The root-account ownership transition may stop the historical daemon; it never starts the new one automatically.
+start/enable the systemd or OpenRC service only after approval.
 The current full explicit CLI identity flags remain supported for existing
 operator automation and legacy gRPC; mixing those flags with profile
 selection is rejected. Explicit CA trust input remains supported for test
@@ -175,8 +160,8 @@ requires a deliberate restart after quiescing its sessions. Ordinary
 removal of the Linux `remote-device-commander` package requests signed
 self-revocation and archives the profile on confirmation. Failure leaves
 a warning and the profile for recovery. User files remain in place.
-`remote-device-commander start|stop|status` controls the existing
-`rdc-client` service without changing registration. RPM is
+`remote-device-commander start|stop|status` controls the
+`remote-device-commander` service without changing registration. RPM is
 targeted at Fedora/RHEL-family systemd distributions, not every RPM-based
 distribution. Package extraction must reproduce the portable executable
 byte-for-byte.
@@ -187,7 +172,7 @@ The candidate MSI installs the executable under
 `%LOCALAPPDATA%/Remote Device Commander/` and registers that directory on
 the user PATH. Full uninstall runs the installed executable as the current
 user before RemoveFiles. It requests signed WSS revocation for the default
-`%LOCALAPPDATA%/rdc-client/device.json` and archives the identity only
+`%LOCALAPPDATA%/remote-device-commander/device.json` and archives the identity only
 after acknowledgement. A missing profile needs no action. Busy, invalid
 or offline profiles remain in place and local removal can finish.
 Repair and major upgrades skip retirement. See [Windows removal](installation.md#remove-on-windows).
@@ -223,8 +208,8 @@ Alpine 3.22 armv7 rootfs images run under emulation. No ARMv7 RPM support
 is claimed for Fedora 44, which does not provide that architecture.
 The Linux jobs share a package lifecycle fixture: install a synthetic
 lower package version, upgrade to the candidate, repeat installation,
-and remove while preserving the service account, protected key,
-configuration and local files. APK also verifies signatures and
+and remove while verifying that an unconfirmed retirement preserves
+local files and the protected profile. APK also verifies signatures and
 reinstalls after removal. Windows checks MSI extraction, per-user
 installation, numeric version upgrade, PATH and uninstall. The
 predecessors contain identical executable bytes, so these checks test

@@ -1,6 +1,6 @@
 //! A timeout is unknown execution, never proof that an external mutation did not run.
-use rdc_client_application::{Device, LoopbackPort, StartTerminal, TerminalPort};
-use rdc_client_domain::{
+use remote_device_commander_application::{Device, LoopbackPort, StartTerminal, TerminalPort};
+use remote_device_commander_domain::{
     BootUuid, ConnectionUuid, DeviceUuid, Error, LoopbackTarget, OperationUuid, ProxyPolicy,
     RouteFence, ServerEpochUuid, TerminalSessionUuid,
 };

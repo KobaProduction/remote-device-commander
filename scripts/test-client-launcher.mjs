@@ -45,7 +45,7 @@ function launcherFixture(t) {
   put(join(assets, 'stable-pointer'), STABLE + '\n');
   function asset(target, channel = 'nightly', suffix = '') {
     const prefix = channel === 'nightly' ? PREFIX : STABLE;
-    const name = prefix + '-rdc-client-' + target + suffix, path = join(assets, name);
+    const name = prefix + '-remote-device-commander-' + target + suffix, path = join(assets, name);
     executable(path, '#!/bin/sh\nset -eu\nif [ "$1" = --self-check ]; then exit 0; fi\nprintf "%s\\n" "portable" "$*" >> "$RDC_FIXTURE_LOG"\n');
     put(join(assets, prefix + '-SHA256SUMS'), digest(path) + '  ' + name + '\n');
     return path;
@@ -96,7 +96,10 @@ test('explicit install uses matching channel', t => {
   const installed = f.launch(['--install'], 'x86_64', true);
   pass(installed); assert.match(read(f.log), /\.deb/);
   assert.match(installed.stdout, /remote-device-commander start/);
+  assert.match(installed.stdout, /remote-device-commander status/);
   assert.match(installed.stdout, /remote-device-commander stop/);
+  assert.match(installed.stdout, /systemctl enable --now remote-device-commander\.service/);
+  assert.match(installed.stdout, /\/usr\/bin\/remote-device-commander --data-dir \/var\/lib\/remote-device-commander /);
   assert.doesNotMatch(read(f.log), /--portable/); empty(f.tmp);
   rmSync(f.log); f.asset(X64, 'nightly', '.deb');
   pass(f.launch(['--nightly', '--install'], 'x86_64', true)); assert.ok(read(f.log).includes(PREFIX));

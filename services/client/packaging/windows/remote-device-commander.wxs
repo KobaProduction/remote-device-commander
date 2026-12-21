@@ -10,8 +10,8 @@
     <!-- Use the installing user's DPAPI context while the client is still present.
          An offline server must not prevent local removal. The client keeps
          device.json unless it receives a signed-session acknowledgement. -->
-    <CustomAction Id="RetireRdcDevice" FileRef="RdcClient"
-                  ExeCommand='--msi-uninstall "[LocalAppDataFolder]rdc-client"'
+    <CustomAction Id="RetireRdcDevice" FileRef="RemoteDeviceCommander"
+                  ExeCommand='--msi-uninstall "[LocalAppDataFolder]remote-device-commander"'
                   Execute="deferred" Impersonate="yes" Return="ignore" />
     <InstallExecuteSequence>
       <Custom Action="RetireRdcDevice" Before="RemoveFiles"
@@ -20,7 +20,7 @@
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLDIR" Name="Remote Device Commander">
         <Component Id="ClientExecutable" Guid="$(var.RdcComponentGuid)">
-          <File Id="RdcClient" Name="rdc-client.exe" Source="$(var.RdcBinary)" />
+          <File Id="RemoteDeviceCommander" Name="remote-device-commander.exe" Source="$(var.RdcBinary)" />
           <RegistryValue Root="HKCU" Key="Software\RemoteDeviceCommander\Installer"
                          Name="Installed" Type="integer" Value="1" KeyPath="yes" />
           <Environment Id="ClientPath" Name="PATH" Value="[INSTALLDIR]"

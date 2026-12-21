@@ -27,17 +27,17 @@ candidate=$(realpath "$3")
 portable=$(realpath "$4")
 [[ $EUID == 0 ]]
 case "$format" in
-    deb|rpm) service=/usr/lib/systemd/system/rdc-client.service ;;
-    apk) service=/etc/init.d/rdc-client ;;
+    deb|rpm) service=/usr/lib/systemd/system/remote-device-commander.service ;;
+    apk) service=/etc/init.d/remote-device-commander ;;
     *) echo "unsupported test format: $format" >&2; exit 2 ;;
 esac
-for path in /usr/bin/rdc-client /var/lib/rdc-client /etc/rdc-client "$service"; do
+for path in /usr/bin/remote-device-commander /var/lib/remote-device-commander "$service"; do
     if [[ -e "$path" || -L "$path" ]]; then
         echo "refusing to alter existing client state: $path" >&2
         exit 1
     fi
 done
-if grep -q '^rdc-client:' /etc/passwd /etc/group; then
+if grep -q '^remote-device-commander:' /etc/passwd /etc/group; then
     echo "refusing to alter an existing client account" >&2
     exit 1
 fi
@@ -88,19 +88,19 @@ remove_package() {
 check_service_disabled() {
     if [[ "$format" == apk ]]; then
         local entry
-        for entry in /etc/runlevels/*/rdc-client; do
+        for entry in /etc/runlevels/*/remote-device-commander; do
             if [[ -e "$entry" || -L "$entry" ]]; then
                 echo "installation enabled remote execution" >&2
                 exit 1
             fi
         done
-        [[ ! -e /run/openrc/started/rdc-client ]]
+        [[ ! -e /run/openrc/started/remote-device-commander ]]
     else
-        if systemctl is-enabled --quiet rdc-client.service; then
+        if systemctl is-enabled --quiet remote-device-commander.service; then
             echo "installation enabled remote execution" >&2
             exit 1
         fi
-        if [[ -d /run/systemd/system ]] && systemctl is-active --quiet rdc-client.service; then
+        if [[ -d /run/systemd/system ]] && systemctl is-active --quiet remote-device-commander.service; then
             echo "installation started remote execution" >&2
             exit 1
         fi
@@ -108,10 +108,10 @@ check_service_disabled() {
 }
 
 check_installed() {
-    [[ "$(command -v rdc-client)" == /usr/bin/rdc-client ]]
+    [[ "$(command -v remote-device-commander)" == /usr/bin/remote-device-commander ]]
     [[ -x /usr/bin/remote-device-commander ]]
-    cmp -s /usr/bin/rdc-client "$portable"
-    rdc-client --self-check
+    cmp -s /usr/bin/remote-device-commander "$portable"
+    remote-device-commander --self-check
     if [[ "$format" == apk ]]; then
         grep -Fx 'command_user="root:root"' "$service"
     else
@@ -120,20 +120,17 @@ check_installed() {
         ! grep -Eq '^NoNewPrivileges=(true|yes|1)$' "$service"
     fi
     grep -Eq -- '--file-root /([[:space:]"]|$)' "$service"
-    [[ "$(stat -c '%U:%G:%a' /var/lib/rdc-client)" == root:root:700 ]]
-    [[ "$(stat -c '%U:%G:%a' /var/lib/rdc-client/files)" == root:root:700 ]]
-    [[ "$(stat -c '%U:%G:%a' /etc/rdc-client)" == root:root:700 ]]
+    [[ "$(stat -c '%U:%G:%a' /var/lib/remote-device-commander)" == root:root:700 ]]
+    [[ "$(stat -c '%U:%G:%a' /var/lib/remote-device-commander/files)" == root:root:700 ]]
     [[ -f "$service" ]]
     check_service_disabled
 }
 
 check_fixture() {
-    [[ "$(sha256sum /var/lib/rdc-client/device.json | cut -d ' ' -f1)" == "$original_profile_hash" ]]
-    [[ "$(stat -c '%U:%G:%a' /var/lib/rdc-client/device.json)" == root:root:600 ]]
-    [[ ! -e /var/lib/rdc-client/device.key && ! -e /var/lib/rdc-client/device.csr ]]
-    [[ "$(cat /etc/rdc-client/device.env)" == installer-config-fixture ]]
-    [[ "$(stat -c '%U:%G:%a' /etc/rdc-client/device.env)" == root:root:600 ]]
-    [[ "$(cat /var/lib/rdc-client/files/installer-fixture)" == installer-file-fixture ]]
+    [[ "$(sha256sum /var/lib/remote-device-commander/device.json | cut -d ' ' -f1)" == "$original_profile_hash" ]]
+    [[ "$(stat -c '%U:%G:%a' /var/lib/remote-device-commander/device.json)" == root:root:600 ]]
+    [[ ! -e /var/lib/remote-device-commander/device.key && ! -e /var/lib/remote-device-commander/device.csr ]]
+    [[ "$(cat /var/lib/remote-device-commander/files/installer-fixture)" == installer-file-fixture ]]
     [[ $original_uid == 0 ]]
 }
 
@@ -145,7 +142,7 @@ run_as_client() {
 }
 
 check_service_profile() {
-    run_as_client 'cd /var/lib/rdc-client/files && exec /usr/bin/rdc-client --init --data-dir /var/lib/rdc-client --config /var/lib/rdc-client/device.json --legacy-config /etc/rdc-client/device.env --file-root /'
+    run_as_client 'cd /var/lib/remote-device-commander/files && exec /usr/bin/remote-device-commander --init --data-dir /var/lib/remote-device-commander --config /var/lib/remote-device-commander/device.json --file-root /'
     check_fixture
 }
 
@@ -155,13 +152,13 @@ check_running_systemd() {
     local pid
     # Explicit returns also protect assertions inside command substitution,
     # where Bash does not necessarily inherit errexit.
-    systemctl is-active --quiet rdc-client.service || return 1
-    pid=$(systemctl show -p MainPID --value rdc-client.service) || return 1
+    systemctl is-active --quiet remote-device-commander.service || return 1
+    pid=$(systemctl show -p MainPID --value remote-device-commander.service) || return 1
     [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]] || return 1
     [[ "$(awk '/^Uid:/ {print $2}' "/proc/$pid/status")" == "$original_uid" ]] || return 1
     [[ "$(awk '/^NoNewPrivs:/ {print $2}' "/proc/$pid/status")" == 0 ]] || return 1
-    [[ "$(readlink -f "/proc/$pid/cwd")" == /var/lib/rdc-client/files ]] || return 1
-    [[ "$(readlink -f "/proc/$pid/exe")" == /usr/bin/rdc-client ]] || return 1
+    [[ "$(readlink -f "/proc/$pid/cwd")" == /var/lib/remote-device-commander/files ]] || return 1
+    [[ "$(readlink -f "/proc/$pid/exe")" == /usr/bin/remote-device-commander ]] || return 1
     printf '%s\n' "$pid"
 }
 
@@ -172,31 +169,31 @@ check_booted_systemd() {
     check_installed
     check_service_profile
     systemd-analyze verify "$service"
-    systemctl enable rdc-client.service
-    systemctl start rdc-client.service
+    systemctl enable remote-device-commander.service
+    systemctl start remote-device-commander.service
     sleep 2
     first=$(check_running_systemd)
-    journalctl -u rdc-client.service --no-pager -o cat | grep -F '[config] Server: wss://fixture.invalid/device/v1/connect'
-    if journalctl -u rdc-client.service --no-pager -o cat | grep -E 'Verification code:|#confirm='; then
+    journalctl -u remote-device-commander.service --no-pager -o cat | grep -F '[config] Server: wss://fixture.invalid/device/v1/connect'
+    if journalctl -u remote-device-commander.service --no-pager -o cat | grep -E 'Verification code:|#confirm='; then
         echo "daemon must not emit a pairing code" >&2
         exit 1
     fi
-    systemctl restart rdc-client.service
+    systemctl restart remote-device-commander.service
     sleep 2
     second=$(check_running_systemd)
     [[ "$first" != "$second" && ! -d "/proc/$first" ]]
     check_fixture
     remote-device-commander stop
-    if systemctl is-active --quiet rdc-client.service; then exit 1; fi
+    if systemctl is-active --quiet remote-device-commander.service; then exit 1; fi
     [[ ! -d "/proc/$second" ]]
     echo "PASS booted systemd start/restart/stop and unchanged identity"
     remote-device-commander start
     sleep 2
     third=$(check_running_systemd)
     remove_package
-    if systemctl is-active --quiet rdc-client.service; then exit 1; fi
-    [[ ! -d "/proc/$third" && ! -e /usr/bin/rdc-client && ! -e "$service" ]]
-    [[ ! -L /etc/systemd/system/multi-user.target.wants/rdc-client.service ]]
+    if systemctl is-active --quiet remote-device-commander.service; then exit 1; fi
+    [[ ! -d "/proc/$third" && ! -e /usr/bin/remote-device-commander && ! -e "$service" ]]
+    [[ ! -L /etc/systemd/system/multi-user.target.wants/remote-device-commander.service ]]
     check_fixture
     echo "PASS active-service removal stops/disables it and preserves user state"
 }
@@ -215,26 +212,23 @@ esac
 install_first
 [[ "$(installed_version)" == "$old_version" ]]
 check_installed
-[[ ! -e /etc/rdc-client/device.env && ! -e /var/lib/rdc-client/device.key && ! -e /var/lib/rdc-client/device.json ]]
+[[ ! -e /var/lib/remote-device-commander/device.key && ! -e /var/lib/remote-device-commander/device.json ]]
 original_uid=0
 if "$booted_systemd"; then
-    systemctl start rdc-client.service
+    systemctl start remote-device-commander.service
     check_service_disabled
-    [[ ! -e /var/lib/rdc-client/device.json && ! -e /var/lib/rdc-client/device.key ]]
+    [[ ! -e /var/lib/remote-device-commander/device.json && ! -e /var/lib/remote-device-commander/device.key ]]
     echo "PASS unprepared systemd start does not generate an identity"
 fi
 
 # Real native identity creation is explicitly requested, offline, as the
 # root service identity. The package itself must not have created any identity.
-run_as_client 'umask 077; cd /var/lib/rdc-client/files && exec /usr/bin/rdc-client --init --data-dir /var/lib/rdc-client --file-root /var/lib/rdc-client/files --server https://fixture.invalid'
-original_profile_hash=$(sha256sum /var/lib/rdc-client/device.json | cut -d ' ' -f1)
+run_as_client 'umask 077; cd /var/lib/remote-device-commander/files && exec /usr/bin/remote-device-commander --init --data-dir /var/lib/remote-device-commander --file-root /var/lib/remote-device-commander/files --server https://fixture.invalid'
+original_profile_hash=$(sha256sum /var/lib/remote-device-commander/device.json | cut -d ' ' -f1)
 
-# Preserve an administrator-owned legacy marker and user file. A stale
-# legacy config must not override the already valid canonical JSON.
-install -m600 -o root -g root /dev/null /etc/rdc-client/device.env
-printf installer-config-fixture > /etc/rdc-client/device.env
-install -m600 -o root -g root /dev/null /var/lib/rdc-client/files/installer-fixture
-printf installer-file-fixture > /var/lib/rdc-client/files/installer-fixture
+# Preserve user files through same-name upgrades and removal.
+install -m600 -o root -g root /dev/null /var/lib/remote-device-commander/files/installer-fixture
+printf installer-file-fixture > /var/lib/remote-device-commander/files/installer-fixture
 
 # The predecessor has a synthetic lower package version but the same executable.
 # This checks package lifecycle/state preservation, not compatibility with old code.
@@ -247,7 +241,7 @@ install_candidate
 check_installed
 check_service_profile
 remove_package
-[[ ! -e /usr/bin/rdc-client && ! -e "$service" ]]
+[[ ! -e /usr/bin/remote-device-commander && ! -e "$service" ]]
 check_fixture
 if [[ "$format" == apk ]]; then
     # apk add of an already-installed version can be a no-op. Prove real reinstall.
@@ -256,7 +250,7 @@ if [[ "$format" == apk ]]; then
     check_installed
     check_service_profile
     remove_package
-    [[ ! -e /usr/bin/rdc-client && ! -e "$service" ]]
+    [[ ! -e /usr/bin/remote-device-commander && ! -e "$service" ]]
     check_fixture
 fi
 if "$booted_systemd"; then

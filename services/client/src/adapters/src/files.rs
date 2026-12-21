@@ -4,7 +4,7 @@ use cap_std::{
     fs::{Dir, File, OpenOptions},
     time::SystemTime,
 };
-use rdc_client_domain::{Error, TransferUuid};
+use remote_device_commander_domain::{Error, TransferUuid};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};

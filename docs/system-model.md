@@ -102,7 +102,7 @@ Acceptance starts with observable invariants and fake-port use cases, then real 
 The **device client** is the authority for whether HTTP proxying is available:
 
 - Default: **disabled**. Ordinary device connection, terminal and file features remain unaffected.
-- Explicit CLI switch: `rdc-client --enable-http-proxy`. The operator enables it when starting the client on the device; there is no API/server command to turn it on remotely.
+- Explicit CLI switch: `remote-device-commander --enable-http-proxy`. The operator enables it when starting the client on the device; there is no API/server command to turn it on remotely.
 - During connection negotiation, the client advertises `http_proxy: true` only if this runtime switch is enabled and the build supports the feature. Otherwise it advertises false/omits it.
 - The server exposes proxy methods for this device **only while** its current authenticated client connection advertises `http_proxy`. A request while disabled returns `CAPABILITY_DISABLED`; it cannot create a `ProxySession`.
 - The device client **also checks the local startup flag** before opening a local HTTP connection, even if the server sends a request. Restarting the client without the flag disables proxying again. On disconnect, proxy requests stop; no silent fallback.

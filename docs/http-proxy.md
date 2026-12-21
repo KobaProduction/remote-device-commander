@@ -7,7 +7,7 @@ This page owns proxy opt-in, HTTP behavior and loopback safety requirements. The
 The operator decides whether to expose local HTTP services **when starting the RDC client on the device**. Supported launch switch for WSS clients built with HTTP proxy support:
 
 ```text
-rdc-client --enable-http-proxy
+remote-device-commander --enable-http-proxy
 ```
 
 The switch is parsed by the current Rust device client and requires WSS transport plus the compiled `http-proxy` feature. If absent, HTTP proxy is **OFF**. A server-side setting, MCP method, remote agent or persisted endpoint cannot enable it. There is no runtime remote toggle. This local startup capability does not itself expose an externally usable HTTP gateway.

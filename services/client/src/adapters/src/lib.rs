@@ -15,7 +15,9 @@ pub mod wire_terminal;
 pub use rdc_protocol_wire::v1 as wire;
 pub mod terminal;
 
-use rdc_client_domain::{BootUuid, ConnectionUuid, DeviceUuid, Error, RouteFence, ServerEpochUuid};
+use remote_device_commander_domain::{
+    BootUuid, ConnectionUuid, DeviceUuid, Error, RouteFence, ServerEpochUuid,
+};
 
 fn bytes(uuid: Option<rdc_protocol_wire::v1::Uuid>) -> Result<[u8; 16], Error> {
     uuid.ok_or(Error::InvalidArgument)?

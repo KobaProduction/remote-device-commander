@@ -125,7 +125,7 @@ rdc_connect() (
         release=nightly
     fi
     assets="$base/download/$release"
-    name="$prefix-rdc-client-$target$suffix"
+    name="$prefix-remote-device-commander-$target$suffix"
     log "Selected release: $prefix"
     log 'Downloading SHA256SUMS...'
     download -o "$dir/SHA256SUMS" "$assets/$prefix-SHA256SUMS" ||
@@ -144,14 +144,8 @@ rdc_connect() (
         log "Installing verified $suffix package (existing identity is retained)..."
         case "$suffix" in
             .deb)
-                if command -v dpkg-query >/dev/null 2>&1 &&
-                    [ "$(dpkg-query -W -f='${Status}' rdc-client 2>/dev/null)" = 'install ok installed' ]; then
-                    # Replace only the explicitly renamed package, without permitting apt to remove unrelated packages.
-                    dpkg -i "$dir/$name" || fail 'DEB migration failed (see dpkg output).'
-                else
-                    apt-get install -y --no-install-recommends --no-remove "$dir/$name" ||
-                        fail 'DEB installation failed (see package manager output).'
-                fi ;;
+                apt-get install -y --no-install-recommends --no-remove "$dir/$name" ||
+                    fail 'DEB installation failed (see package manager output).' ;;
             .rpm) rpm -U --replacepkgs "$dir/$name" ||
                     fail 'RPM installation failed (see package manager output).' ;;
             .apk)
@@ -162,24 +156,24 @@ rdc_connect() (
         esac
         printf '%s\n' 'Package installed. Existing profile retained; service not started.' \
             'For a new device, run as root and approve its browser pairing:' \
-            '  cd /var/lib/rdc-client/files'
-        printf '  /usr/bin/rdc-client --data-dir /var/lib/rdc-client --file-root /var/lib/rdc-client/files --server %s --once\n' "$server"
+            '  cd /var/lib/remote-device-commander/files'
+        printf '  /usr/bin/remote-device-commander --data-dir /var/lib/remote-device-commander --file-root /var/lib/remote-device-commander/files --server %s --once\n' "$server"
         printf '%s\n' 'After approval, stop the foreground client before starting the service.' \
             'Package: remote-device-commander. Run as root:' \
-            '  remote-device-commander start' '  remote-device-commander stop' \
+            '  remote-device-commander start' '  remote-device-commander status' '  remote-device-commander stop' \
             'Stopping preserves registration. Removing the package requests permanent revocation.' \
             'To start automatically on boot:'
         if [ "$suffix" = .apk ]; then
-            printf '%s\n' '  rc-update add rdc-client default' '  rc-service rdc-client start'
+            printf '%s\n' '  rc-update add remote-device-commander default' '  rc-service remote-device-commander start'
         else
-            printf '%s\n' '  systemctl enable --now rdc-client.service'
+            printf '%s\n' '  systemctl enable --now remote-device-commander.service'
         fi
         exit 0
     fi
     chmod 700 "$dir/$name" || fail 'Cannot make client executable.'
     log 'Running native self-check...'
     "$dir/$name" --self-check || fail 'Native self-check failed. Check platform and permissions.'
-    mv "$dir/$name" "$dir/rdc-client" || fail 'Unable to prepare client executable.'
+    mv "$dir/$name" "$dir/remote-device-commander" || fail 'Unable to prepare client executable.'
     log 'Starting portable client; follow its pairing instructions.'
     printf 'Temporary profile: %s\n' "$dir"
     set -- --portable --temporary --server "$server"
@@ -187,9 +181,9 @@ rdc_connect() (
     if [ "$verbose" = true ]; then set -- "$@" --verbose; fi
     if [ -n "$file_root" ]; then set -- "$@" --file-root "$file_root"; fi
     if [ -r /dev/tty ] && ( : </dev/tty ) 2>/dev/null; then
-        "$dir/rdc-client" "$@" </dev/tty &
+        "$dir/remote-device-commander" "$@" </dev/tty &
     else
-        "$dir/rdc-client" "$@" </dev/null &
+        "$dir/remote-device-commander" "$@" </dev/null &
     fi
     child=$!
     status=0

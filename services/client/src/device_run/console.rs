@@ -1,5 +1,5 @@
 //! Local console presentation only. Never feed command contents into telemetry.
-use rdc_client_adapters::wire;
+use remote_device_commander_adapters::wire;
 use std::io::{self, IsTerminal as _, Write as _};
 
 const DETAIL_LIMIT: usize = 4096;

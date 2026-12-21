@@ -57,10 +57,10 @@ The following paths reflect the current service-owned Cargo workspaces and the s
 | `services/server/src/application` / `rdc-server-application` | Server use cases and typed ports |
 | `services/server/src/adapters` / `rdc-server-adapters` | HTTP/MCP/device/identity/persistence/telemetry translation |
 | `services/server/Cargo.toml` + `src/` / `rdc-server` | Server binary, settings and composition |
-| `services/client/src/domain` / `rdc-client-domain` | Device/runtime and terminal/file/proxy lifecycle invariants |
-| `services/client/src/application` / `rdc-client-application` | Device use cases and typed ports |
-| `services/client/src/adapters` / `rdc-client-adapters` | Feature-scoped OS, transport, credential-store, loopback HTTP and telemetry adapters |
-| `services/client/Cargo.toml` + `src/` / `rdc-client` | Device binary, settings, startup capabilities and composition |
+| `services/client/src/domain` / `remote-device-commander-domain` | Device/runtime and terminal/file/proxy lifecycle invariants |
+| `services/client/src/application` / `remote-device-commander-application` | Device use cases and typed ports |
+| `services/client/src/adapters` / `remote-device-commander-adapters` | Feature-scoped OS, transport, credential-store, loopback HTTP and telemetry adapters |
+| `services/client/Cargo.toml` + `src/` / `remote-device-commander` | Device binary, settings, startup capabilities and composition |
 | `shared/protocol` / `rdc-protocol-wire` | Generated wire-only crate from `proto/rdc/device/v1/*.proto` |
 | `shared/contracts/http` | Server-generated OpenAPI artifact for frontend generation |
 | `docs/reference/mcp` | Versioned evidence/profile data, never a minimal-client dependency |

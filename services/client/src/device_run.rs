@@ -1,5 +1,5 @@
 //! Runtime composition of credentials, bounded outbound connection and native use cases.
-use rdc_client_adapters::{
+use remote_device_commander_adapters::{
     files::Files,
     http_proxy::ProxyRoutes,
     route_from_wire,
@@ -8,9 +8,9 @@ use rdc_client_adapters::{
     wire, wire_files,
     wire_terminal::{self, NoLoopback, OwnedDevice},
 };
-use rdc_client_application::Device;
-use rdc_client_application::reconnect::ReconnectPolicy;
-use rdc_client_domain::{BootUuid, DeviceUuid, Error, ProxyPolicy, RouteFence};
+use remote_device_commander_application::Device;
+use remote_device_commander_application::reconnect::ReconnectPolicy;
+use remote_device_commander_domain::{BootUuid, DeviceUuid, Error, ProxyPolicy, RouteFence};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -239,7 +239,6 @@ impl<'a> LaunchArguments<'a> {
                     | "--file-root"
                     | "--data-dir"
                     | "--config"
-                    | "--legacy-config"
             ) {
                 return Err(Error::InvalidArgument);
             }
@@ -272,10 +271,7 @@ impl<'a> LaunchArguments<'a> {
     }
 
     fn selects_profile(&self) -> bool {
-        self.portable
-            || self.get("--data-dir").is_some()
-            || self.get("--config").is_some()
-            || self.get("--legacy-config").is_some()
+        self.portable || self.get("--data-dir").is_some() || self.get("--config").is_some()
     }
 }
 
@@ -318,17 +314,7 @@ impl Settings {
                 || args.mode != LaunchMode::Run
                 || args.uses_explicit_identity()
                 || args.get("--config").is_some()
-                || args.get("--data-dir").is_some()
-                || args.get("--legacy-config").is_some())
-        {
-            return Err(Error::InvalidArgument);
-        }
-        if args.get("--legacy-config").is_some()
-            && !args.get("--config").is_some_and(|path| {
-                std::path::Path::new(path)
-                    .extension()
-                    .is_some_and(|ext| ext == "json")
-            })
+                || args.get("--data-dir").is_some())
         {
             return Err(Error::InvalidArgument);
         }
@@ -392,7 +378,6 @@ impl Settings {
             args.portable,
             args.get("--data-dir"),
             args.get("--config"),
-            args.get("--legacy-config"),
             args.get("--server"),
             args.get("--file-root"),
         )?;
@@ -633,7 +618,7 @@ async fn dispatch_command(
     tokio::task::spawn_blocking(move || {
         if proxy_command {
             let mut proxies = proxies.lock().map_err(|_| Error::Internal)?;
-            rdc_client_adapters::http_proxy::dispatch(&mut proxies, envelope)
+            remote_device_commander_adapters::http_proxy::dispatch(&mut proxies, envelope)
         } else if file_command {
             let mut files = files.lock().map_err(|_| Error::Internal)?;
             wire_files::dispatch(&mut files, envelope)
@@ -903,16 +888,6 @@ async fn prepare_pairing(settings: &Settings, credentials: &TlsCredentials) -> R
                 "pairing",
                 "Device registration approved. Connecting control WSS...",
                 "32",
-            );
-            Ok(())
-        }
-        Err(PairingError::Unsupported)
-            if !settings.relink
-                && settings.identity != IdentityMode::Generated
-                && settings.key.legacy_provisioned() =>
-        {
-            eprintln!(
-                "[pairing] Server uses legacy enrollment; checking existing control credentials."
             );
             Ok(())
         }

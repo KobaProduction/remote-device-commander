@@ -1,0 +1,21 @@
+[Unit]
+Description=Remote Device Commander client
+Wants=network-online.target
+After=network-online.target
+# The client validates the matching key and never initializes in service mode.
+ConditionPathExists=/var/lib/remote-device-commander/device.json
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/var/lib/remote-device-commander/files
+ExecStart=/usr/bin/remote-device-commander --data-dir /var/lib/remote-device-commander --config /var/lib/remote-device-commander/device.json --file-root /
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGINT
+TimeoutStopSec=20s
+
+[Install]
+WantedBy=multi-user.target

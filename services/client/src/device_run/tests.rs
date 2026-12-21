@@ -1,10 +1,10 @@
 //! Runtime regression fixtures use only owned test processes.
 use super::*;
-use rdc_client_application::{
+use remote_device_commander_application::{
     StartTerminal,
     terminal::{TerminalSnapshot, TerminalState},
 };
-use rdc_client_domain::{ConnectionUuid, OperationUuid, ServerEpochUuid};
+use remote_device_commander_domain::{ConnectionUuid, OperationUuid, ServerEpochUuid};
 
 #[cfg(windows)]
 #[tokio::test]
@@ -24,16 +24,8 @@ async fn msi_uninstall_archives_only_after_acknowledgement() -> Result<(), Error
     assert!(!path.exists());
     fs::create_dir(&path).map_err(|_| Error::Io)?;
     let _fixture = Fixture(path.clone());
-    let prepare = || {
-        profile::load_or_prepare(
-            false,
-            Some(dir),
-            None,
-            None,
-            Some("https://localhost"),
-            None,
-        )
-    };
+    let prepare =
+        || profile::load_or_prepare(false, Some(dir), None, Some("https://localhost"), None);
     let original = prepare()?;
     let id = original.device_uuid.clone();
     let document = path.join("device.json");
@@ -69,78 +61,9 @@ fn parse_settings(arguments: &[String]) -> Result<Settings, Error> {
 
 #[cfg(unix)]
 #[test]
-fn legacy_external_service_profile_remains_readable() -> Result<(), Error> {
-    use std::fs;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    struct Fixture(PathBuf);
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let id = wire_terminal::new_message_uuid().value;
-    let suffix = id.iter().fold(String::new(), |mut value, byte| {
-        use std::fmt::Write as _;
-        let _ = write!(value, "{byte:02x}");
-        value
-    });
-    let directory = std::env::temp_dir().join(format!("rdc-startup-{suffix}"));
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&directory)
-        .map_err(|_| Error::Io)?;
-    let fixture = Fixture(directory);
-    fs::write(
-        fixture.0.join("device.env"),
-        concat!(
-            "RDC_SERVER=wss://fixture.invalid/device/v1/connect\n",
-            "RDC_DEVICE_UUID=01010101-0101-4101-8101-010101010101\n"
-        ),
-    )
-    .map_err(|_| Error::Io)?;
-    let key = fixture.0.join("device.key");
-    fs::write(&key, b"parser-only fixture, no real key").map_err(|_| Error::Io)?;
-    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).map_err(|_| Error::Io)?;
-    fs::create_dir(fixture.0.join("files")).map_err(|_| Error::Io)?;
-    let args = [
-        "--data-dir".to_owned(),
-        fixture.0.to_string_lossy().into_owned(),
-        "--once".to_owned(),
-        "--config".to_owned(),
-        fixture.0.join("device.env").to_string_lossy().into_owned(),
-    ];
-    let settings = parse_settings(&args)?;
-    assert_eq!(settings.server, "wss://fixture.invalid/device/v1/connect");
-    assert_eq!(settings.transport, TransportKind::Wss);
-    assert_eq!(
-        settings.key.path(),
-        fs::canonicalize(&key).map_err(|_| Error::Io)?
-    );
-    assert_eq!(
-        settings.root,
-        fs::canonicalize(fixture.0.join("files")).map_err(|_| Error::Io)?
-    );
-    assert!(settings.mode == LaunchMode::Once);
-    assert!(!settings.enable_http_proxy);
-    assert!(matches!(
-        parse_settings(&args),
-        Err(Error::ResourceExhausted)
-    ));
-    drop(settings);
-    drop(parse_settings(&args)?);
-    fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).map_err(|_| Error::Io)?;
-    assert!(matches!(parse_settings(&args), Err(Error::Unauthenticated)));
-    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).map_err(|_| Error::Io)?;
-    let external = fixture.0.join("external.env");
-    fs::rename(fixture.0.join("device.env"), &external).map_err(|_| Error::Io)?;
-    let mut service = args.to_vec();
-    service[4] = external.to_string_lossy().into_owned();
-    drop(parse_settings(&service)?);
-    let linked = fixture.0.join("device.env");
-    std::os::unix::fs::symlink(&external, &linked).map_err(|_| Error::Io)?;
+fn service_rejects_split_configuration() {
+    let args = ["--config".to_owned(), "device.env".to_owned()];
     assert!(matches!(parse_settings(&args), Err(Error::InvalidArgument)));
-    assert!(!fixture.0.join("device.json").exists());
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -210,75 +133,6 @@ fn first_run_creates_native_identity_once_and_preserves_existing_profile() -> Re
         Err(Error::InvalidArgument)
     ));
     assert!(fs::read(&document).map_err(|_| Error::Io)? == key);
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test]
-fn legacy_native_profile_migrates_without_replacing_identity_or_user_files() -> Result<(), Error> {
-    use std::fs;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    struct Fixture(PathBuf);
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let identity = rdc_client_adapters::identity::GeneratedIdentity::generate()?;
-    let server = "wss://fixture.invalid/device/v1/connect";
-    let key = identity.storage_bytes(server)?;
-    let directory = std::env::temp_dir().join(format!("rdc-migrate-{}", identity.device_uuid));
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&directory)
-        .map_err(|_| Error::Io)?;
-    let fixture = Fixture(directory);
-    let path = &fixture.0;
-    fs::write(
-        path.join("device.env"),
-        format!(
-            "RDC_SERVER={server}\nRDC_DEVICE_UUID={}\n",
-            identity.device_uuid
-        ),
-    )
-    .map_err(|_| Error::Io)?;
-    fs::write(path.join("device.key"), &*key).map_err(|_| Error::Io)?;
-    fs::set_permissions(path.join("device.key"), fs::Permissions::from_mode(0o600))
-        .map_err(|_| Error::Io)?;
-    fs::write(path.join("device.csr"), &identity.csr_pem).map_err(|_| Error::Io)?;
-    fs::create_dir(path.join("files")).map_err(|_| Error::Io)?;
-    fs::write(path.join("files/user.txt"), b"keep").map_err(|_| Error::Io)?;
-    let args = [
-        "--data-dir".to_owned(),
-        path.to_string_lossy().into_owned(),
-        "--init".to_owned(),
-    ];
-    let settings = parse_settings(&args)?;
-    assert_eq!(settings.device_uuid, identity.device_uuid);
-    assert_eq!(
-        settings.root,
-        fs::canonicalize(path.join("files")).map_err(|_| Error::Io)?
-    );
-    let profile::KeySource::Document { document, .. } = &settings.key else {
-        return Err(Error::Internal);
-    };
-    assert!(document.stored_key()?.as_slice() == key.as_slice());
-    assert_eq!(document.csr()?, identity.csr_pem.as_bytes());
-    assert!(path.join("device.json").is_file());
-    for name in ["device.env", "device.key", "device.csr"] {
-        assert!(!path.join(name).exists());
-    }
-    assert_eq!(
-        fs::read(path.join("files/user.txt")).map_err(|_| Error::Io)?,
-        b"keep"
-    );
-    assert!(matches!(
-        parse_settings(&args),
-        Err(Error::ResourceExhausted)
-    ));
-    drop(settings);
-    let resumed = parse_settings(&args)?;
-    assert_eq!(resumed.device_uuid, identity.device_uuid);
     Ok(())
 }
 

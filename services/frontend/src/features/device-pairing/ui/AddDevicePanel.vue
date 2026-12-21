@@ -102,10 +102,11 @@ async function copyCommand(): Promise<void> {
     <pre class="mt-2 overflow-auto rounded-md border border-border bg-background p-3 text-sm"><code>{{ command }}</code></pre>
     <div class="mt-2 flex items-center gap-2"><Button type="button" variant="outline" size="sm" @click="copyCommand">Copy command</Button><span role="status" class="muted text-sm">{{ copyState }}</span></div>
     <p v-if="mode === 'portable'" class="muted mt-3 text-sm">The launcher verifies the download and starts a fresh temporary identity. Open its private link or enter the verification code above. Disconnecting retires the device and removes launcher-owned files.</p>
-    <p v-else class="muted mt-3 text-sm">The installer requires root and selects a verified native package. It preserves any existing identity and does not start the service. Follow its printed instructions to pair a new device and enable persistent access. Alpine requires a trusted package signature.</p>
+    <p v-else class="muted mt-3 text-sm">The installer requires root and selects a verified native package. It keeps the current profile but does not import profiles from older names or start the service. Follow its printed instructions to pair a new device and enable persistent access. Alpine requires a trusted package signature.</p>
     <div v-if="mode === 'install'" class="mt-3 space-y-2 text-sm">
-      <p>After pairing, manage the remote-device-commander package as root:</p>
+      <p>After pairing, run these service commands as root.</p>
       <pre class="overflow-auto rounded-md border p-3"><code>remote-device-commander start
+remote-device-commander status
 remote-device-commander stop</code></pre>
       <p class="muted">Stopping keeps the registration. Removing the package requests permanent revocation. Keep the device online during removal.</p>
     </div>

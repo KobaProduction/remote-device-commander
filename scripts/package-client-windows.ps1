@@ -63,14 +63,14 @@ New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $output = (Resolve-Path -LiteralPath $OutputDirectory).Path
 $stage = Join-Path $output (".rdc-package-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $stage | Out-Null
-$name = "rdc-client-$Target"
+$name = "remote-device-commander-$Target"
 $exe = Join-Path $stage "$name.exe"
 $artifacts = @("$name.exe")
 try {
     Copy-Item -LiteralPath $source -Destination $exe
     $expected = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
     if (-not $PortableOnly) {
-        $recipe = Join-Path $PSScriptRoot "../services/client/packaging/windows/rdc-client.wxs"
+        $recipe = Join-Path $PSScriptRoot "../services/client/packaging/windows/remote-device-commander.wxs"
         $msi = Join-Path $stage "$name.msi"
         & $wix build -arch $arch -d "RdcVersion=$msiVersion" -d "RdcBinary=$exe" -d "RdcComponentGuid=$componentGuid" -o $msi $recipe
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $msi -PathType Leaf)) {
@@ -84,7 +84,7 @@ try {
         if ($process.ExitCode -ne 0) {
             throw "MSI payload extraction failed: $($process.ExitCode)"
         }
-        $payload = @(Get-ChildItem -LiteralPath $extract -File -Recurse -Filter "rdc-client.exe")
+        $payload = @(Get-ChildItem -LiteralPath $extract -File -Recurse -Filter "remote-device-commander.exe")
         if ($payload.Count -ne 1 -or (Get-FileHash -LiteralPath $payload[0].FullName -Algorithm SHA256).Hash -ne $expected) {
             throw "MSI executable differs from the portable payload."
         }

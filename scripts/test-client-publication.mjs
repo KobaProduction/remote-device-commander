@@ -31,10 +31,10 @@ function nightlyFixture(t) {
     if (!existsSync(source)) {
       mkdirSync(source);
       put(join(source, prefix + '-catalog.json'), JSON.stringify({ channel: 'nightly', version, commit }));
-      put(join(source, prefix + '-rdc-client'), commit); writeChecksums(source, prefix + '-SHA256SUMS');
+      put(join(source, prefix + '-remote-device-commander'), commit); writeChecksums(source, prefix + '-SHA256SUMS');
     }
     const env = { ...remote.env, GITHUB_SHA: commit, GITHUB_EVENT_NAME: event };
-    if (failUpload) env.RDC_FIXTURE_UPLOAD_FAILURE = '-rdc-client';
+    if (failUpload) env.RDC_FIXTURE_UPLOAD_FAILURE = '-remote-device-commander';
     const result = spawnSync('bash', [join(ROOT, 'scripts/publish-client-nightly.sh'), source, String(number)],
       { cwd: root, env, encoding: 'utf8', timeout: 30000 });
     return { result, prefix };
@@ -48,10 +48,10 @@ test('nightly creation, update, retention, retry and stale build', t => {
   const one = f.publish(1, 'a'.repeat(40)); pass(one.result);
   assert.equal(read(join(f.assets, 'latest.txt')), one.prefix + '\n1\n'); assert.equal(json(f.release).isDraft, false);
   const two = f.publish(2, 'b'.repeat(40)); pass(two.result);
-  assert.ok(existsSync(join(f.assets, one.prefix + '-rdc-client')));
+  assert.ok(existsSync(join(f.assets, one.prefix + '-remote-device-commander')));
   const three = f.publish(3, 'c'.repeat(40)); pass(three.result);
-  assert.ok(!existsSync(join(f.assets, one.prefix + '-rdc-client')));
-  assert.ok(existsSync(join(f.assets, two.prefix + '-rdc-client')));
+  assert.ok(!existsSync(join(f.assets, one.prefix + '-remote-device-commander')));
+  assert.ok(existsSync(join(f.assets, two.prefix + '-remote-device-commander')));
   pass(f.publish(3, 'c'.repeat(40)).result); pass(f.publish(2, 'b'.repeat(40)).result);
   assert.equal(read(join(f.assets, 'latest.txt')), three.prefix + '\n3\n');
   assert.equal(read(f.tag), 'c'.repeat(40));
