@@ -1,5 +1,7 @@
 # Operator console
 
+For the full local UI + isolated real API workflow, see [local UI development](../../docs/local-ui-development.md).
+
 From `services/frontend/` run `bun install --frozen-lockfile --ignore-scripts`,
 then `bun run dev`. Vite serves loopback only; its development API
 proxy targets the local server at `http://127.0.0.1:9030`. Production uses the

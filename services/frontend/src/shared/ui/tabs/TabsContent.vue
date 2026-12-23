@@ -1,0 +1,20 @@
+<script setup lang="ts">
+import { reactiveOmit } from "@vueuse/core"
+import type { TabsContentProps } from "reka-ui"
+import { TabsContent } from "reka-ui"
+import type { HTMLAttributes } from "vue"
+import { cn } from "@/shared/lib/style/index.ts"
+
+const props = withDefaults(defineProps<TabsContentProps & { class?: HTMLAttributes["class"] }>(), { as: "div", asChild: false })
+
+const delegatedProps = reactiveOmit(props, "class")
+</script>
+
+<template>
+  <TabsContent
+    :class="cn('mt-2 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2', props.class)"
+    v-bind="delegatedProps"
+  >
+    <slot />
+  </TabsContent>
+</template>

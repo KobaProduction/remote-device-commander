@@ -36,19 +36,11 @@ async function toggle() {
 </script>
 
 <template>
-  <div class="my-3 flex items-center justify-between gap-2 border-y py-2">
-    <div class="min-w-0 text-sm">
-      <strong>Agent control</strong>
-      <p v-if="failed" role="alert" class="text-xs font-medium">Refresh to verify</p>
-      <p v-else role="status" aria-atomic="true" class="muted text-xs">
-        <span class="sr-only">Agent control for {{ label }}: </span>
-        {{ pending ? "Updating…" : enabled ? "Enabled" : "Disabled" }}
-      </p>
-    </div>
-    <Button type="button" class="w-24 shrink-0" size="sm" variant="outline" :disabled="pending" :aria-busy="pending" @click="toggle">
+  <div class="flex min-w-0 flex-col gap-1">
+    <Button type="button" size="sm" variant="outline" class="w-full min-w-0 px-1.5 text-xs" :disabled="pending" :aria-busy="pending" :aria-label="`${enabled ? 'Disable' : 'Enable'} agent control for ${label}`" @click="toggle">
       <span v-if="pending" aria-hidden="true" class="size-4 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin" />
-      <span :class="{ 'sr-only': pending }">{{ enabled ? "Disable" : "Enable" }}</span>
-      <span class="sr-only"> agent control for {{ label }}</span>
+      {{ pending ? "Updating…" : enabled ? "Disable control" : "Enable control" }}
     </Button>
+    <span v-if="failed" role="alert" class="text-xs text-destructive">Update failed. Refresh to verify.</span>
   </div>
 </template>

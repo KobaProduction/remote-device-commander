@@ -10,11 +10,11 @@ import { UnlinkAllDevices, UnlinkDevice } from "@/features/device-unlink/index.t
 import { Button } from "@/shared/ui/button/index.ts";
 import { Pagination } from "@/shared/ui/pagination/index.ts";
 
-import DeviceAlias from "./DeviceAlias.vue";
 import DeviceControl from "./DeviceControl.vue";
-import TerminalLimit from "./TerminalLimit.vue";
+import DeviceSettings from "./DeviceSettings.vue";
 
 const props = defineProps<{ loginError?: unknown; pairing?: unknown }>();
+const localDemo = import.meta.env.VITE_RDC_LOCAL_UI_DEMO === "1";
 const router = useRouter();
 const pairingNotice = ref("");
 const routePairingId = computed(() => pairingLocator(props.pairing));
@@ -67,7 +67,7 @@ onBeforeUnmount(() => {
 <template>
   <section aria-labelledby="devices-heading">
     <div class="page-heading">
-      <div><h1 id="devices-heading">Devices</h1><p v-if="inventory.status === 'ready'" class="muted">{{ BigInt(inventory.total).toLocaleString() }} registered to your account</p><p v-else class="muted">Manage your remote devices.</p></div>
+      <div><h1 id="devices-heading">Devices</h1><p v-if="inventory.status === 'ready'" class="muted">{{ BigInt(inventory.total).toLocaleString() }} registered to your account</p><p v-else class="muted">Manage your remote devices.</p><p v-if="localDemo" class="text-xs text-muted-foreground">Local demo: online states, capabilities and activity are simulated; no real client is connected.</p></div>
       <Button v-if="inventory.status !== 'unauthorized' && view === 'devices'" type="button" variant="outline" :disabled="inventory.status === 'loading'" @click="inventory.first()">Refresh</Button>
     </div>
     <AuthControl v-if="inventory.status === 'unauthorized' || pairingId || (inventory.status === 'ready' && !csrfToken) || account.state.kind === 'unauthenticated'" :login-error="loginError" :pairing-id="pairingId" />
@@ -93,18 +93,18 @@ onBeforeUnmount(() => {
         <h2>{{ inventory.total === "0" ? "No devices available" : "No devices on this page" }}</h2><p>Start a client on your device to register it, or refresh the inventory.</p>
       </div>
       <Pagination v-if="inventory.status === 'ready'" :page="inventory.page" :size="inventory.pageSize" :total="inventory.total" :has-next="inventory.nextCursor !== null" :busy="false" @previous="inventory.previous()" @next="inventory.next()" @resize="inventory.resize($event)" />
-      <div v-if="account.state.kind === 'authenticated' && inventory.status === 'ready' && inventory.devices.length > 0" class="device-grid">
+      <div v-if="account.state.kind === 'authenticated' && inventory.status === 'ready' && inventory.devices.length > 0" class="grid grid-cols-1 items-stretch gap-3 md:grid-cols-2 xl:grid-cols-3">
         <DeviceCard v-for="device in inventory.devices" :key="device.id" :device="device">
           <template v-if="csrfToken" #control>
             <DeviceControl :device-id="device.id" :label="device.label" :enabled="device.controlEnabled" :csrf-token="csrfToken" @changed="inventory.setControl(device.id, $event)" />
 
           </template>
           <template v-if="csrfToken" #remove><UnlinkDevice :device-id="device.id" :label="device.label" :csrf-token="csrfToken" @removed="inventory.first()" /></template>
-          <template v-if="csrfToken" #details>
-            <DeviceAlias :device-id="device.id" :label="device.label" :csrf-token="csrfToken" @renamed="inventory.setLabel(device.id, $event)" />
-            <TerminalLimit :device-id="device.id" :csrf-token="csrfToken" />
-            <h3 class="mt-4 font-semibold">Device activity</h3>
-            <ActivityHistory :device-id="device.id" :device-label="device.label" :device-names="names" />
+          <template v-if="csrfToken" #settings>
+            <DeviceSettings :device-id="device.id" :label="device.label" :csrf-token="csrfToken" :control-enabled="device.controlEnabled" @renamed="inventory.setLabel(device.id, $event)" />
+          </template>
+          <template v-if="csrfToken" #activity>
+            <ActivityHistory embedded :device-id="device.id" :device-label="device.label" :device-names="names" />
           </template>
         </DeviceCard>
       </div>

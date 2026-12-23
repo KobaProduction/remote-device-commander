@@ -21,6 +21,8 @@ const kinds = new Set([
   "access.revoked",
   "access.relinked",
   "access.unlinked",
+  "control.enabled",
+  "control.disabled",
   "mcp.list_devices",
   "mcp.start_process",
   "mcp.create_terminal",

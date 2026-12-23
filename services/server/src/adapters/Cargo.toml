@@ -8,6 +8,13 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+local-ui-dev = []
+
+[[example]]
+name = "local_ui_dev"
+required-features = ["local-ui-dev"]
+
 [dependencies]
 rdc-server-domain = { path = "../domain" }
 rdc-server-application = { path = "../application" }

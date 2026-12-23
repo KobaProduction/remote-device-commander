@@ -4,7 +4,7 @@ import vue from "@vitejs/plugin-vue";
 import { defineConfig } from "vitest/config";
 
 const managementProxy = {
-  target: "http://127.0.0.1:9030",
+  target: process.env.RDC_LOCAL_UI_BACKEND ?? "http://127.0.0.1:9030",
   changeOrigin: false,
 };
 

@@ -84,7 +84,9 @@ describe("account activity", () => {
     );
     const wrapper = mount(ActivityHistory);
     await flushPromises();
-    expect(wrapper.get('[role="alert"]').text()).toContain("unavailable");
+    expect(wrapper.get('[role="alert"]').text()).toContain(
+      "Unable to load activity",
+    );
     expect(wrapper.find("table").exists()).toBe(false);
     await wrapper.get("button").trigger("click");
     await flushPromises();

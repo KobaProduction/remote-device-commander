@@ -5,7 +5,7 @@ import { Button } from "@/shared/ui/button/index.ts";
 import { Pagination } from "@/shared/ui/pagination/index.ts";
 import { type ActivityResult, fetchActivity } from "../api/history.ts";
 
-const props = defineProps<{ deviceId?: string | null; deviceLabel?: string; deviceNames?: Record<string, string> }>();
+const props = defineProps<{ deviceId?: string | null; deviceLabel?: string; deviceNames?: Record<string, string>; embedded?: boolean }>();
 const busy = ref(false);
 const result = ref<ActivityResult | null>(null);
 const page = ref(1);
@@ -57,18 +57,19 @@ watch(() => props.deviceId, refresh);
 onBeforeUnmount(() => pending?.abort());
 </script>
 <template>
-  <section class="panel activity-panel" aria-labelledby="activity-heading" :aria-busy="busy">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div><h2 id="activity-heading">{{ props.deviceLabel ? props.deviceLabel + " activity" : "Account activity" }}</h2>
+  <section :class="embedded ? 'min-w-0' : 'panel activity-panel'" :aria-label="embedded ? 'Device activity' : undefined" :aria-labelledby="embedded ? undefined : 'activity-heading'" :aria-busy="busy">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h3 v-if="embedded" class="text-sm font-semibold">Recent activity</h3>
+      <div v-else><h2 id="activity-heading">{{ props.deviceLabel ? props.deviceLabel + " activity" : "Account activity" }}</h2>
       <p class="muted text-sm">Retained operations and device lifecycle events. Times are local to your browser.</p></div>
       <Button type="button" variant="outline" size="sm" :disabled="busy" @click="refresh">Refresh activity</Button>
     </div>
     <p v-if="busy" role="status" class="muted mt-3">Loading activity…</p>
     <p v-else-if="result?.kind === 'unauthorized'" role="alert" class="mt-3 text-destructive">Sign in again to view your activity.</p>
-    <p v-else-if="result?.kind === 'unavailable'" role="alert" class="mt-3 text-destructive">Activity is unavailable. Try again.</p>
+    <p v-else-if="result?.kind === 'unavailable'" role="alert" class="mt-3 text-destructive">Unable to load activity. Retry.</p>
     <template v-else-if="result?.kind === 'ready'">
       <p v-if="result.items.length === 0" class="muted mt-3">No activity recorded for this selection.</p>
-      <Pagination :page="page" :size="size" :total="result.total" :has-next="result.nextCursor !== null" :busy="busy" @previous="previous" @next="next" @resize="resize" />
+      <Pagination v-if="!embedded || page > 1 || Number(result.total) > size" :page="page" :size="size" :total="result.total" :has-next="result.nextCursor !== null" :busy="busy" @previous="previous" @next="next" @resize="resize" />
       <div v-if="result.items.length > 0" class="mt-3 overflow-x-auto">
         <table class="activity-table w-full text-left text-sm">
           <thead><tr class="border-b border-border"><th scope="col" class="p-2">Time (local)</th><th scope="col" class="p-2">Operation</th><th v-if="!props.deviceId" scope="col" class="p-2">Device</th><th scope="col" class="p-2">Result</th><th scope="col" class="p-2">Duration</th></tr></thead>

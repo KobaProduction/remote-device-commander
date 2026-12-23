@@ -1,21 +1,12 @@
 <script setup lang="ts">
 import { ref } from "vue";
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/shared/ui/alert-dialog/index.ts";
 import { Button } from "@/shared/ui/button/index.ts";
 import { unlinkDevice } from "../api/unlink.ts";
 
 const props = defineProps<{ deviceId: string; label: string; csrfToken: string }>();
 const emit = defineEmits<{ removed: [] }>();
 const confirming = ref(false);
-const dialog = ref<HTMLDialogElement | null>(null);
-function askRemove(): void {
-  confirming.value = true;
-  dialog.value?.showModal();
-}
-function cancelRemove(): void {
-  if (busy.value) { return; }
-  dialog.value?.close();
-  confirming.value = false;
-}
 const busy = ref(false);
 const failed = ref(false);
 
@@ -25,28 +16,37 @@ async function remove(): Promise<void> {
   }
   busy.value = true;
   failed.value = false;
-  const success = await unlinkDevice(props.deviceId, props.csrfToken);
-  busy.value = false;
-  if (success) {
-    cancelRemove();
-    emit("removed");
-  } else {
+  try {
+    if (await unlinkDevice(props.deviceId, props.csrfToken)) {
+      confirming.value = false;
+      emit("removed");
+    } else {
+      failed.value = true;
+    }
+  } catch {
     failed.value = true;
+  } finally {
+    busy.value = false;
   }
 }
 </script>
+
 <template>
-  <div class="min-w-0">
-    <Button type="button" size="sm" variant="outline" @click="askRemove">Remove device</Button>
-    <dialog ref="dialog" class="w-[min(94vw,28rem)] rounded-xl border bg-background p-5 text-foreground shadow-xl backdrop:bg-black/60" :aria-label="`Remove ${label}`" @close="confirming = false">
-      <div class="space-y-2">
-      <p class="text-sm">Remove {{ props.label }} from your account? Your access will end. The device can be linked to another account after a fresh confirmation. Local files and device identity are preserved.</p>
-      <div class="flex flex-wrap gap-2">
-        <Button type="button" size="sm" variant="destructive" :disabled="busy" @click="remove">{{ busy ? "Removing…" : "Remove from account" }}</Button>
-        <Button type="button" size="sm" variant="outline" :disabled="busy" @click="cancelRemove">Cancel</Button>
-      </div>
-      <p v-if="failed" role="alert" class="text-sm text-destructive">Unable to remove the device. Refresh and retry.</p>
-      </div>
-    </dialog>
-  </div>
+  <AlertDialog v-model:open="confirming">
+    <AlertDialogTrigger as-child>
+      <Button type="button" size="sm" variant="outline">Remove device</Button>
+    </AlertDialogTrigger>
+    <AlertDialogContent>
+      <AlertDialogHeader>
+        <AlertDialogTitle>Remove {{ label }}?</AlertDialogTitle>
+        <AlertDialogDescription>This removes account access, not local files or the device identity.</AlertDialogDescription>
+      </AlertDialogHeader>
+    <p class="text-sm">Remove {{ label }} from your account? The device can be linked to another account after a fresh confirmation.</p>
+    <AlertDialogFooter>
+      <AlertDialogCancel :disabled="busy">Cancel</AlertDialogCancel>
+      <Button type="button" size="sm" variant="destructive" :disabled="busy" @click="remove">{{ busy ? "Removing…" : "Remove from account" }}</Button>
+    </AlertDialogFooter>
+    <p v-if="failed" role="alert" class="mt-3 text-sm text-destructive">Unable to remove the device. Refresh and retry.</p>
+    </AlertDialogContent>
+  </AlertDialog>
 </template>

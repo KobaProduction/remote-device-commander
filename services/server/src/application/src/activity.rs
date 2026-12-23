@@ -126,6 +126,10 @@ pub enum LifecycleKind {
     AccessRelinked,
     /// access.unlinked audit event.
     AccessUnlinked,
+    /// Control enabled by the account owner.
+    ControlEnabled,
+    /// Control disabled by the account owner.
+    ControlDisabled,
 }
 impl LifecycleKind {
     /// Stable audit key.
@@ -142,6 +146,8 @@ impl LifecycleKind {
             Self::AccessRevoked => "access.revoked",
             Self::AccessRelinked => "access.relinked",
             Self::AccessUnlinked => "access.unlinked",
+            Self::ControlEnabled => "control.enabled",
+            Self::ControlDisabled => "control.disabled",
         }
     }
     /// Rejects unrecognized audit rows.
@@ -158,6 +164,8 @@ impl LifecycleKind {
             "access.revoked" => Some(Self::AccessRevoked),
             "access.relinked" => Some(Self::AccessRelinked),
             "access.unlinked" => Some(Self::AccessUnlinked),
+            "control.enabled" => Some(Self::ControlEnabled),
+            "control.disabled" => Some(Self::ControlDisabled),
             _ => None,
         }
     }
@@ -378,5 +386,21 @@ pub trait ActivityRepository: Send + Sync {
             let query = HistoryQuery::new(100, None, None)?;
             Ok(self.page(actor, query).await?.items)
         })
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::LifecycleKind;
+
+    #[test]
+    fn control_audit_events_are_supported_in_history() {
+        for (key, kind) in [
+            ("control.enabled", LifecycleKind::ControlEnabled),
+            ("control.disabled", LifecycleKind::ControlDisabled),
+        ] {
+            assert_eq!(LifecycleKind::parse(key), Some(kind));
+            assert_eq!(kind.key(), key);
+        }
     }
 }
