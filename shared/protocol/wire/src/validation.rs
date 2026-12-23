@@ -79,13 +79,13 @@ fn offered_limits(
     let chunk = usize::try_from(value.max_chunk_bytes).map_err(|_| WireViolation::InvalidValue)?;
     DecodeLimits::new(envelope, chunk)?;
     let counts = [
-        (value.max_terminals, capabilities.terminal),
-        (value.max_transfers, capabilities.files),
-        (value.max_proxy_streams, capabilities.http_proxy),
+        (value.max_terminals, capabilities.terminal, 10),
+        (value.max_transfers, capabilities.files, 4),
+        (value.max_proxy_streams, capabilities.http_proxy, 4),
     ];
     if counts
         .into_iter()
-        .any(|(count, enabled)| count > 4 || (enabled && count == 0))
+        .any(|(count, enabled, maximum)| count > maximum || (enabled && count == 0))
         || value.retained_output_bytes > 4_194_304
         || (capabilities.terminal && value.retained_output_bytes == 0)
     {

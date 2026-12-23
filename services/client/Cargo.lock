@@ -1135,69 +1135,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "remote-device-commander"
-version = "0.1.0"
-dependencies = [
- "remote-device-commander-adapters",
- "remote-device-commander-application",
- "remote-device-commander-domain",
- "tokio",
-]
-
-[[package]]
-name = "remote-device-commander-adapters"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "cap-std",
- "futures-util",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "nix",
- "portable-pty",
- "prost",
- "protoc-bin-vendored",
- "rcgen",
- "remote-device-commander-application",
- "remote-device-commander-domain",
- "rdc-protocol-wire",
- "ring",
- "rustls",
- "rustls-pemfile",
- "serde",
- "serde_json",
- "sha2",
- "sysinfo",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tokio-stream",
- "tokio-tungstenite",
- "tonic",
- "tonic-prost",
- "tonic-prost-build",
- "tower",
- "uuid",
- "windows-dpapi",
- "x509-parser",
- "zeroize",
-]
-
-[[package]]
-name = "remote-device-commander-application"
-version = "0.1.0"
-dependencies = [
- "remote-device-commander-domain",
-]
-
-[[package]]
-name = "remote-device-commander-domain"
-version = "0.1.0"
-
-[[package]]
 name = "rdc-protocol-wire"
 version = "0.1.0"
 dependencies = [
@@ -1234,6 +1171,69 @@ name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
+name = "remote-device-commander"
+version = "0.1.0"
+dependencies = [
+ "remote-device-commander-adapters",
+ "remote-device-commander-application",
+ "remote-device-commander-domain",
+ "tokio",
+]
+
+[[package]]
+name = "remote-device-commander-adapters"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "cap-std",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "nix",
+ "portable-pty",
+ "prost",
+ "protoc-bin-vendored",
+ "rcgen",
+ "rdc-protocol-wire",
+ "remote-device-commander-application",
+ "remote-device-commander-domain",
+ "ring",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sysinfo",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+ "tokio-tungstenite",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+ "tower",
+ "uuid",
+ "windows-dpapi",
+ "x509-parser",
+ "zeroize",
+]
+
+[[package]]
+name = "remote-device-commander-application"
+version = "0.1.0"
+dependencies = [
+ "remote-device-commander-domain",
+]
+
+[[package]]
+name = "remote-device-commander-domain"
+version = "0.1.0"
 
 [[package]]
 name = "ring"

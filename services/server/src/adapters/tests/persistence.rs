@@ -81,6 +81,7 @@ async fn assert_migrations_and_sealed_columns(url: &str) -> Result<(), Box<dyn s
     for (name, expected) in [
         ("label_ciphertext", true),
         ("architecture_ciphertext", true),
+        ("terminal_limit", true),
         ("label", false),
         ("architecture", false),
     ] {
@@ -93,7 +94,7 @@ async fn assert_migrations_and_sealed_columns(url: &str) -> Result<(), Box<dyn s
         ))
         .await?
         .ok_or("missing initial migration")?;
-    assert_eq!(migration.try_get::<i64>("", "total")?, 8);
+    assert_eq!(migration.try_get::<i64>("", "total")?, 9);
     database.close().await?;
     Ok(())
 }
@@ -206,6 +207,10 @@ async fn temporary_leases_are_single_use_and_restart_preserves_permanent_devices
             .await
             .map_err(mapped)?;
     }
+    assert_eq!(store.terminal_limit(permanent).await.map_err(mapped)?, Some(4));
+    store.set_terminal_limit(permanent, 10).await.map_err(mapped)?;
+    assert_eq!(store.terminal_limit(permanent).await.map_err(mapped)?, Some(10));
+    assert!(store.set_terminal_limit(permanent, 11).await.is_err());
     let now = u64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?

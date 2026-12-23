@@ -96,6 +96,14 @@ pub struct DeviceView {
 pub trait DeviceRegistry: Send + Sync {
     /// Loads one registered device.
     fn get(&self, device_uuid: DeviceUuid) -> PortFuture<'_, Option<RegisteredDevice>>;
+    /// Per-device terminal capacity, independent of the current account grant.
+    fn terminal_limit(&self, _device: DeviceUuid) -> PortFuture<'_, Option<u8>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// Update the device-owned limit; caller authorization belongs to the use case.
+    fn set_terminal_limit(&self, _device: DeviceUuid, _limit: u8) -> PortFuture<'_, ()> {
+        Box::pin(async { Err(UseCaseError::Unavailable) })
+    }
     /// Consume the one allowed control connection of a fresh temporary registration.
     /// Adapters without temporary support fail closed.
     fn claim_temporary(&self, _device: DeviceUuid, _now_ms: u64) -> PortFuture<'_, bool> {
@@ -285,6 +293,19 @@ impl Inventory {
             architecture: record.architecture,
             connection,
         })
+    }
+
+    /// Read the configured per-device terminal capacity after checking access.
+    pub async fn terminal_limit(&self, principal: &PrincipalRef, device: DeviceUuid) -> Result<u8, UseCaseError> {
+        self.require_access(principal, device).await?;
+        self.registry.terminal_limit(device).await?.ok_or(UseCaseError::NotFound)
+    }
+
+    /// Set per-device terminal capacity from the authorized account cabinet.
+    pub async fn set_terminal_limit(&self, principal: &PrincipalRef, device: DeviceUuid, limit: u8) -> Result<(), UseCaseError> {
+        if !(1..=10).contains(&limit) { return Err(UseCaseError::InvalidInput); }
+        self.require_access(principal, device).await?;
+        self.registry.set_terminal_limit(device, limit).await
     }
 
     /// Read the account switch independently of connectivity.

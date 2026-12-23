@@ -51,24 +51,21 @@ use std::{
 use uuid::Uuid;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-struct StartProcessRequest {
+#[serde(deny_unknown_fields)]
+struct CreateTerminalRequest {
     /// UUID of an enrolled device, explicitly selected.
     device_id: String,
-    /// Command to run on that device under its client process privileges.
-    command: String,
-    /// Optional shell program; omit to use the device default.
-    shell: Option<String>,
     /// Optional device-local working directory.
     working_directory: Option<String>,
     /// Wait for initial output, in milliseconds (default 1000, capped at 3000).
-    /// The command continues running if the wait expires.
+    /// The interactive shell remains running if the wait expires.
     timeout_ms: Option<u32>,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ReadOutputRequest {
     /// UUID of the device that owns the terminal.
     device_id: String,
-    /// Explicit UUID returned by `start_process`.
+    /// Explicit UUID returned by `create_terminal`.
     sid: String,
     /// Pass `next_cursor` from a previous response unchanged. Omit to read from the beginning.
     cursor: Option<String>,
@@ -83,7 +80,7 @@ struct ReadOutputRequest {
 struct InteractRequest {
     /// Explicit authorized device UUID.
     device_id: String,
-    /// Full terminal session UUID returned by `start_process`.
+    /// Full terminal session UUID returned by `create_terminal`.
     sid: String,
     /// Input text, including a newline when the shell should execute a command.
     input: String,
@@ -528,12 +525,12 @@ impl McpTools {
     }
 
     #[tool(
-        description = "Start a new managed command on a device; returns its sid, state and bounded initial output. A running session can be read or interacted with later."
+        description = "Explicitly allocate a managed interactive terminal session. Returns its sid. Reuse this sid with interact_with_process for every command and force_terminate when finished; never allocate one session per command."
     )]
-    async fn start_process(
+    async fn create_terminal(
         &self,
         caller: McpCaller,
-        Parameters(args): Parameters<StartProcessRequest>,
+        Parameters(args): Parameters<CreateTerminalRequest>,
     ) -> CallToolResult {
         self.observe_tool(
             &caller.0,
@@ -552,9 +549,24 @@ impl McpTools {
                     Ok(value) => value,
                     Err(error) => return terminal_failure(error.into()),
                 };
+                let platform = match self.inventory.get(&caller.0, device).await {
+                    Ok(view) => view.os,
+                    Err(error) => return terminal_failure(error.into()),
+                };
+                let (default_shell, command) = match platform {
+                    rdc_server_application::OperatingSystem::Windows => {
+                        ("cmd.exe", "cmd.exe /K")
+                    }
+                    rdc_server_application::OperatingSystem::Linux => {
+                        ("/bin/sh", "exec /bin/sh -i")
+                    }
+                    rdc_server_application::OperatingSystem::Unknown => {
+                        return failed("INVALID_ARGUMENT");
+                    }
+                };
                 let request = StartRequest {
-                    command: args.command,
-                    shell: args.shell.unwrap_or_default(),
+                    command: command.to_owned(),
+                    shell: default_shell.to_owned(),
                     working_directory: args.working_directory.unwrap_or_default(),
                 };
                 let session = match self.terminals.start(&caller.0, device, &request).await {

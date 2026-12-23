@@ -9,7 +9,7 @@ The supported native profile is `rdc-native-v1`:
 | Family | Tool names |
 | --- | --- |
 | Authorized device inventory | `list_devices` |
-| Managed terminal sessions | `start_process`, `interact_with_process`, `read_process_output`, `list_sessions`, `force_terminate` |
+| Managed terminal sessions | `create_terminal`, `interact_with_process`, `read_process_output`, `list_sessions`, `force_terminate` |
 | Binary transport | `upload_file`, `download_file` |
 | Explicitly enabled loopback HTTP/MCP | `proxy_open`, `proxy_request`, `proxy_close` |
 | Read-only agent guidance | `read_skill_first`, `get_help` |
@@ -34,7 +34,7 @@ device. They never start a terminal, install software or change account settings
 | --- | --- | --- |
 | First use or help installing the client | `read_skill_first` | `{}` |
 | Refresh the guide and list tool names | `get_help` | `{}` |
-| Check a specific tool before calling it | `get_help` | `{"tool":"start_process"}` |
+| Check a specific tool before calling it | `get_help` | `{"tool":"create_terminal"}` |
 
 For setup and removal, use the [Windows and Linux client guide](installation.md).
 Use the selected server's **Devices → Add device** command. Confirm the OS, server
@@ -53,7 +53,7 @@ restart the client or suggest pairing again.
 Example request after MCP initialization:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_help","arguments":{"tool":"start_process"}}}
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_help","arguments":{"tool":"create_terminal"}}}
 ```
 
 Check for a JSON-RPC error and `result.isError` first. On success, parse
@@ -63,14 +63,14 @@ schema, guide text and other tool names.
 ```json
 {
   "guide": "…",
-  "tools": ["get_help", "list_devices", "read_skill_first", "start_process"],
-  "tool": {"name": "start_process", "inputSchema": {"type": "object"}},
+  "tools": ["get_help", "list_devices", "read_skill_first", "create_terminal"],
+  "tool": {"name": "create_terminal", "inputSchema": {"type": "object"}},
   "guidance": {
     "source": "user",
     "policy": "…",
     "layers": [
       {"tool": "", "text": "Answer in Russian.", "enabled": true},
-      {"tool": "start_process", "text": "Explain long-running commands first.", "enabled": true}
+      {"tool": "create_terminal", "text": "Explain long-running commands first.", "enabled": true}
     ]
   }
 }

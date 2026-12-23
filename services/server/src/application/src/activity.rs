@@ -42,7 +42,7 @@ impl OperationKind {
     pub const fn key(self) -> &'static str {
         match self {
             Self::ListDevices => "list_devices",
-            Self::StartProcess => "start_process",
+            Self::StartProcess => "create_terminal",
             Self::ReadProcessOutput => "read_process_output",
             Self::InteractWithProcess => "interact_with_process",
             Self::ListSessions => "list_sessions",
@@ -60,7 +60,7 @@ impl OperationKind {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "list_devices" => Some(Self::ListDevices),
-            "start_process" => Some(Self::StartProcess),
+            "create_terminal" | "start_process" => Some(Self::StartProcess),
             "read_process_output" => Some(Self::ReadProcessOutput),
             "interact_with_process" => Some(Self::InteractWithProcess),
             "list_sessions" => Some(Self::ListSessions),

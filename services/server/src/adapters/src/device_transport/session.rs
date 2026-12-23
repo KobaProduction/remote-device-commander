@@ -55,7 +55,19 @@ impl Session {
         state: Arc<TransportState>,
         outgoing: mpsc::Sender<v1::Envelope>,
     ) -> Result<Self, TransportError> {
-        let negotiation = policy::establish(&hello, device, &state.policy)?;
+        let mut negotiated_policy = state.policy.clone();
+        if let Some(settings) = &state.terminal_limits {
+            let limit = settings
+                .terminal_limit(device.device_uuid)
+                .await
+                .map_err(|_| TransportError::Unavailable)?
+                .ok_or(TransportError::Unauthenticated)?;
+            if !(1..=10).contains(&limit) {
+                return Err(TransportError::InvalidFrame);
+            }
+            negotiated_policy.limits.max_terminals = u32::from(limit);
+        }
+        let negotiation = policy::establish(&hello, device, &negotiated_policy)?;
         let Some(v1::envelope::Payload::ClientHello(hello)) = &hello.payload else {
             return Err(TransportError::InvalidFrame);
         };

@@ -13,6 +13,7 @@ impl MigratorTrait for Migrator {
             Box::new(M0006),
             Box::new(M0007),
             Box::new(M0008),
+            Box::new(super::terminal_limit_migration::M0009),
         ]
     }
 }

@@ -293,9 +293,9 @@ async fn signed_user_access_tokens_reach_real_mcp_tools_with_disjoint_device_gra
     let (status, response) = mcp_call(
         app,
         &token,
-        "start_process",
+        "create_terminal",
         json!({
-            "device_id":"00000000-0000-0000-0000-000000000001","command":"must-not-run"
+            "device_id":"00000000-0000-0000-0000-000000000001"
         }),
     )
     .await?;
@@ -630,8 +630,8 @@ async fn opaque_access_tokens_reach_real_mcp_tools_through_authenticated_introsp
     let (status, response) = mcp_call(
         app,
         "opaque-dcr-account-b",
-        "start_process",
-        json!({"device_id":"00000000-0000-0000-0000-000000000001","command":"must-not-run"}),
+        "create_terminal",
+        json!({"device_id":"00000000-0000-0000-0000-000000000001"}),
     )
     .await?;
     assert_eq!(status, StatusCode::OK);

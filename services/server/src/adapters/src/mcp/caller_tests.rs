@@ -265,8 +265,8 @@ async fn each_request_sees_only_its_verified_callers_granted_devices() -> TestRe
     let (status, offline) = call(
         app.clone(),
         Some(TOKEN_A),
-        "start_process",
-        json!({"device_id":DEVICE_A,"command":"must-not-run-offline"}),
+        "create_terminal",
+        json!({"device_id":DEVICE_A}),
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
@@ -374,8 +374,8 @@ async fn assert_device_denied(app: Router, token: &str, expected: &str) -> TestR
     let session = "00000000-0000-0000-0000-000000000003";
     let calls = [
         (
-            "start_process",
-            json!({"device_id":DEVICE_A,"command":"must-not-run"}),
+            "create_terminal",
+            json!({"device_id":DEVICE_A}),
         ),
         (
             "read_process_output",

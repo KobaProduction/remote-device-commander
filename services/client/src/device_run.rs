@@ -448,7 +448,7 @@ fn hello(
                 limits: Some(wire::Limits {
                     max_envelope_bytes: 1024 * 1024,
                     max_chunk_bytes: 256 * 1024,
-                    max_terminals: 4,
+                    max_terminals: 10,
                     max_transfers: if transport == TransportKind::Wss {
                         4
                     } else {
@@ -491,7 +491,7 @@ fn welcome(
         || capabilities.shutdown
         || limits.max_envelope_bytes > 1024 * 1024
         || limits.max_chunk_bytes > 256 * 1024
-        || limits.max_terminals > 4
+        || limits.max_terminals > 10
         || limits.max_transfers > 4
         || limits.max_proxy_streams > (if proxy_enabled { 4 } else { 0 })
         || limits.retained_output_bytes > 4 * 1024 * 1024

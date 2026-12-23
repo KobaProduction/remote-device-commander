@@ -4,6 +4,7 @@ mod crypto;
 mod entities;
 mod guidance;
 mod migrations;
+mod terminal_limit_migration;
 mod temporary;
 use crypto::FieldCipher;
 use entities::{audit, device, grant};
@@ -113,6 +114,32 @@ impl SeaRegistry {
     }
 }
 impl DeviceRegistry for SeaRegistry {
+    fn terminal_limit(&self, device_uuid: DeviceUuid) -> PortFuture<'_, Option<u8>> {
+        Box::pin(async move {
+            let record = device::Entity::find_by_id(device_uuid.value().to_string())
+                .filter(temporary::visible()?)
+                .one(&self.db)
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            record.map(|item| u8::try_from(item.terminal_limit).map_err(|_| UseCaseError::Unavailable)).transpose()
+        })
+    }
+
+    fn set_terminal_limit(&self, device_uuid: DeviceUuid, limit: u8) -> PortFuture<'_, ()> {
+        Box::pin(async move {
+            if !(1..=10).contains(&limit) { return Err(UseCaseError::InvalidInput); }
+            let updated = device::Entity::update_many()
+                .col_expr(device::Column::TerminalLimit, Expr::value(i32::from(limit)))
+                .filter(device::Column::DeviceUuid.eq(device_uuid.value().to_string()))
+                .filter(temporary::visible()?)
+                .exec(&self.db)
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            if updated.rows_affected == 0 { return Err(UseCaseError::NotFound); }
+            Ok(())
+        })
+    }
+
     fn get(&self, device_uuid: DeviceUuid) -> PortFuture<'_, Option<RegisteredDevice>> {
         Box::pin(async move {
             device::Entity::find_by_id(device_uuid.value().to_string())
@@ -738,6 +765,7 @@ fn encode(
             record.registration.is_temporary(),
         )?),
         temporary_connected: Set(false),
+        terminal_limit: Set(4),
     })
 }
 async fn write_audit<C: ConnectionTrait>(

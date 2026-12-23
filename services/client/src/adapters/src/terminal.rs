@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 const ACTIVE_IDLE: Duration = Duration::from_mins(15);
 const COMPLETED_RETENTION: Duration = Duration::from_mins(5);
 const MAX_COMPLETED: usize = 4;
-const MAX_RESOURCES: usize = 8;
+const MAX_RESOURCES: usize = 14;
 const SUPERVISION_INTERVAL: Duration = Duration::from_millis(250);
 const TERMINATION_WAIT: Duration = Duration::from_secs(2);
 
@@ -330,7 +330,7 @@ impl PortableTerminals {
         completed_retention: Duration,
     ) -> Result<Self, Error> {
         if maximum_sessions == 0
-            || maximum_sessions > 4
+            || maximum_sessions > 10
             || retained_bytes == 0
             || retained_bytes > 4 * 1024 * 1024
         {
@@ -524,7 +524,7 @@ impl SessionStore {
         Ok(session)
     }
     fn configure_limit(&mut self, maximum: usize) -> Result<(), Error> {
-        if maximum > 4 {
+        if maximum > 10 {
             return Err(Error::InvalidArgument);
         }
         self.maximum_sessions = maximum;

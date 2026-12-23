@@ -15,6 +15,7 @@ pub mod device {
         pub os: i32,
         pub temporary_until_ms: Option<i64>,
         pub temporary_connected: bool,
+        pub terminal_limit: i32,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}

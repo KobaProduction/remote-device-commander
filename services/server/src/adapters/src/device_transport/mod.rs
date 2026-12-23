@@ -18,6 +18,7 @@ pub use tls::tls_config_from_pem;
 pub use wss::serve_wss;
 
 use crate::live_routes::LiveRoutes;
+use rdc_server_application::DeviceRegistry;
 use rdc_protocol_wire::v1;
 use rdc_server_application::routing::{ConnectionLease, ConnectionLifecycle};
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -99,6 +100,7 @@ pub struct TransportState {
     handler: Arc<dyn FrameHandler>,
     data: Arc<DataChannelAdmissions>,
     policy: TransportPolicy,
+    terminal_limits: Option<Arc<dyn DeviceRegistry>>,
     pairing: Option<Arc<crate::pairing::PairingHub>>,
 }
 impl TransportState {
@@ -142,13 +144,20 @@ impl TransportState {
         data: Arc<DataChannelAdmissions>,
         pairing: Option<Arc<crate::pairing::PairingHub>>,
     ) -> Arc<Self> {
-        Arc::new(Self {
-            lifecycle,
-            routes,
-            handler,
-            data,
-            policy,
-            pairing,
-        })
+        Self::with_device_limits(lifecycle, routes, handler, policy, data, pairing, None)
+    }
+
+    /// Use the same durable device settings for handshake negotiation.
+    #[must_use]
+    pub fn with_device_limits(
+        lifecycle: Arc<ConnectionLifecycle>,
+        routes: Arc<LiveRoutes>,
+        handler: Arc<dyn FrameHandler>,
+        policy: TransportPolicy,
+        data: Arc<DataChannelAdmissions>,
+        pairing: Option<Arc<crate::pairing::PairingHub>>,
+        terminal_limits: Option<Arc<dyn DeviceRegistry>>,
+    ) -> Arc<Self> {
+        Arc::new(Self { lifecycle, routes, handler, data, policy, pairing, terminal_limits })
     }
 }

@@ -34,6 +34,7 @@ function signIn(): void {
     <p class="eyebrow">Account access</p>
     <h2 id="account-heading" class="mt-2">Sign in to Remote Device Commander</h2>
     <p class="muted text-sm">Choose an account at your identity provider to access your authorized devices. Your credentials stay with your identity provider.</p>
+    <p v-if="account.expired" role="alert" class="my-4 text-sm text-destructive">Your session has expired. Sign in again.</p>
     <div v-if="failureText && state.kind !== 'unconfigured'" role="alert" class="my-4 rounded-md border border-border bg-background p-3 text-left text-sm">
       <p class="font-semibold text-destructive">Sign-in could not be completed</p>
       <p class="muted">{{ failureText }}</p>

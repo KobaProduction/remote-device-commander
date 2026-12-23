@@ -2,7 +2,11 @@
 // biome-ignore lint/correctness/noNodejsModules: Owned loopback servers exercise real Fetch redirect behavior.
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createSameOriginFetch } from "./transport.ts";
+import {
+  advanceAuthorizationEpoch,
+  createSameOriginFetch,
+  onUnauthorized,
+} from "./transport.ts";
 
 async function listen(server: Server): Promise<string> {
   await new Promise<void>((resolve, reject) => {
@@ -35,9 +39,12 @@ async function close(server: Server): Promise<void> {
 }
 
 const ORIGIN = "http://127.0.0.1:5173";
+let unsubscribe: (() => void) | null = null;
 describe("same-origin browser transport", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    unsubscribe?.();
+    unsubscribe = null;
   });
   it("sends HttpOnly-session cookies through same-origin credentials", async () => {
     const sent: Request[] = [];
@@ -52,6 +59,43 @@ describe("same-origin browser transport", () => {
       new Request(`${ORIGIN}/api/v1/devices`, { credentials: "omit" }),
     );
     expect(sent[0]?.credentials).toBe("same-origin");
+  });
+  it("notifies the application only for a confirmed unauthorized response", async () => {
+    const expired = vi.fn();
+    unsubscribe = onUnauthorized(expired);
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response(null, { status: 503 }))
+        .mockResolvedValueOnce(new Response(null, { status: 401 })),
+    );
+    const fetch = createSameOriginFetch(ORIGIN);
+    await fetch(new Request(`${ORIGIN}/api/v1/devices`));
+    expect(expired).not.toHaveBeenCalled();
+    await fetch(new Request(`${ORIGIN}/api/v1/devices`));
+    expect(expired).toHaveBeenCalledOnce();
+  });
+  it("ignores a previous identity's late unauthorized response", async () => {
+    const expired = vi.fn();
+    unsubscribe = onUnauthorized(expired);
+    let complete: ((response: Response) => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(
+        () =>
+          new Promise<Response>((resolve) => {
+            complete = resolve;
+          }),
+      ),
+    );
+    const request = createSameOriginFetch(ORIGIN)(
+      new Request(`${ORIGIN}/api/v1/devices`),
+    );
+    advanceAuthorizationEpoch();
+    complete?.(new Response(null, { status: 401 }));
+    await request;
+    expect(expired).not.toHaveBeenCalled();
   });
   it("rejects another origin before any network I/O", async () => {
     const fetch = vi.fn();

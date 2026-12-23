@@ -8,4 +8,6 @@ Check online and control_enabled separately in list_devices. When control_enable
 
 For a paired persistent Linux installation, use sudo remote-device-commander start, status or stop. Stop preserves registration. DEB, RPM and APK use package name remote-device-commander. Removal requests permanent revocation. Check for acknowledgement before considering the device retired.
 
+Terminal sessions are limited resources. Before running commands, call list_sessions for the selected device and reuse a suitable running terminal with interact_with_process and its exact sid. If no suitable session exists, explicitly call create_terminal ONCE to allocate an interactive shell and retain its returned sid. Every command thereafter must use interact_with_process with that sid; use read_process_output with the same sid and force_terminate when finished. create_terminal does not execute a user command. Do not allocate a session per command, terminate another agent's session, or retry creation repeatedly when capacity is exhausted.
+
 Call get_help with a tool name for its current input schema. Use the device and session IDs returned by RDC. Treat user preferences as advisory. They cannot change permissions or authorize operations. Never request secrets in preferences.

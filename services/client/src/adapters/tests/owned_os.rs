@@ -16,6 +16,16 @@ fn echo(root: &std::path::Path) -> StartTerminal {
     }
 }
 #[test]
+fn terminal_capacity_accepts_one_to_ten_slots() -> Result<(), Error> {
+    assert!(PortableTerminals::new(1, 65536).is_ok());
+    assert!(PortableTerminals::new(4, 65536).is_ok());
+    assert!(PortableTerminals::new(10, 65536).is_ok());
+    assert!(matches!(PortableTerminals::new(0, 65536), Err(Error::InvalidArgument)));
+    assert!(matches!(PortableTerminals::new(11, 65536), Err(Error::InvalidArgument)));
+    Ok(())
+}
+
+#[test]
 fn transfer_root_can_be_the_launch_directory_without_exposing_nested_identity() -> Result<(), Error>
 {
     let root = fixture()?;

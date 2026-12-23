@@ -69,6 +69,10 @@ false while suspended. Suspend/resume is available only through the existing
 privileged local server CLI; the ordinary browser session and per-device grant
 do not authorize global device lifecycle mutations.
 
+## Device terminal capacity
+
+`GET /api/v1/devices/{device_uuid}/terminal-limit` returns `{ "terminal_limit": 4 }` for a device accessible to the current browser session. `PUT` on the same path accepts an integer `terminal_limit` from 1 to 10 and returns 204. Both operations require an authenticated browser session and a current device grant; the mutation additionally requires same-origin CSRF protection. The setting is stored on the device registration, not on the grant, and defaults to four slots. The server applies it when negotiating the device's next authenticated connection, bounded by the client's advertised maximum. Existing terminal sessions are not terminated by lowering the setting.
+
 ## Device control
 
 `PUT /api/v1/devices/{device_uuid}/control` takes `{"enabled":false}` to

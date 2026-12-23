@@ -151,6 +151,19 @@ mod tests {
     }
 
     #[test]
+    fn device_capacity_can_negotiate_one_or_ten_slots() {
+        let (mut frame, device) = fixture();
+        if let Some(v1::envelope::Payload::ClientHello(hello)) = &mut frame.payload {
+            hello.limits.as_mut().unwrap().max_terminals = 10;
+        }
+        let mut policy = TransportPolicy::default();
+        policy.limits.max_terminals = 10;
+        assert_eq!(establish(&frame, device, &policy).unwrap().limits.max_terminals, 10);
+        policy.limits.max_terminals = 1;
+        assert_eq!(establish(&frame, device, &policy).unwrap().limits.max_terminals, 1);
+    }
+
+    #[test]
     fn limits_are_downward_negotiated() {
         let (frame, device) = fixture();
         let mut policy = TransportPolicy::default();

@@ -129,7 +129,7 @@ async fn initialize_requires_auth_and_enables_mcp_tools() -> Result<(), Box<dyn 
     );
     for (name, args, expected) in [
         ("read_skill_first", json!({}), "docs/installation.md"),
-        ("get_help", json!({"tool":"start_process"}), "command"),
+        ("get_help", json!({"tool":"create_terminal"}), "device_id"),
         ("get_help", json!({"tool":"fake_tool"}), "INVALID_ARGUMENT"),
     ] {
         let (_, reply) = invoke(
@@ -168,7 +168,7 @@ async fn tool_discovery_and_denial_are_real_mcp_messages() -> Result<(), Box<dyn
     assert_eq!(names.len(), 14, "keep the console-first surface small");
     for required in [
         "list_devices",
-        "start_process",
+        "create_terminal",
         "read_process_output",
         "interact_with_process",
         "list_sessions",
@@ -189,10 +189,10 @@ async fn tool_discovery_and_denial_are_real_mcp_messages() -> Result<(), Box<dyn
         json!({
             "jsonrpc":"2.0","id":3,"method":"tools/call",
             "params":{
-                "name":"start_process",
+                "name":"create_terminal",
                 "arguments":{
                     "device_id":"00000000-0000-0000-0000-000000000001",
-                    "command":"printf should-not-run"
+
                 }
             }
         }),
@@ -228,8 +228,8 @@ async fn actual_mcp_history_is_durable_scoped_and_payload_free()
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(invoke(app.clone(), list, true).await?.0, StatusCode::OK);
-    let denial = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"start_process",
-        "arguments":{"device_id":"00000000-0000-4000-8000-000000000001","command":"private-command-marker"}}});
+    let denial = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"create_terminal",
+        "arguments":{"device_id":"00000000-0000-4000-8000-000000000001"}}});
     let (_, reply) = invoke(app, denial, true).await?;
     assert_eq!(reply["result"]["isError"], true);
     let actor = PrincipalRef::new("test-issuer".into(), "test-subject".into())?;
@@ -517,7 +517,7 @@ async fn official_mcp_sdk_client_connects_and_discovers_real_tools()
     .await??;
     let listed = tokio::time::timeout(Duration::from_secs(8), client.list_tools(None)).await??;
     assert!(listed.tools.iter().any(|tool| tool.name == "proxy_open"));
-    assert!(listed.tools.iter().any(|tool| tool.name == "start_process"));
+    assert!(listed.tools.iter().any(|tool| tool.name == "create_terminal"));
     client.cancel().await?;
     server.abort();
     let _ = server.await;
@@ -769,17 +769,16 @@ mod sdk_gateway {
         let listed =
             tokio::time::timeout(Duration::from_secs(10), client.list_tools(None)).await??;
         assert!(listed.tools.iter().any(|tool| tool.name == "proxy_open"));
-        assert!(listed.tools.iter().any(|tool| tool.name == "start_process"));
+        assert!(listed.tools.iter().any(|tool| tool.name == "create_terminal"));
         // Real SDK tools/call also traverses Gateway. The remote MCP server
         // does not grant any device, so the command must not run.
         let args = serde_json::json!({
             "device_id": DEVICE,
-            "command": "printf this-command-must-not-run",
         });
         let called = tokio::time::timeout(
             Duration::from_secs(10),
             client.call_tool(
-                CallToolRequestParams::new("start_process")
+                CallToolRequestParams::new("create_terminal")
                     .with_arguments(args.as_object().ok_or("invalid tool arguments")?.clone()),
             ),
         )
@@ -886,16 +885,15 @@ mod sdk_gateway {
         .await??;
         let tools =
             tokio::time::timeout(Duration::from_secs(15), client.list_tools(None)).await??;
-        assert!(tools.tools.iter().any(|tool| tool.name == "start_process"));
+        assert!(tools.tools.iter().any(|tool| tool.name == "create_terminal"));
         assert!(tools.tools.iter().any(|tool| tool.name == "proxy_open"));
         let args = serde_json::json!({
             "device_id": DEVICE,
-            "command": "printf must-not-run",
         });
         let denied = tokio::time::timeout(
             Duration::from_secs(15),
             client.call_tool(
-                CallToolRequestParams::new("start_process")
+                CallToolRequestParams::new("create_terminal")
                     .with_arguments(args.as_object().ok_or("bad test args")?.clone()),
             ),
         )

@@ -310,14 +310,15 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
         result = configured_browser(clock, oidc_config) => result?,
         signal = shutdown_signal() => return Ok(signal?),
     };
-    let pairing = configured_pairing(commands, registry, routes.clone(), browser.is_some());
-    let transport = TransportState::with_data_and_pairing(
+    let pairing = configured_pairing(commands, registry.clone(), routes.clone(), browser.is_some());
+    let transport = TransportState::with_device_limits(
         lifecycle,
         routes,
         gateway,
         TransportPolicy::default(),
         data,
         pairing.clone(),
+        Some(registry),
     );
     let state = HttpState::new(inventory.clone(), credential.clone())
         .with_terminals(terminals)

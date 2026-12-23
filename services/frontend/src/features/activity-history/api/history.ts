@@ -23,6 +23,7 @@ const kinds = new Set([
   "access.unlinked",
   "mcp.list_devices",
   "mcp.start_process",
+  "mcp.create_terminal",
   "mcp.read_process_output",
   "mcp.interact_with_process",
   "mcp.list_sessions",

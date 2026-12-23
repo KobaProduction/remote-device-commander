@@ -11,6 +11,7 @@ import { Button } from "@/shared/ui/button/index.ts";
 import { Pagination } from "@/shared/ui/pagination/index.ts";
 
 import DeviceControl from "./DeviceControl.vue";
+import TerminalLimit from "./TerminalLimit.vue";
 
 const props = defineProps<{ loginError?: unknown; pairing?: unknown }>();
 const router = useRouter();
@@ -54,23 +55,10 @@ function showActivity(device: { id: string; label: string } | null): void {
   view.value = "activity";
 }
 onMounted(() => inventory.first());
-watch(() => account.state.kind, (kind, previous) => {
-  if (previous === "authenticated" && kind !== "authenticated") {
-    inventory.clear();
-    pairingNotice.value = "";
-    clearPairingLink();
-    linkCode.value = null;
-    manualPairingId.value = null;
-    view.value = "devices";
-    selected.value = null;
-  }
+onBeforeUnmount(() => {
+  inventory.clear();
+  clearPairingLink();
 });
-watch(() => inventory.status, status => {
-  if (status === "unauthorized" && account.state.kind === "authenticated") {
-    account.state = { kind: "unauthenticated" };
-  }
-});
-onBeforeUnmount(() => inventory.clear());
 </script>
 
 <template>
@@ -102,10 +90,11 @@ onBeforeUnmount(() => inventory.clear());
         <h2>{{ inventory.total === "0" ? "No devices available" : "No devices on this page" }}</h2><p>Start a client on your device to register it, or refresh the inventory.</p>
       </div>
       <Pagination v-if="inventory.status === 'ready'" :page="inventory.page" :size="inventory.pageSize" :total="inventory.total" :has-next="inventory.nextCursor !== null" :busy="false" @previous="inventory.previous()" @next="inventory.next()" @resize="inventory.resize($event)" />
-      <div v-if="inventory.devices.length > 0" class="device-grid">
+      <div v-if="account.state.kind === 'authenticated' && inventory.status === 'ready' && inventory.devices.length > 0" class="device-grid">
         <DeviceCard v-for="device in inventory.devices" :key="device.id" :device="device">
           <template v-if="csrfToken" #control>
             <DeviceControl :device-id="device.id" :label="device.label" :enabled="device.controlEnabled" :csrf-token="csrfToken" @changed="inventory.setControl(device.id, $event)" />
+            <TerminalLimit :device-id="device.id" :csrf-token="csrfToken" />
           </template>
           <div v-if="csrfToken" class="device-actions">
             <Button type="button" size="sm" variant="outline" @click="showActivity(device)">Activity</Button>
