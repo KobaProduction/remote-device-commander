@@ -23,6 +23,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24.19.0
+      - name: Restore Rust quality cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            services/server -> target
+            services/client -> target
+            shared/protocol/wire -> target
+            tools/architecture-check -> target
+          shared-key: quality
+          cache-targets: true
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable' }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0

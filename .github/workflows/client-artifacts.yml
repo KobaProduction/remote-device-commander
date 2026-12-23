@@ -64,6 +64,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24.19.0
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services/client -> target
+          shared-key: release-${{ matrix.target }}
+          cache-targets: true
+          cache-on-failure: true
       - name: Select release version
         shell: bash
         env:
@@ -73,6 +80,12 @@ jobs:
           version=$(node scripts/client-release.mjs version "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$STABLE_VERSION")
           echo "RDC_BUILD_VERSION=$version" >> "$GITHUB_ENV"
           if [[ "$GITHUB_REF" == refs/heads/stable ]]; then echo "RDC_RELEASE_CHANNEL=stable" >> "$GITHUB_ENV"; else echo "RDC_RELEASE_CHANNEL=nightly" >> "$GITHUB_ENV"; fi
+      - name: Restore pinned cross tool
+        if: matrix.execution == 'emulated'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cross
+          key: cross-0.2.5-${{ runner.os }}-${{ runner.arch }}
       - name: Provision isolated build and packaging tools
         shell: bash
         run: |
@@ -84,7 +97,10 @@ jobs:
             sudo update-binfmts --enable qemu-arm
             grep -q '^enabled$' /proc/sys/fs/binfmt_misc/qemu-arm
             grep -Eq '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-arm
-            cargo +1.95.0 install --locked cross --version 0.2.5
+            if ! command -v cross >/dev/null 2>&1; then
+              cargo +1.95.0 install --locked cross --version 0.2.5
+            fi
+            cross --version | grep -Eq '^cross 0\.2\.5($|[[:space:]])'
           fi
           cd services/client
           rustup target add "$TARGET"
@@ -264,6 +280,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24.19.0
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services/client -> target
+          shared-key: release-${{ matrix.target }}
+          cache-targets: true
+          cache-on-failure: true
       - name: Select release version
         shell: pwsh
         env:
