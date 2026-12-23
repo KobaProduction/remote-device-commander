@@ -62,9 +62,10 @@ for spec in \
             test "$(stat -c "%U:%G:%a" /var/lib/remote-device-commander)" = root:root:700
             test ! -e /var/lib/remote-device-commander/device.key
             test ! -e /run/openrc/started/remote-device-commander
-            for entry in /etc/runlevels/*/remote-device-commander; do
-                test ! -e "$entry" && test ! -L "$entry" || exit 1
-            done
+            # Fresh installation enables the service for the next boot but
+            # must not start or enroll it during the package transaction.
+            test -L /etc/runlevels/default/remote-device-commander
+            test "$(readlink -f /etc/runlevels/default/remote-device-commander)" = /etc/init.d/remote-device-commander
             install -m600 -o root -g root /dev/null /var/lib/remote-device-commander/device.key
             printf synthetic-signing-fixture > /var/lib/remote-device-commander/device.key
             test -x /usr/bin/remote-device-commander
