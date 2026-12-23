@@ -89,10 +89,10 @@ rdc_connect() (
         # Keep redirected output and CI logs clean; errors remain visible.
         if [ -t 2 ]; then
             curl -fL --show-error --proto '=https' --proto-redir '=https' \
-                --connect-timeout 15 --max-time 300 --retry 2 --retry-max-time 360 "$@"
+                --connect-timeout 8 --max-time 300 --retry 6 --retry-all-errors --retry-delay 2 --retry-max-time 360 "$@"
         else
             curl -fLsS --proto '=https' --proto-redir '=https' \
-                --connect-timeout 15 --max-time 300 --retry 2 --retry-max-time 360 "$@"
+                --connect-timeout 8 --max-time 300 --retry 6 --retry-all-errors --retry-delay 2 --retry-max-time 360 "$@"
         fi
     }
     # Called by the signal traps below, not by a direct function call.

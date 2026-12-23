@@ -276,12 +276,16 @@ fn empty_profile(directory: &Path, override_root: Option<&Path>) -> Result<bool,
         if entry.file_name() == "runtime.lock" {
             continue;
         }
-        #[cfg(windows)]
         if entry
             .file_name()
             .to_str()
             .and_then(|name| name.strip_prefix("device.revoked."))
-            .is_some_and(|id| super::wire_terminal::parse_device_uuid(id).is_ok())
+            .is_some_and(|suffix| {
+                super::wire_terminal::parse_device_uuid(suffix).is_ok()
+                    || (cfg!(unix)
+                        && suffix.len() == 8
+                        && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+            })
         {
             checked_path(&entry.path(), false, true)?;
             continue;
@@ -487,6 +491,40 @@ pub(super) fn manage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn revoked_linux_identity_does_not_block_fresh_registration() -> Result<(), Error> {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let root = std::env::temp_dir().join(format!("rdc-revoked-profile-{}", std::process::id()));
+        let directory = root.join("profile");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&directory)
+            .map_err(|_| Error::Io)?;
+        let files = directory.join("files");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&files)
+            .map_err(|_| Error::Io)?;
+        let archived = directory.join("device.revoked.A1b2C3d4");
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&archived)
+            .map_err(|_| Error::Io)?;
+        let result = (|| {
+            assert!(empty_profile(&directory, Some(&files))?);
+            fs::write(directory.join("unexpected.txt"), b"not an identity")
+                .map_err(|_| Error::Io)?;
+            assert!(!empty_profile(&directory, Some(&files))?);
+            Ok(())
+        })();
+        fs::remove_dir_all(&root).map_err(|_| Error::Io)?;
+        result
+    }
 
     #[test]
     fn interactive_server_origin_accepts_https_and_rejects_bad_input() {
