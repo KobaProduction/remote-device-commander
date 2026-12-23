@@ -85,8 +85,15 @@ rdc_connect() (
     }
     trap cleanup EXIT
     download() {
-        curl -fL --progress-bar --show-error --proto '=https' --proto-redir '=https' \
-            --connect-timeout 15 --max-time 300 --retry 2 --retry-max-time 360 "$@"
+        # Curl's native transfer meter reports percent, bytes, speed and ETA.
+        # Keep redirected output and CI logs clean; errors remain visible.
+        if [ -t 2 ]; then
+            curl -fL --show-error --proto '=https' --proto-redir '=https' \
+                --connect-timeout 15 --max-time 300 --retry 2 --retry-max-time 360 "$@"
+        else
+            curl -fLsS --proto '=https' --proto-redir '=https' \
+                --connect-timeout 15 --max-time 300 --retry 2 --retry-max-time 360 "$@"
+        fi
     }
     # Called by the signal traps below, not by a direct function call.
     # shellcheck disable=SC2329
