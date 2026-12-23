@@ -9,7 +9,15 @@ const SCRIPT = resolve(import.meta.dirname, 'resolve-client-stable-version.sh');
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'rdc-stable-admit-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  // Git exports repository-local variables to push hooks. Fixtures must not
+  // inherit them or their commands can mutate the repository being pushed.
+  const fixtureEnv = { ...process.env };
+  for (const key of Object.keys(fixtureEnv)) {
+    if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX)$/.test(key)) {
+      delete fixtureEnv[key];
+    }
+  }
+  const git = (...args) => execFileSync('git', args, { cwd: root, env: fixtureEnv, encoding: 'utf8' }).trim();
   git('init', '-q');
   git('config', 'user.name', 'Test');
   git('config', 'user.email', 'test@example.invalid');
@@ -45,7 +53,7 @@ fi
   const output = join(root, 'output');
   function run(overrides = {}) {
     writeFileSync(output, '');
-    const env = { ...process.env, PATH: bin + delimiter + process.env.PATH,
+    const env = { ...fixtureEnv, PATH: bin + delimiter + fixtureEnv.PATH,
       GITHUB_REF: 'refs/heads/stable', GITHUB_EVENT_NAME: 'push',
       GITHUB_REPOSITORY: 'KobaProduction/remote-device-commander',
       GITHUB_SHA: head, GITHUB_OUTPUT: output, MOCK_CANDIDATE: candidate,
