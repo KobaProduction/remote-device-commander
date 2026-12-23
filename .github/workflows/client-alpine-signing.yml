@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   sign:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/stable' && inputs.require_signature)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release

@@ -282,15 +282,19 @@ Publication uploads and checks all version-qualified assets before updating
 `latest.txt` (asset prefix and run number). Older completed builds cannot
 move the pointer backwards. Retain the current and previous prefix for
 in-flight downloads. A failed build never replaces the successful pointer.
-Nightly is never marked GitHub Latest, never updates a stable tag, and is
-not an independently accepted stable release. Stable publication is an
-explicit separate operation: run the Stable workflow on main with a numeric
-`MAJOR.MINOR.PATCH` version. It rebuilds and tests all targets, requires
-protected APK signing and creates a new `vMAJOR.MINOR.PATCH` non-prerelease.
-Existing stable tags and releases cannot be overwritten. Build metadata
-retains the commit; package numeric versions are chosen explicitly and are
-not guaranteed to upgrade from a higher-numbered Nightly. No automatic
-stable promotion is configured.
+Nightly is never marked GitHub Latest and never updates a Stable tag. Stable
+publication is triggered by a push to the protected `stable` branch, normally
+a reviewed merge from `main`. Admission requires the latest successful Nightly
+candidate to have exactly the same Git tree as the Stable commit. The numeric
+`MAJOR.MINOR.PATCH` version is taken from that Nightly candidate, so the two
+channels have matching numeric versions; build metadata identifies their
+respective commits. Nightly increments the patch component using its workflow
+run number. Stable rebuilds and tests all targets, requires protected APK
+signing, and publishes a new immutable `vMAJOR.MINOR.PATCH` non-prerelease.
+Stable versions must advance and existing tags cannot be overwritten. A
+nonidentical tree, an unsuccessful Nightly or an unverified signature blocks
+promotion. Branch protection and required review/checks are configured in
+GitHub repository settings, not by the workflow itself.
 
 The hosted `/downloads` route selects GitHub Latest (Stable); `/downloads/nightly`
 selects the rolling prerelease. The `/scripts/connect.sh` Linux launcher defaults
