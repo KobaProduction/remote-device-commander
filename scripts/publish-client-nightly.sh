@@ -110,7 +110,7 @@ curl -fL --progress-bar --connect-timeout 15 --max-time 60 https://remote-device
 
 Current asset prefix: \`$prefix-\`. The catalog, SHA256SUMS, build evidence, portable binaries and DEB/RPM/APK/MSI packages use this prefix. $alpine_note No Authenticode or whole-manifest signature is claimed. ARMv7 execution is emulated in CI. Installation and account pairing are separate.
 
-Stable releases are published separately and explicitly.
+Stable releases are promoted automatically from matching tested trees on the protected stable branch.
 EOF
 gh release edit nightly --draft=false --prerelease --latest=false --title "RDC Nightly $version" --notes-file "$tmp/notes"
 

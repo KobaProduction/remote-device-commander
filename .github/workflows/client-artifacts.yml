@@ -1,6 +1,6 @@
 name: Nightly
 
-# Main pushes publish Nightly. Stable calls the same verified matrix explicitly.
+# Main pushes publish Nightly. Protected stable promotions rebuild the exact Nightly version.
 on:
   push:
     branches: [main]
@@ -69,7 +69,7 @@ jobs:
         env:
           STABLE_VERSION: ${{ inputs.stable_version }}
         run: |
-          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == refs/heads/stable ]]
           version=$(node scripts/client-release.mjs version "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$STABLE_VERSION")
           echo "RDC_BUILD_VERSION=$version" >> "$GITHUB_ENV"
       - name: Provision isolated build and packaging tools
@@ -268,7 +268,7 @@ jobs:
         env:
           STABLE_VERSION: ${{ inputs.stable_version }}
         run: |
-          if ($env:GITHUB_REF -ne "refs/heads/main") { throw "Releases require main" }
+          if ($env:GITHUB_REF -notin @("refs/heads/main", "refs/heads/stable")) { throw "Unexpected release branch" }
           $version = node scripts/client-release.mjs version $env:GITHUB_RUN_NUMBER $env:GITHUB_SHA "$env:STABLE_VERSION"
           if ($LASTEXITCODE -ne 0) { throw "Release version generation failed" }
           "RDC_BUILD_VERSION=$version" >> $env:GITHUB_ENV
@@ -490,7 +490,7 @@ jobs:
           bash scripts/publish-client-nightly.sh nightly "$GITHUB_RUN_NUMBER"
 
   publish-stable:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.stable_version != ''
+    if: github.event_name == 'push' && github.ref == 'refs/heads/stable' && inputs.stable_version != ''
     needs: [bundle, sign]
     runs-on: ubuntu-24.04
     timeout-minutes: 10

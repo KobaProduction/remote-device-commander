@@ -16,7 +16,7 @@ function remoteFixture(t, root, channel) {
   const env = { ...process.env, PATH: bin + delimiter + process.env.PATH,
     RDC_FIXTURE_REMOTE: remote, RDC_FIXTURE_NODE: process.execPath,
     RDC_FIXTURE_GH: join(ROOT, 'scripts/client-publication-fixture.mjs'), RDC_FIXTURE_CHANNEL: channel,
-    GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: channel === 'nightly' ? 'push' : 'workflow_dispatch',
+    GITHUB_REF: channel === 'nightly' ? 'refs/heads/main' : 'refs/heads/stable', GITHUB_EVENT_NAME: 'push',
     GITHUB_REPOSITORY: 'KobaProduction/remote-device-commander' };
   const release = join(remote, 'release.json'), tag = join(remote, 'tag');
   return { env, assets, release, tag };
@@ -70,19 +70,19 @@ function stableFixture(t) {
   const f = signedFixture(t);
   prepareRelease(f.candidate, f.signed, f.output, COMMIT, FINGERPRINT, '0.1.0');
   const remote = remoteFixture(t, f.root, 'stable');
-  function publish(event = 'workflow_dispatch') {
+  function publish(event = 'push') {
     return spawnSync('bash', [join(ROOT, 'scripts/publish-client-stable.sh'), f.output, '0.1.0'],
       { env: { ...remote.env, GITHUB_SHA: COMMIT, GITHUB_EVENT_NAME: event }, encoding: 'utf8', timeout: 30000 });
   }
   return { ...remote, publish };
 }
-test('explicit Stable publish and immutable tags/releases', t => {
+test('stable branch publish and immutable tags/releases', t => {
   const f = stableFixture(t); pass(f.publish());
   const state = read(f.release); assert.equal(JSON.parse(state).isDraft, false); assert.equal(read(f.tag), COMMIT);
   fail(f.publish()); assert.equal(read(f.release), state);
 });
-test('push cannot publish Stable', t => {
-  const f = stableFixture(t); fail(f.publish('push')); assert.ok(!existsSync(f.release));
+test('manual dispatch cannot publish Stable', t => {
+  const f = stableFixture(t); fail(f.publish('workflow_dispatch')); assert.ok(!existsSync(f.release));
 });
 test('existing tag blocks Stable', t => {
   const f = stableFixture(t); put(f.tag, 'b'.repeat(40)); fail(f.publish());

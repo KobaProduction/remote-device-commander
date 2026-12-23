@@ -1,19 +1,24 @@
 name: Stable
 
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: Explicit stable version (MAJOR.MINOR.PATCH)
-        required: true
-        type: string
+  push:
+    branches: [stable]
 
 permissions:
   contents: read
 
+concurrency:
+  group: rdc-stable-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   admit:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,13 +26,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24.19.0
-      - name: Validate explicit release request
-        shell: bash
+      - name: Resolve verified Nightly version for exact Stable commit
+        id: version
         env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          [[ "$GITHUB_REF" == refs/heads/main && -n "$VERSION" ]]
-          node scripts/client-release.mjs version "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$VERSION"
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/resolve-client-stable-version.sh
   release:
     needs: admit
     uses: ./.github/workflows/client-artifacts.yml
@@ -37,4 +40,4 @@ jobs:
       contents: write
       actions: read
     with:
-      stable_version: ${{ inputs.version }}
+      stable_version: ${{ needs.admit.outputs.version }}

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Explicit stable publication. Never change a published tag or a Nightly asset.
+# Protected stable-branch promotion. Never change a published tag or a Nightly asset.
 set -euo pipefail
 
 [[ $# == 2 ]] || { echo "usage: $0 VERIFIED_ASSETS VERSION" >&2; exit 2; }
 source_dir=$(realpath -- "$1")
 version=$2
-[[ "${GITHUB_REF:-}" == refs/heads/main && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]]
+[[ "${GITHUB_REF:-}" == refs/heads/stable && "${GITHUB_EVENT_NAME:-}" == push ]]
 [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
 [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
 tag="v$version"
