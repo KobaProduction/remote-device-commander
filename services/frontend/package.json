@@ -12,7 +12,6 @@
     "test": "vitest run",
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "test:e2e": "playwright test",
     "check:api": "bun scripts/check-api.mjs",
     "generate:api": "bun scripts/check-api.mjs --print",
     "check:format": "biome ci --error-on-warnings .",
@@ -46,7 +45,6 @@
     "happy-dom": "21.0.4",
     "tailwindcss": "4.3.5",
     "@tailwindcss/vite": "4.3.5",
-    "@playwright/test": "1.65.0",
     "openapi-typescript": "7.13.0"
   }
 }

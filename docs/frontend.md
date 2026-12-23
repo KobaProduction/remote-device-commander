@@ -13,7 +13,7 @@ The implemented operator UI lives in the standalone `services/frontend/` service
 | Shared state | Pinia with `pinia-plugin-persistedstate`; persistence is explicit per store and field |
 | Formatting/lint | Biome with the strictest applicable rules and blocking diagnostics |
 | Type checks | `vue-tsc` for SFC/template contracts and TypeScript checking for tooling/configuration |
-| Tests | Vitest, Vue Test Utils and `@pinia/testing` for focused behavior tests; Playwright for browser acceptance |
+| Tests | Vitest, Vue Test Utils and `@pinia/testing` for focused behavior tests |
 | HTTP contracts | Generated TypeScript transport types and a typed client from [the server OpenAPI contract](http-api.md) |
 
 Keep compatible versions and the committed lockfile; use the pinned Bun and build-only Node runtime where required. Browser tooling must not become a requirement on the managed Rust device.

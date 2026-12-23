@@ -1,6 +1,7 @@
 //! `SeaORM` registry/access adapter with `SQLite` default and optional `PostgreSQL`.
 mod activity;
 mod crypto;
+mod device_metadata_migration;
 mod entities;
 mod guidance;
 mod migrations;
@@ -114,6 +115,56 @@ impl SeaRegistry {
     }
 }
 impl DeviceRegistry for SeaRegistry {
+    fn client_metadata(
+        &self,
+        device_uuid: DeviceUuid,
+    ) -> PortFuture<'_, (Option<String>, Option<String>)> {
+        Box::pin(async move {
+            let row = device::Entity::find_by_id(device_uuid.value().to_string())
+                .filter(temporary::visible()?)
+                .one(&self.db)
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            Ok(row.map_or((None, None), |row| {
+                (row.client_version, row.release_channel)
+            }))
+        })
+    }
+
+    fn record_client_version<'a>(
+        &'a self,
+        device_uuid: DeviceUuid,
+        version: &'a str,
+        channel: &'a str,
+    ) -> PortFuture<'a, ()> {
+        Box::pin(async move {
+            if version.is_empty() || version.len() > 64 || version.chars().any(char::is_control) {
+                return Err(UseCaseError::InvalidInput);
+            }
+            if !matches!(channel, "" | "stable" | "nightly") {
+                return Err(UseCaseError::InvalidInput);
+            }
+            let changed = device::Entity::update_many()
+                .col_expr(device::Column::ClientVersion, Expr::value(version))
+                .col_expr(
+                    device::Column::ReleaseChannel,
+                    Expr::value(if channel.is_empty() {
+                        None
+                    } else {
+                        Some(channel)
+                    }),
+                )
+                .filter(device::Column::DeviceUuid.eq(device_uuid.value().to_string()))
+                .filter(temporary::visible()?)
+                .exec(&self.db)
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?;
+            if changed.rows_affected == 0 {
+                return Err(UseCaseError::NotFound);
+            }
+            Ok(())
+        })
+    }
     fn terminal_limit(&self, device_uuid: DeviceUuid) -> PortFuture<'_, Option<u8>> {
         Box::pin(async move {
             let record = device::Entity::find_by_id(device_uuid.value().to_string())
@@ -173,6 +224,59 @@ impl DeviceRegistry for SeaRegistry {
     }
 }
 impl AccessGrantRepository for SeaRegistry {
+    fn alias<'a>(
+        &'a self,
+        principal: &'a PrincipalRef,
+        device: DeviceUuid,
+    ) -> PortFuture<'a, Option<String>> {
+        Box::pin(async move {
+            Ok(grant::Entity::find()
+                .filter(grant::Column::Issuer.eq(principal.issuer()))
+                .filter(grant::Column::Subject.eq(principal.subject()))
+                .filter(grant::Column::DeviceUuid.eq(device.value().to_string()))
+                .filter(grant::Column::Active.eq(true))
+                .one(&self.db)
+                .await
+                .map_err(|_| UseCaseError::Unavailable)?
+                .and_then(|row| row.alias))
+        })
+    }
+
+    fn set_alias<'a>(
+        &'a self,
+        principal: &'a PrincipalRef,
+        device: DeviceUuid,
+        alias: &'a str,
+    ) -> PortFuture<'a, ()> {
+        Box::pin(async move {
+            let alias = alias.trim();
+            if alias.is_empty() || alias.len() > 128 || alias.chars().any(char::is_control) {
+                return Err(UseCaseError::InvalidInput);
+            }
+            let result = grant::Entity::update_many()
+                .col_expr(grant::Column::Alias, Expr::value(alias))
+                .col_expr(grant::Column::AliasKey, Expr::value(alias.to_lowercase()))
+                .filter(grant::Column::Issuer.eq(principal.issuer()))
+                .filter(grant::Column::Subject.eq(principal.subject()))
+                .filter(grant::Column::DeviceUuid.eq(device.value().to_string()))
+                .filter(grant::Column::Active.eq(true))
+                .exec(&self.db)
+                .await;
+            match result {
+                Ok(updated) if updated.rows_affected > 0 => Ok(()),
+                Ok(_) => Err(UseCaseError::NotFound),
+                Err(error)
+                    if matches!(
+                        error.sql_err(),
+                        Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
+                    ) =>
+                {
+                    Err(UseCaseError::InvalidInput)
+                }
+                Err(_) => Err(UseCaseError::Unavailable),
+            }
+        })
+    }
     fn count_granted<'a>(&'a self, principal: &'a PrincipalRef) -> PortFuture<'a, u64> {
         use sea_orm::PaginatorTrait;
         Box::pin(async move {
@@ -665,6 +769,8 @@ fn grant_model(
         device_uuid: Set(device_uuid.value().to_string()),
         active: Set(active),
         control_enabled: Set(true),
+        alias: Set(None),
+        alias_key: Set(None),
         relink_allowed: Set(false),
         incarnation: Set(uuid::Uuid::new_v4().to_string()),
     }
@@ -774,6 +880,8 @@ fn encode(
         )?),
         temporary_connected: Set(false),
         terminal_limit: Set(4),
+        client_version: Set(None),
+        release_channel: Set(None),
     })
 }
 async fn write_audit<C: ConnectionTrait>(
@@ -810,6 +918,8 @@ async fn unlink_active_grant<C: ConnectionTrait>(
     let changed = grant::Entity::update_many()
         .col_expr(grant::Column::Active, Expr::value(false))
         .col_expr(grant::Column::RelinkAllowed, Expr::value(true))
+        .col_expr(grant::Column::Alias, Expr::value(Option::<String>::None))
+        .col_expr(grant::Column::AliasKey, Expr::value(Option::<String>::None))
         .col_expr(
             grant::Column::Incarnation,
             Expr::value(uuid::Uuid::new_v4().to_string()),

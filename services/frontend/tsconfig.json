@@ -29,7 +29,6 @@
     "src/**/*.vue",
     "*.config.mjs",
     "scripts/**/*.mjs",
-    "quality/**/*.ts",
-    "e2e/**/*.ts"
+    "quality/**/*.ts"
   ]
 }

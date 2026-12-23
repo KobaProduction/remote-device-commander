@@ -52,6 +52,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/devices/{device_uuid}/alias": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put: operations["setDeviceAlias"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/devices/{device_uuid}/control": {
     parameters: {
       query?: never;
@@ -196,6 +212,9 @@ export interface components {
      * @enum {string}
      */
     ConnectivityDto: "online" | "offline";
+    DeviceAlias: {
+      alias: string;
+    };
     DeviceControl: {
       enabled: boolean;
     };
@@ -210,8 +229,12 @@ export interface components {
     };
     /** @description Credential-free inventory transport representation. */
     DeviceSummary: {
+      /** @description Account-specific device alias, if set. */
+      alias: string | null;
       /** @description Effective capability availability. */
       capabilities: components["schemas"]["CapabilitiesDto"];
+      /** @description Last authenticated client-reported version. */
+      client_version: string | null;
       /** @description Lossless decimal u64, present even when null. */
       connection_generation: string | null;
       /** @description Current connection state. */
@@ -234,6 +257,8 @@ export interface components {
       last_seen_at: string | null;
       /** @description Descriptive platform. */
       platform: components["schemas"]["PlatformDto"];
+      /** @description Explicit release channel, unknown for older clients. */
+      release_channel: string | null;
     };
     DeviceTerminalLimit: {
       /**
@@ -596,6 +621,71 @@ export interface operations {
       cookie?: never;
     };
     requestBody?: never;
+    responses: {
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorEnvelope"];
+        };
+      };
+    };
+  };
+  setDeviceAlias: {
+    parameters: {
+      query?: never;
+      header: {
+        "x-rdc-csrf": string;
+      };
+      path: {
+        device_uuid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DeviceAlias"];
+      };
+    };
     responses: {
       204: {
         headers: {

@@ -246,6 +246,15 @@ pub struct DeviceSummary {
     pub device_uuid: Uuid,
     /// Descriptive label.
     pub label: String,
+    /// Account-specific device alias, if set.
+    #[schema(required = true)]
+    pub alias: Option<String>,
+    /// Last authenticated client-reported version.
+    #[schema(required = true)]
+    pub client_version: Option<String>,
+    /// Explicit release channel, unknown for older clients.
+    #[schema(required = true)]
+    pub release_channel: Option<String>,
     /// Descriptive platform.
     pub platform: PlatformDto,
     /// Approval status.
@@ -279,7 +288,10 @@ impl TryFrom<DeviceView> for DeviceSummary {
             .transpose()?;
         Ok(Self {
             device_uuid: view.device_uuid.value(),
-            label: view.label,
+            label: view.alias.clone().unwrap_or(view.label),
+            alias: view.alias,
+            client_version: view.client_version,
+            release_channel: view.release_channel,
             platform: PlatformDto {
                 os: match view.os {
                     OperatingSystem::Windows => OsDto::Windows,
@@ -1118,6 +1130,33 @@ async fn confirm_pairing(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct DeviceAlias {
+    alias: String,
+}
+
+#[utoipa::path(put, path = "/api/v1/devices/{device_uuid}/alias", operation_id = "setDeviceAlias",
+    params(("device_uuid" = Uuid, Path), ("x-rdc-csrf" = String, Header)),
+    request_body = DeviceAlias,
+    responses((status = 204), (status = 400, body = ErrorEnvelope), (status = 401, body = ErrorEnvelope), (status = 403, body = ErrorEnvelope), (status = 404, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
+    security(("browserCookie" = [])))]
+async fn set_device_alias(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    path: Result<Path<String>, PathRejection>,
+    body: Result<Json<DeviceAlias>, axum::extract::rejection::JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let principal = state.browser_principal(&headers, true)?;
+    let device = DeviceUuid::new(pairing_id(path)?).map_err(|_| ApiError::invalid())?;
+    let Json(body) = body.map_err(|_| ApiError::invalid())?;
+    state
+        .inventory
+        .set_alias(&principal, device, &body.alias)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct DeviceTerminalLimit {
@@ -1307,10 +1346,8 @@ async fn save_guidance(
     Ok(profile(user))
 }
 
-/// Builds actual handlers and derives `OpenAPI` from the same registrations.
-#[must_use = "use the registered router and derived schema"]
-pub fn router(state: HttpState) -> (Router, OpenApi) {
-    let (router, mut api) = OpenApiRouter::<HttpState>::new()
+fn management_routes() -> (Router<HttpState>, OpenApi) {
+    let routes = OpenApiRouter::<HttpState>::new()
         .routes(routes!(list_devices, unlink_all_devices))
         .routes(routes!(recent_activity))
         .routes(routes!(read_guidance, save_guidance))
@@ -1318,14 +1355,25 @@ pub fn router(state: HttpState) -> (Router, OpenApi) {
         .routes(routes!(list_terminals))
         .routes(routes!(get_pairing))
         .routes(routes!(lookup_pairing))
-        .routes(routes!(confirm_pairing))
+        .routes(routes!(confirm_pairing));
+    device_management_routes(routes).split_for_parts()
+}
+
+fn device_management_routes(routes: OpenApiRouter<HttpState>) -> OpenApiRouter<HttpState> {
+    routes
         .routes(routes!(unlink_device))
         .routes(routes!(set_device_control))
+        .routes(routes!(set_device_alias))
         .routes(routes!(
             get_device_terminal_limit,
             set_device_terminal_limit
         ))
-        .split_for_parts();
+}
+
+/// Builds actual handlers and derives `OpenAPI` from the same registrations.
+#[must_use = "use the registered router and derived schema"]
+pub fn router(state: HttpState) -> (Router, OpenApi) {
+    let (router, mut api) = management_routes();
     api.info = utoipa::openapi::Info::new(
         "Remote Device Commander management API",
         env!("CARGO_PKG_VERSION"),

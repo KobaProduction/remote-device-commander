@@ -1,34 +1,39 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { localDateTime } from "@/shared/lib/time/index.ts";
 import type { Device } from "../model/device.ts";
 
 const props = defineProps<{ device: Device }>();
-const capabilities = computed(() => [
-  { label: "Terminal", enabled: props.device.capabilities.terminal },
-  { label: "Files", enabled: props.device.capabilities.files },
-  { label: "HTTP proxy", enabled: props.device.capabilities.proxy },
-]);
+const dialog = ref<HTMLDialogElement | null>(null);
+const opened = ref(false);
 const status = computed(() => props.device.approval === "approved" ? (props.device.online ? "Online" : "Offline") : props.device.approval);
+function openDetails(): void {
+  dialog.value?.showModal();
+  opened.value = true;
+}
+function closeDetails(): void {
+  dialog.value?.close();
+  opened.value = false;
+}
 </script>
 <template>
   <article class="panel device-card">
     <header class="device-card-heading">
-      <div class="min-w-0"><h2>{{ props.device.label }}</h2><p class="muted text-sm">{{ props.device.platform }}</p></div>
-      <span class="status-pill capitalize" :data-online="props.device.online"><span class="status-dot" aria-hidden="true"/>{{ status }}</span>
+      <div class="min-w-0"><h2>{{ device.label }}</h2><p class="muted text-sm">{{ device.platform }}</p></div>
+      <span class="status-pill capitalize" :data-online="device.online"><span class="status-dot" aria-hidden="true" />{{ status }}</span>
     </header>
-    <p class="muted text-sm">Last seen: <time v-if="props.device.lastSeen" :datetime="props.device.lastSeen" :title="props.device.lastSeen">{{ localDateTime(props.device.lastSeen) }}</time><span v-else>Never observed</span></p>
-    <slot name="control">
-      <p class="text-sm" role="status">Agent control {{ props.device.controlEnabled ? "enabled" : "disabled" }} in this panel.</p>
-    </slot>
-    <ul class="capabilities" aria-label="Current runtime capabilities">
-      <li v-for="capability in capabilities" :key="capability.label" class="capability" :data-enabled="capability.enabled" :title="capability.enabled ? 'Enabled on current connection' : 'Not enabled on current connection'">
-        <span aria-hidden="true">{{ capability.enabled ? "✓" : "–" }}</span> {{ capability.label }}<span class="sr-only">{{ capability.enabled ? " enabled" : " unavailable" }}</span>
-      </li>
-    </ul>
-    <details class="device-details"><summary>Connection details</summary>
-      <dl class="device-metadata"><dt>Device ID</dt><dd><code>{{ props.device.id }}</code></dd><dt>Enrollment</dt><dd>{{ props.device.approval }}</dd></dl>
-    </details>
-    <slot />
+    <p class="muted text-sm">Last seen: <time v-if="device.lastSeen" :datetime="device.lastSeen" :title="device.lastSeen">{{ localDateTime(device.lastSeen) }}</time><span v-else>Never observed</span></p>
+    <slot name="control" />
+    <div class="flex flex-wrap items-center gap-2">
+      <button type="button" class="rounded-md border px-3 py-1.5 text-sm" @click="openDetails">Details</button>
+      <slot name="remove" />
+    </div>
+    <dialog ref="dialog" class="w-[min(94vw,42rem)] max-h-[85vh] overflow-y-auto rounded-xl border bg-background p-5 text-foreground shadow-xl backdrop:bg-black/60" :aria-label="`Details for ${device.label}`" @close="opened = false">
+      <div class="flex items-center justify-between gap-3"><h2 class="text-lg font-semibold">{{ device.label }}</h2><button type="button" class="rounded-md border px-3 py-1 text-sm" @click="closeDetails">Close</button></div>
+      <template v-if="opened">
+        <dl class="device-metadata mt-4"><dt>Device ID</dt><dd class="break-all">{{ device.id }}</dd><dt>Enrollment</dt><dd>{{ device.approval }}</dd><dt>Connection</dt><dd>{{ status }}</dd><dt>Platform</dt><dd>{{ device.platform }}</dd><dt>Client version</dt><dd>{{ device.clientVersion ?? "Unknown" }}</dd><dt>Release channel</dt><dd>{{ device.releaseChannel ?? "Unknown" }}</dd><dt>Terminal</dt><dd>{{ device.capabilities.terminal ? "Available" : "Unavailable" }}</dd><dt>Files</dt><dd>{{ device.capabilities.files ? "Available" : "Unavailable" }}</dd><dt>HTTP proxy</dt><dd>{{ device.capabilities.proxy ? "Available" : "Unavailable" }}</dd></dl>
+        <slot name="details" />
+      </template>
+    </dialog>
   </article>
 </template>

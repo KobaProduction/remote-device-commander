@@ -437,6 +437,7 @@ fn hello(
                 client_version: option_env!("RDC_BUILD_VERSION")
                     .unwrap_or(env!("CARGO_PKG_VERSION"))
                     .into(),
+                release_channel: option_env!("RDC_RELEASE_CHANNEL").unwrap_or("").into(),
                 capabilities: Some(wire::Capabilities {
                     terminal: true,
                     files: transport == TransportKind::Wss,

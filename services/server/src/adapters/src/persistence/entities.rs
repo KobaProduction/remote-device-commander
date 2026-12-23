@@ -16,6 +16,8 @@ pub mod device {
         pub temporary_until_ms: Option<i64>,
         pub temporary_connected: bool,
         pub terminal_limit: i32,
+        pub client_version: Option<String>,
+        pub release_channel: Option<String>,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
@@ -34,6 +36,8 @@ pub mod grant {
         pub device_uuid: String,
         pub active: bool,
         pub control_enabled: bool,
+        pub alias: Option<String>,
+        pub alias_key: Option<String>,
         pub relink_allowed: bool,
         pub incarnation: String,
     }

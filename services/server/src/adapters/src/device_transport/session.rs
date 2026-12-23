@@ -48,6 +48,24 @@ pub(super) fn envelope(lease: ConnectionLease, payload: v1::envelope::Payload) -
         ..Default::default()
     }
 }
+async fn record_client_metadata(
+    state: &TransportState,
+    device: VerifiedDevice,
+    hello: &v1::ClientHello,
+) -> Result<(), TransportError> {
+    if let Some(registry) = &state.terminal_limits {
+        registry
+            .record_client_version(
+                device.device_uuid,
+                &hello.client_version,
+                &hello.release_channel,
+            )
+            .await
+            .map_err(|_| TransportError::Unavailable)?;
+    }
+    Ok(())
+}
+
 impl Session {
     pub(super) async fn attach(
         device: VerifiedDevice,
@@ -86,6 +104,7 @@ impl Session {
         .map_err(|_| TransportError::InvalidFrame)?;
         let max_envelope = negotiation.limits.max_envelope_bytes as usize;
         let capabilities = &negotiation.capabilities;
+        record_client_metadata(&state, device, hello).await?;
         let lease = state
             .lifecycle
             .connect(

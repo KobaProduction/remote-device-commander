@@ -5,6 +5,9 @@ import { useDeviceInventory } from "./inventory.ts";
 const DEVICE = {
   device_uuid: "00000000-0000-4000-8000-000000000001",
   label: "Test-only device",
+  alias: null,
+  client_version: null,
+  release_channel: null,
   platform: { os: "linux", architecture: "aarch64" },
   enrollment_status: "approved",
   connectivity: "online",

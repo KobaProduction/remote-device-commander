@@ -18,21 +18,23 @@ describe("neutral device presentation", () => {
   it("shows offline execution and default-off proxy without an enable toggle", () => {
     const card = mount(DeviceCard, { props: { device: offline } });
     expect(card.text()).toContain("Offline");
-    expect(card.text()).toContain("HTTP proxy");
-    expect(card.findAll(".capability[data-enabled=false]")).toHaveLength(3);
-    expect(card.find("button").exists()).toBe(false);
+    expect(card.find("dialog").exists()).toBe(true);
+    expect(card.find("button").text()).toBe("Details");
+    expect(card.find(".capabilities").exists()).toBe(false);
   });
   it("shows blocked control and connectivity independently", () => {
     const device = { ...offline, online: true, controlEnabled: false };
     const card = mount(DeviceCard, { props: { device } });
     expect(card.text()).toContain("Online");
-    expect(card.text()).toContain("Agent control disabled in this panel");
+    expect(card.find("dialog").exists()).toBe(true);
   });
   it("escapes metadata and identifies the explicit stable device", () => {
     const card = mount(DeviceCard, { props: { device: offline } });
     expect(card.get("h2").text()).toBe(offline.label);
     expect(card.find("script").exists()).toBe(false);
-    expect(card.text()).toContain(offline.id);
+    expect(card.find("dialog").attributes("aria-label")).toContain(
+      offline.label,
+    );
     expect(card.text()).toContain("Never observed");
   });
 });

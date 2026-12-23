@@ -18,6 +18,7 @@ fn hello() -> v1::Envelope {
                 device_uuid: Some(uuid(2)),
                 boot_uuid: Some(uuid(3)),
                 client_version: "fixture".into(),
+                release_channel: "nightly".into(),
                 capabilities: Some(v1::Capabilities {
                     terminal: true,
                     files: true,

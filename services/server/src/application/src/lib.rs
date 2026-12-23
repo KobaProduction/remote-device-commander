@@ -80,6 +80,12 @@ pub struct DeviceView {
     pub device_uuid: DeviceUuid,
     /// Descriptive label.
     pub label: String,
+    /// Account-specific override, if configured.
+    pub alias: Option<String>,
+    /// Last authenticated client-reported version.
+    pub client_version: Option<String>,
+    /// Last authenticated client-reported release channel.
+    pub release_channel: Option<String>,
     /// Descriptive OS.
     pub os: OperatingSystem,
     /// Descriptive architecture.
@@ -96,6 +102,22 @@ pub struct DeviceView {
 pub trait DeviceRegistry: Send + Sync {
     /// Loads one registered device.
     fn get(&self, device_uuid: DeviceUuid) -> PortFuture<'_, Option<RegisteredDevice>>;
+    /// Last persisted version and channel of the authenticated client.
+    fn client_metadata(
+        &self,
+        _device: DeviceUuid,
+    ) -> PortFuture<'_, (Option<String>, Option<String>)> {
+        Box::pin(async { Ok((None, None)) })
+    }
+    /// Last reported metadata from a proved client connection.
+    fn record_client_version<'a>(
+        &'a self,
+        _device: DeviceUuid,
+        _version: &'a str,
+        _channel: &'a str,
+    ) -> PortFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
     /// Per-device terminal capacity, independent of the current account grant.
     fn terminal_limit(&self, _device: DeviceUuid) -> PortFuture<'_, Option<u8>> {
         Box::pin(async { Ok(None) })
@@ -143,6 +165,25 @@ pub trait AccessGrantRepository: Send + Sync {
         device: DeviceUuid,
     ) -> PortFuture<'a, Option<bool>> {
         Box::pin(async move { Ok(self.permits(principal, device).await?.then_some(true)) })
+    }
+
+    /// Returns an account-specific alias only for an active grant.
+    fn alias<'a>(
+        &'a self,
+        _principal: &'a PrincipalRef,
+        _device: DeviceUuid,
+    ) -> PortFuture<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Atomically changes an alias for an active account grant.
+    fn set_alias<'a>(
+        &'a self,
+        _principal: &'a PrincipalRef,
+        _device: DeviceUuid,
+        _alias: &'a str,
+    ) -> PortFuture<'a, ()> {
+        Box::pin(async { Err(UseCaseError::Unavailable) })
     }
 
     /// Change control without unlinking or disconnecting the device.
@@ -284,15 +325,33 @@ impl Inventory {
         if !control_enabled {
             connection.capabilities = Capabilities::default();
         }
+        let (client_version, release_channel) = self.registry.client_metadata(device_uuid).await?;
         Ok(DeviceView {
             control_enabled,
             device_uuid,
             label: record.registration.label().into(),
+            alias: self.access.alias(principal, device_uuid).await?,
+            client_version,
+            release_channel,
             enrollment_status: record.registration.status(),
             os: record.os,
             architecture: record.architecture,
             connection,
         })
+    }
+
+    /// Rename an accessible device for this account only.
+    ///
+    /// # Errors
+    /// Rejects invalid aliases, inaccessible devices and storage failures.
+    pub async fn set_alias(
+        &self,
+        principal: &PrincipalRef,
+        device: DeviceUuid,
+        alias: &str,
+    ) -> Result<(), UseCaseError> {
+        self.require_access(principal, device).await?;
+        self.access.set_alias(principal, device, alias).await
     }
 
     /// Read the configured per-device terminal capacity after checking access.

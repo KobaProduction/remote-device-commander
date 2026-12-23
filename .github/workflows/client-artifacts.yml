@@ -72,6 +72,7 @@ jobs:
           [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == refs/heads/stable ]]
           version=$(node scripts/client-release.mjs version "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$STABLE_VERSION")
           echo "RDC_BUILD_VERSION=$version" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_REF" == refs/heads/stable ]]; then echo "RDC_RELEASE_CHANNEL=stable" >> "$GITHUB_ENV"; else echo "RDC_RELEASE_CHANNEL=nightly" >> "$GITHUB_ENV"; fi
       - name: Provision isolated build and packaging tools
         shell: bash
         run: |
@@ -272,6 +273,7 @@ jobs:
           $version = node scripts/client-release.mjs version $env:GITHUB_RUN_NUMBER $env:GITHUB_SHA "$env:STABLE_VERSION"
           if ($LASTEXITCODE -ne 0) { throw "Release version generation failed" }
           "RDC_BUILD_VERSION=$version" >> $env:GITHUB_ENV
+          if ($env:GITHUB_REF -eq "refs/heads/stable") { "RDC_RELEASE_CHANNEL=stable" >> $env:GITHUB_ENV } else { "RDC_RELEASE_CHANNEL=nightly" >> $env:GITHUB_ENV }
       - name: Build once and validate the native executable
         shell: pwsh
         working-directory: services/client

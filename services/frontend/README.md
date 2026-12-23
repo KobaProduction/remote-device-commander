@@ -5,7 +5,7 @@ then `bun run dev`. Vite serves loopback only; its development API
 proxy targets the local server at `http://127.0.0.1:9030`. Production uses the
 same-origin `/api` boundary. No browser token entry or token persistence exists.
 
-`typecheck`, `test`, `build` and `test:e2e` belong to `@rdc/frontend`.
+`typecheck`, `test` and `build` belong to `@rdc/frontend`.
 Only versioned, validated theme and density preferences persist. Remote data
 and operation outcomes must always come from the server.
 

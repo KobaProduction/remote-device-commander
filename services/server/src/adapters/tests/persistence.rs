@@ -82,6 +82,8 @@ async fn assert_migrations_and_sealed_columns(url: &str) -> Result<(), Box<dyn s
         ("label_ciphertext", true),
         ("architecture_ciphertext", true),
         ("terminal_limit", true),
+        ("client_version", true),
+        ("release_channel", true),
         ("label", false),
         ("architecture", false),
     ] {
@@ -94,7 +96,7 @@ async fn assert_migrations_and_sealed_columns(url: &str) -> Result<(), Box<dyn s
         ))
         .await?
         .ok_or("missing initial migration")?;
-    assert_eq!(migration.try_get::<i64>("", "total")?, 9);
+    assert_eq!(migration.try_get::<i64>("", "total")?, 10);
     database.close().await?;
     Ok(())
 }
@@ -844,6 +846,80 @@ async fn assert_final_revocation(
     assert_eq!(record.status(), EnrollmentStatus::Revoked);
     assert_eq!(record.revision(), 5);
     assert_eq!(record.key(), key);
+    Ok(())
+}
+
+#[tokio::test]
+async fn aliases_are_unique_per_account_and_release_on_unlink()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("registry.db").display()
+    );
+    let store = Arc::new(
+        SeaRegistry::connect_with_key(&url, &"a".repeat(64))
+            .await
+            .map_err(mapped)?,
+    );
+    let commands = RegistryCommands::new(store.clone(), Arc::new(Routes));
+    let owner = PrincipalRef::new("fixture".into(), "owner".into())?;
+    let first = DeviceUuid::new("10000000-0000-4000-8000-000000000001".parse()?)?;
+    let second = DeviceUuid::new("10000000-0000-4000-8000-000000000002".parse()?)?;
+    for device in [first, second] {
+        commands
+            .complete_pairing(confirmed_pairing(device, &owner)?)
+            .await
+            .map_err(mapped)?;
+    }
+    store
+        .set_alias(&owner, first, "Workstation")
+        .await
+        .map_err(mapped)?;
+    assert_eq!(
+        store.alias(&owner, first).await.map_err(mapped)?.as_deref(),
+        Some("Workstation")
+    );
+    assert!(
+        store
+            .set_alias(&owner, second, "workstation")
+            .await
+            .is_err()
+    );
+    store
+        .record_client_version(first, "0.1.39", "stable")
+        .await
+        .map_err(mapped)?;
+    assert_eq!(
+        store.client_metadata(first).await.map_err(mapped)?,
+        (Some("0.1.39".into()), Some("stable".into()))
+    );
+    let race_first = store.set_alias(&owner, first, "Shared");
+    let race_second = store.set_alias(&owner, second, "shared");
+    let (a, b) = tokio::join!(race_first, race_second);
+    assert_ne!(
+        a.is_ok(),
+        b.is_ok(),
+        "concurrent aliases must have one winner"
+    );
+    store
+        .set_alias(&owner, first, "Workstation")
+        .await
+        .map_err(mapped)?;
+    commands.unlink(&owner, first).await.map_err(mapped)?;
+    store
+        .set_alias(&owner, second, "workstation")
+        .await
+        .map_err(mapped)?;
+    assert_eq!(store.alias(&owner, first).await.map_err(mapped)?, None);
+    assert_eq!(
+        store
+            .alias(&owner, second)
+            .await
+            .map_err(mapped)?
+            .as_deref(),
+        Some("workstation")
+    );
     Ok(())
 }
 

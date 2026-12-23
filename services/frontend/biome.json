@@ -16,8 +16,7 @@
       "!**/dist",
       "!contracts",
       "!quality-fixtures",
-      "!**/test-results",
-      "!**/playwright-report"
+      "!**/test-results"
     ],
     "ignoreUnknown": true
   },

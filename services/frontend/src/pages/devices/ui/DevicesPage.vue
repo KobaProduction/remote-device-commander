@@ -10,6 +10,7 @@ import { UnlinkAllDevices, UnlinkDevice } from "@/features/device-unlink/index.t
 import { Button } from "@/shared/ui/button/index.ts";
 import { Pagination } from "@/shared/ui/pagination/index.ts";
 
+import DeviceAlias from "./DeviceAlias.vue";
 import DeviceControl from "./DeviceControl.vue";
 import TerminalLimit from "./TerminalLimit.vue";
 
@@ -57,7 +58,9 @@ function showActivity(device: { id: string; label: string } | null): void {
 onMounted(() => inventory.first());
 onBeforeUnmount(() => {
   inventory.clear();
-  clearPairingLink();
+  // RouterView can remount when authentication finishes loading. The pairing
+  // credential belongs to the pending transaction, not this component instance.
+  // Only explicit confirmation, cancellation or invalidation may consume it.
 });
 </script>
 
@@ -94,12 +97,15 @@ onBeforeUnmount(() => {
         <DeviceCard v-for="device in inventory.devices" :key="device.id" :device="device">
           <template v-if="csrfToken" #control>
             <DeviceControl :device-id="device.id" :label="device.label" :enabled="device.controlEnabled" :csrf-token="csrfToken" @changed="inventory.setControl(device.id, $event)" />
-            <TerminalLimit :device-id="device.id" :csrf-token="csrfToken" />
+
           </template>
-          <div v-if="csrfToken" class="device-actions">
-            <Button type="button" size="sm" variant="outline" @click="showActivity(device)">Activity</Button>
-            <UnlinkDevice :device-id="device.id" :label="device.label" :csrf-token="csrfToken" @removed="inventory.first()" />
-          </div>
+          <template v-if="csrfToken" #remove><UnlinkDevice :device-id="device.id" :label="device.label" :csrf-token="csrfToken" @removed="inventory.first()" /></template>
+          <template v-if="csrfToken" #details>
+            <DeviceAlias :device-id="device.id" :label="device.label" :csrf-token="csrfToken" @renamed="inventory.setLabel(device.id, $event)" />
+            <TerminalLimit :device-id="device.id" :csrf-token="csrfToken" />
+            <h3 class="mt-4 font-semibold">Device activity</h3>
+            <ActivityHistory :device-id="device.id" :device-label="device.label" :device-names="names" />
+          </template>
         </DeviceCard>
       </div>
       <UnlinkAllDevices v-if="csrfToken && inventory.status === 'ready' && inventory.total !== '0'" :csrf-token="csrfToken" @removed="inventory.first()" />

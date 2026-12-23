@@ -364,6 +364,93 @@
         ]
       }
     },
+    "/api/v1/devices/{device_uuid}/alias": {
+      "put": {
+        "operationId": "setDeviceAlias",
+        "parameters": [
+          {
+            "name": "device_uuid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "x-rdc-csrf",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceAlias"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "browserCookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/devices/{device_uuid}/control": {
       "put": {
         "operationId": "setDeviceControl",
@@ -1157,6 +1244,18 @@
           "offline"
         ]
       },
+      "DeviceAlias": {
+        "type": "object",
+        "required": [
+          "alias"
+        ],
+        "properties": {
+          "alias": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "DeviceControl": {
         "type": "object",
         "required": [
@@ -1204,6 +1303,9 @@
         "required": [
           "device_uuid",
           "label",
+          "alias",
+          "client_version",
+          "release_channel",
           "platform",
           "enrollment_status",
           "control_enabled",
@@ -1213,9 +1315,23 @@
           "connection_generation"
         ],
         "properties": {
+          "alias": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Account-specific device alias, if set."
+          },
           "capabilities": {
             "$ref": "#/components/schemas/CapabilitiesDto",
             "description": "Effective capability availability."
+          },
+          "client_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Last authenticated client-reported version."
           },
           "connection_generation": {
             "type": [
@@ -1257,6 +1373,13 @@
           "platform": {
             "$ref": "#/components/schemas/PlatformDto",
             "description": "Descriptive platform."
+          },
+          "release_channel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Explicit release channel, unknown for older clients."
           }
         }
       },

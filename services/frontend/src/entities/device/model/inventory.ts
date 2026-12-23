@@ -146,6 +146,13 @@ export const useDeviceInventory = defineStore("rdc.device-inventory", () => {
     }
   }
 
+  function setLabel(id: string, label: string): void {
+    const device = devices.value.find((item) => item.id === id);
+    if (device) {
+      device.label = label;
+    }
+  }
+
   function setControl(id: string, enabled: boolean): void {
     const device = devices.value.find((item) => item.id === id);
     if (device) {
@@ -181,6 +188,7 @@ export const useDeviceInventory = defineStore("rdc.device-inventory", () => {
     resize,
     load,
     setControl,
+    setLabel,
     followPairing,
     clear,
   };

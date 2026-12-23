@@ -1,6 +1,8 @@
 export type Device = {
   id: string;
   label: string;
+  clientVersion?: string | null;
+  releaseChannel?: string | null;
   platform: string;
   approval: "pending" | "approved" | "suspended" | "rejected" | "revoked";
   online: boolean;

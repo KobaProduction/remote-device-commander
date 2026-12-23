@@ -4,6 +4,9 @@ import { type DeviceTransport, mapDevice } from "./mapper.ts";
 const device: DeviceTransport = {
   device_uuid: "00000000-0000-4000-8000-000000000001",
   label: "Workstation",
+  alias: null,
+  client_version: null,
+  release_channel: null,
   platform: { os: "windows", architecture: "x86_64" },
   enrollment_status: "approved",
   connectivity: "online",
@@ -18,6 +21,15 @@ describe("inventory transport to UI boundary", () => {
     expect(result.generation).toBe("18446744073709551615");
     expect(result.platform).toBe("Windows · x86_64");
     expect(result.capabilities.proxy).toBe(false);
+  });
+  it("preserves explicit installed version and channel", () => {
+    const result = mapDevice({
+      ...device,
+      client_version: "0.1.39",
+      release_channel: "stable",
+    });
+    expect(result.clientVersion).toBe("0.1.39");
+    expect(result.releaseChannel).toBe("stable");
   });
   it("keeps a blocked device online without exposing capabilities", () => {
     const result = mapDevice({ ...device, control_enabled: false });

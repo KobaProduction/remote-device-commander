@@ -63,6 +63,12 @@ function isSummary(value: unknown): value is DeviceTransport {
     UUID.test(value.device_uuid) &&
     value.device_uuid !== "00000000-0000-0000-0000-000000000000" &&
     typeof value.label === "string" &&
+    (value.alias === null || typeof value.alias === "string") &&
+    (value.client_version === null ||
+      typeof value.client_version === "string") &&
+    (value.release_channel === null ||
+      value.release_channel === "stable" ||
+      value.release_channel === "nightly") &&
     APPROVALS.has(value.enrollment_status) &&
     typeof value.control_enabled === "boolean" &&
     (value.connectivity === "online" || value.connectivity === "offline") &&
@@ -82,6 +88,8 @@ export function mapDevice(value: unknown): Device {
   return {
     id: value.device_uuid,
     label: value.label,
+    clientVersion: value.client_version,
+    releaseChannel: value.release_channel,
     platform: `${OS_LABELS[value.platform.os]} · ${value.platform.architecture}`,
     approval: value.enrollment_status,
     online,

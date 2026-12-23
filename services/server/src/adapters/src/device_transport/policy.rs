@@ -96,6 +96,7 @@ mod tests {
                     device_uuid: Some(wire(device.value())),
                     boot_uuid: Some(wire(Uuid::new_v4())),
                     client_version: "0.1.0".into(),
+                    release_channel: "stable".into(),
                     capabilities: Some(v1::Capabilities::default()),
                     limits: Some(TransportPolicy::default().limits),
                 },

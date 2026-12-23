@@ -1046,6 +1046,7 @@ mod data_wss_tests {
                     device_uuid: Some(super::super::session::wire_uuid(device_id)),
                     boot_uuid: Some(super::super::session::wire_uuid(uuid::Uuid::new_v4())),
                     client_version: "0.1.0".into(),
+                    release_channel: "stable".into(),
                     capabilities: Some(v1::Capabilities {
                         terminal: true,
                         files: true,
