@@ -40,12 +40,12 @@ function closePairing(notice: string) {
   pairingNotice.value = notice;
   if (routePairingId.value) {
     const { path, query } = router.currentRoute.value;
-    void router.replace({ path, query: { ...query, pairing: undefined }, hash: "" });
+    router.replace({ path, query: { ...query, pairing: undefined }, hash: "" });
   }
 }
 function approved(deviceId: string) {
   closePairing("Device registered.");
-  void inventory.followPairing(deviceId);
+  inventory.followPairing(deviceId);
 }
 const view = ref<"devices" | "activity" | "guidance">("devices");
 const selected = ref<{ id: string; label: string } | null>(null);

@@ -1130,7 +1130,8 @@ struct DeviceTerminalLimit {
     responses((status = 200, body = DeviceTerminalLimit), (status = 401, body = ErrorEnvelope), (status = 404, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
     security(("browserCookie" = [])))]
 async fn get_device_terminal_limit(
-    State(state): State<HttpState>, headers: HeaderMap,
+    State(state): State<HttpState>,
+    headers: HeaderMap,
     path: Result<Path<String>, PathRejection>,
 ) -> Result<Json<DeviceTerminalLimit>, ApiError> {
     let principal = state.browser_principal(&headers, false)?;
@@ -1145,14 +1146,18 @@ async fn get_device_terminal_limit(
     responses((status = 204), (status = 400, body = ErrorEnvelope), (status = 401, body = ErrorEnvelope), (status = 403, body = ErrorEnvelope), (status = 404, body = ErrorEnvelope), (status = 503, body = ErrorEnvelope)),
     security(("browserCookie" = [])))]
 async fn set_device_terminal_limit(
-    State(state): State<HttpState>, headers: HeaderMap,
+    State(state): State<HttpState>,
+    headers: HeaderMap,
     path: Result<Path<String>, PathRejection>,
     body: Result<Json<DeviceTerminalLimit>, axum::extract::rejection::JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
     let principal = state.browser_principal(&headers, true)?;
     let device = DeviceUuid::new(pairing_id(path)?).map_err(|_| ApiError::invalid())?;
     let Json(body) = body.map_err(|_| ApiError::invalid())?;
-    state.inventory.set_terminal_limit(&principal, device, body.terminal_limit).await?;
+    state
+        .inventory
+        .set_terminal_limit(&principal, device, body.terminal_limit)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1316,7 +1321,10 @@ pub fn router(state: HttpState) -> (Router, OpenApi) {
         .routes(routes!(confirm_pairing))
         .routes(routes!(unlink_device))
         .routes(routes!(set_device_control))
-        .routes(routes!(get_device_terminal_limit, set_device_terminal_limit))
+        .routes(routes!(
+            get_device_terminal_limit,
+            set_device_terminal_limit
+        ))
         .split_for_parts();
     api.info = utoipa::openapi::Info::new(
         "Remote Device Commander management API",

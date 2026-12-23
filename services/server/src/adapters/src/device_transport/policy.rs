@@ -158,9 +158,21 @@ mod tests {
         }
         let mut policy = TransportPolicy::default();
         policy.limits.max_terminals = 10;
-        assert_eq!(establish(&frame, device, &policy).unwrap().limits.max_terminals, 10);
+        assert_eq!(
+            establish(&frame, device, &policy)
+                .unwrap()
+                .limits
+                .max_terminals,
+            10
+        );
         policy.limits.max_terminals = 1;
-        assert_eq!(establish(&frame, device, &policy).unwrap().limits.max_terminals, 1);
+        assert_eq!(
+            establish(&frame, device, &policy)
+                .unwrap()
+                .limits
+                .max_terminals,
+            1
+        );
     }
 
     #[test]

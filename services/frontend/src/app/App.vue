@@ -12,11 +12,11 @@ const router = useRouter();
 const unsubscribeUnauthorized = onUnauthorized(() => account.expire());
 function revalidateOnReturn(): void {
   if (document.visibilityState === "visible" && account.state.kind === "authenticated") {
-    void account.refresh();
+    account.refresh();
   }
 }
 onMounted(() => {
-  void account.refresh();
+  account.refresh();
   document.addEventListener("visibilitychange", revalidateOnReturn);
 });
 onBeforeUnmount(() => {
@@ -26,7 +26,7 @@ onBeforeUnmount(() => {
 watch(() => account.state.kind, (kind, previous) => {
   if (previous === "authenticated" && kind !== "authenticated") {
     inventory.clear();
-    void router.replace("/");
+    router.replace("/");
   }
 });
 </script>

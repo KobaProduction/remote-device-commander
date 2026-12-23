@@ -242,16 +242,26 @@ fn configured_pairing(
     })
 }
 
-pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
+async fn initialize_telemetry() -> Result<Telemetry, Error> {
+    let telemetry = tokio::task::spawn_blocking(Telemetry::from_environment)
+        .await?
+        .map_err(|e| e.to_string())?;
+    telemetry.install().map_err(|e| e.to_string())?;
+    Ok(telemetry)
+}
+
+fn validate_management_bind(bind: SocketAddr) -> Result<(), Error> {
     if !bind.ip().is_loopback() {
         return Err(
             "management HTTP requires loopback until configured HTTPS BFF is enabled".into(),
         );
     }
-    let telemetry = tokio::task::spawn_blocking(Telemetry::from_environment)
-        .await?
-        .map_err(|e| e.to_string())?;
-    telemetry.install().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
+    validate_management_bind(bind)?;
+    let telemetry = initialize_telemetry().await?;
     let credential = credential()?;
     let RegistryPorts {
         guidance,
@@ -310,7 +320,12 @@ pub async fn serve(bind: SocketAddr, ephemeral: bool) -> Result<(), Error> {
         result = configured_browser(clock, oidc_config) => result?,
         signal = shutdown_signal() => return Ok(signal?),
     };
-    let pairing = configured_pairing(commands, registry.clone(), routes.clone(), browser.is_some());
+    let pairing = configured_pairing(
+        commands,
+        registry.clone(),
+        routes.clone(),
+        browser.is_some(),
+    );
     let transport = TransportState::with_device_limits(
         lifecycle,
         routes,

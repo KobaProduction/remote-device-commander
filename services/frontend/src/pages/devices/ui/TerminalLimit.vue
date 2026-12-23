@@ -7,7 +7,7 @@ const props = defineProps<{ deviceId: string; csrfToken: string }>();
 const current = ref<number | null>(null);
 const selected = ref(4);
 const busy = ref(false);
-const error = ref(false);
+const hasError = ref(false);
 const saved = ref(false);
 const choices = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
@@ -22,10 +22,10 @@ onMounted(async () => {
       current.value = limit;
       selected.value = limit;
     } else {
-      error.value = true;
+      hasError.value = true;
     }
   } catch {
-    error.value = true;
+    hasError.value = true;
   }
 });
 
@@ -34,7 +34,7 @@ async function save(): Promise<void> {
     return;
   }
   busy.value = true;
-  error.value = false;
+  hasError.value = false;
   saved.value = false;
   try {
     const client = createManagementClient(globalThis.location.origin);
@@ -49,10 +49,10 @@ async function save(): Promise<void> {
       current.value = selected.value;
       saved.value = true;
     } else {
-      error.value = true;
+      hasError.value = true;
     }
   } catch {
-    error.value = true;
+    hasError.value = true;
   } finally {
     busy.value = false;
   }
@@ -64,7 +64,7 @@ async function save(): Promise<void> {
     <div class="min-w-0 text-sm">
       <label :for="`terminal-limit-${deviceId}`" class="font-semibold">Terminal slots</label>
       <p class="muted text-xs">Per-device limit (1–10, default 4). Applies on reconnect; older clients may support fewer slots.</p>
-      <p v-if="error" role="alert" class="text-xs text-destructive">Unable to load or save terminal limit.</p>
+      <p v-if="hasError" role="alert" class="text-xs text-destructive">Unable to load or save terminal limit.</p>
       <p v-else-if="saved" role="status" class="muted text-xs">Saved. Reconnect the client to apply.</p>
     </div>
     <div class="flex items-center gap-2">

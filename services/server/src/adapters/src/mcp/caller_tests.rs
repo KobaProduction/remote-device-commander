@@ -373,10 +373,7 @@ async fn disabled_control_survives_reopen_and_blocks_every_device_tool() -> Test
 async fn assert_device_denied(app: Router, token: &str, expected: &str) -> TestResult {
     let session = "00000000-0000-0000-0000-000000000003";
     let calls = [
-        (
-            "create_terminal",
-            json!({"device_id":DEVICE_A}),
-        ),
+        ("create_terminal", json!({"device_id":DEVICE_A})),
         (
             "read_process_output",
             json!({"device_id":DEVICE_A,"sid":session}),

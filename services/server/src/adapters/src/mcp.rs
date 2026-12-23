@@ -554,9 +554,7 @@ impl McpTools {
                     Err(error) => return terminal_failure(error.into()),
                 };
                 let (default_shell, command) = match platform {
-                    rdc_server_application::OperatingSystem::Windows => {
-                        ("cmd.exe", "cmd.exe /K")
-                    }
+                    rdc_server_application::OperatingSystem::Windows => ("cmd.exe", "cmd.exe /K"),
                     rdc_server_application::OperatingSystem::Linux => {
                         ("/bin/sh", "exec /bin/sh -i")
                     }

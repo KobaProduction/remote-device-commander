@@ -296,14 +296,36 @@ impl Inventory {
     }
 
     /// Read the configured per-device terminal capacity after checking access.
-    pub async fn terminal_limit(&self, principal: &PrincipalRef, device: DeviceUuid) -> Result<u8, UseCaseError> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an access, missing-device, or registry availability error.
+    pub async fn terminal_limit(
+        &self,
+        principal: &PrincipalRef,
+        device: DeviceUuid,
+    ) -> Result<u8, UseCaseError> {
         self.require_access(principal, device).await?;
-        self.registry.terminal_limit(device).await?.ok_or(UseCaseError::NotFound)
+        self.registry
+            .terminal_limit(device)
+            .await?
+            .ok_or(UseCaseError::NotFound)
     }
 
     /// Set per-device terminal capacity from the authorized account cabinet.
-    pub async fn set_terminal_limit(&self, principal: &PrincipalRef, device: DeviceUuid, limit: u8) -> Result<(), UseCaseError> {
-        if !(1..=10).contains(&limit) { return Err(UseCaseError::InvalidInput); }
+    ///
+    /// # Errors
+    ///
+    /// Returns invalid input, access denial, missing device, or storage failure.
+    pub async fn set_terminal_limit(
+        &self,
+        principal: &PrincipalRef,
+        device: DeviceUuid,
+        limit: u8,
+    ) -> Result<(), UseCaseError> {
+        if !(1..=10).contains(&limit) {
+            return Err(UseCaseError::InvalidInput);
+        }
         self.require_access(principal, device).await?;
         self.registry.set_terminal_limit(device, limit).await
     }

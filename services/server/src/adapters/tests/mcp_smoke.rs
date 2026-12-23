@@ -376,7 +376,7 @@ async fn usage_stats_are_bounded_scoped_and_do_not_count_the_query_itself()
     assert_eq!(summary["max_duration_ms"], 60);
     assert_eq!(summary["retention_limit"], 1000);
     assert_eq!(
-        summary["by_tool"]["start_process"],
+        summary["by_tool"]["create_terminal"],
         json!({"total":2,"ok":1,"error":1,"mean_duration_ms":40,"max_duration_ms":60})
     );
     assert!(summary["by_tool"].get("download_file").is_none());
@@ -517,7 +517,12 @@ async fn official_mcp_sdk_client_connects_and_discovers_real_tools()
     .await??;
     let listed = tokio::time::timeout(Duration::from_secs(8), client.list_tools(None)).await??;
     assert!(listed.tools.iter().any(|tool| tool.name == "proxy_open"));
-    assert!(listed.tools.iter().any(|tool| tool.name == "create_terminal"));
+    assert!(
+        listed
+            .tools
+            .iter()
+            .any(|tool| tool.name == "create_terminal")
+    );
     client.cancel().await?;
     server.abort();
     let _ = server.await;
@@ -769,7 +774,12 @@ mod sdk_gateway {
         let listed =
             tokio::time::timeout(Duration::from_secs(10), client.list_tools(None)).await??;
         assert!(listed.tools.iter().any(|tool| tool.name == "proxy_open"));
-        assert!(listed.tools.iter().any(|tool| tool.name == "create_terminal"));
+        assert!(
+            listed
+                .tools
+                .iter()
+                .any(|tool| tool.name == "create_terminal")
+        );
         // Real SDK tools/call also traverses Gateway. The remote MCP server
         // does not grant any device, so the command must not run.
         let args = serde_json::json!({
@@ -885,7 +895,12 @@ mod sdk_gateway {
         .await??;
         let tools =
             tokio::time::timeout(Duration::from_secs(15), client.list_tools(None)).await??;
-        assert!(tools.tools.iter().any(|tool| tool.name == "create_terminal"));
+        assert!(
+            tools
+                .tools
+                .iter()
+                .any(|tool| tool.name == "create_terminal")
+        );
         assert!(tools.tools.iter().any(|tool| tool.name == "proxy_open"));
         let args = serde_json::json!({
             "device_id": DEVICE,

@@ -18,8 +18,8 @@ pub use tls::tls_config_from_pem;
 pub use wss::serve_wss;
 
 use crate::live_routes::LiveRoutes;
-use rdc_server_application::DeviceRegistry;
 use rdc_protocol_wire::v1;
+use rdc_server_application::DeviceRegistry;
 use rdc_server_application::routing::{ConnectionLease, ConnectionLifecycle};
 use std::{future::Future, pin::Pin, sync::Arc};
 use tokio::sync::mpsc;
@@ -158,6 +158,14 @@ impl TransportState {
         pairing: Option<Arc<crate::pairing::PairingHub>>,
         terminal_limits: Option<Arc<dyn DeviceRegistry>>,
     ) -> Arc<Self> {
-        Arc::new(Self { lifecycle, routes, handler, data, policy, pairing, terminal_limits })
+        Arc::new(Self {
+            lifecycle,
+            routes,
+            handler,
+            data,
+            policy,
+            terminal_limits,
+            pairing,
+        })
     }
 }

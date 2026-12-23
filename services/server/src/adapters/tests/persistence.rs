@@ -207,9 +207,18 @@ async fn temporary_leases_are_single_use_and_restart_preserves_permanent_devices
             .await
             .map_err(mapped)?;
     }
-    assert_eq!(store.terminal_limit(permanent).await.map_err(mapped)?, Some(4));
-    store.set_terminal_limit(permanent, 10).await.map_err(mapped)?;
-    assert_eq!(store.terminal_limit(permanent).await.map_err(mapped)?, Some(10));
+    assert_eq!(
+        store.terminal_limit(permanent).await.map_err(mapped)?,
+        Some(4)
+    );
+    store
+        .set_terminal_limit(permanent, 10)
+        .await
+        .map_err(mapped)?;
+    assert_eq!(
+        store.terminal_limit(permanent).await.map_err(mapped)?,
+        Some(10)
+    );
     assert!(store.set_terminal_limit(permanent, 11).await.is_err());
     let now = u64::try_from(
         std::time::SystemTime::now()

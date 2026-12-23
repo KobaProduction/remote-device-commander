@@ -17,6 +17,28 @@ export const useBrowserAccount = defineStore("rdc.account", () => {
   );
   let pending: Promise<void> | null = null;
   let revision = 0;
+  function applySessionResult(
+    result: SessionResult,
+    wasAuthenticated: boolean,
+  ): void {
+    if (wasAuthenticated && result.kind === "unauthenticated") {
+      expire();
+      return;
+    }
+    if (wasAuthenticated && result.kind !== "authenticated") {
+      return;
+    }
+    if (result.kind === "authenticated") {
+      if (
+        state.value.kind !== "authenticated" ||
+        state.value.csrfToken !== result.csrfToken
+      ) {
+        advanceAuthorizationEpoch();
+      }
+      expired.value = false;
+    }
+    state.value = result;
+  }
   function refresh(): Promise<void> {
     if (pending) {
       return pending;
@@ -31,21 +53,7 @@ export const useBrowserAccount = defineStore("rdc.account", () => {
         if (revision !== currentRevision) {
           return;
         }
-        if (wasAuthenticated && result.kind === "unauthenticated") {
-          expire();
-        } else if (!wasAuthenticated || result.kind === "authenticated") {
-          if (
-            result.kind === "authenticated" &&
-            (state.value.kind !== "authenticated" ||
-              state.value.csrfToken !== result.csrfToken)
-          ) {
-            advanceAuthorizationEpoch();
-          }
-          state.value = result;
-          if (result.kind === "authenticated") {
-            expired.value = false;
-          }
-        }
+        applySessionResult(result, wasAuthenticated);
       })
       .finally(() => {
         pending = null;
